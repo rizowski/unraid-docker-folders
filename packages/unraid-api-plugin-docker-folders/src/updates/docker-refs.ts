@@ -115,22 +115,22 @@ export const PROBE_LABEL = 'net.dfm.probe';
 /** Label on a probe: the id of the recreate run that made it, so a run removes only its own. */
 export const PROBE_RUN_LABEL = 'net.dfm.probe.run';
 
-/** True when a container's labels mark it as such a probe. It is no container of the user's. */
-export const isProbe = (labels: Record<string, string> | null | undefined): boolean => labels?.[PROBE_LABEL] === '1';
-
 /** The infix of a probe's name, `<container>-dfm-probe-<digits>`. Also the name filter the sweep sends, which lets `listWithoutProbes` show it the probes. */
 export const PROBE_NAME_FILTER = '-dfm-probe-';
 
+const LIVE_STATES = ['running', 'paused', 'restarting'];
+
 /**
- * True when a Docker list entry is a volume probe: a container that was never
- * started (state `created`) AND either this release's probe (name ends in
+ * True when a Docker list entry is a volume probe: a container that is not
+ * live (any state but running, paused or restarting: a probe whose delete
+ * failed can sit `created`, `removing` or `dead`) AND either this release's probe (name ends in
  * `-dfm-probe-<12 digits>` and it carries `PROBE_RUN_LABEL`) or one the earlier
  * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
  * A real container that merely carries a label is no probe. Same rule as PHP's
  * `DockerClient::isProbeContainer`.
  */
 export const isProbeContainer = (container: { Names?: string[]; State?: string; Labels?: Record<string, string> | null }): boolean => {
-    if (container.State !== 'created') return false;
+    if (LIVE_STATES.includes(container.State ?? '')) return false;
     const name = stripLeadingSlash(container.Names?.[0] ?? '');
     const labels = container.Labels ?? {};
     if (/-dfm-probe-\d{12}$/.test(name)) return PROBE_RUN_LABEL in labels;

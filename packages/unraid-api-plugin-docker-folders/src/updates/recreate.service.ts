@@ -244,14 +244,12 @@ export function probeNeeded(probeBody: RawConfig, newImageConfig: RawConfig | nu
  * in `explicitNames`). Nothing here depends on removing the probe.
  *
  * `sourceNames` is null when a VolumesFrom source could not be inspected. Then
- * no mount of the probe can be told from a source's, and nothing is pinned as
- * own. That is the choice that cannot drop data: a path left unpinned gets a
- * fresh volume from the new container exactly as a plain `docker run` would,
- * and the old volume stays on disk, while pinning a source's volume as the
- * container's own would cut the container off from the source's data.
+ * no mount of the probe can be told from a source's, so this throws: an empty
+ * answer would make the reuse step drop the container's existing pins and bring
+ * it back with empty volumes. The recreate fails before anything is stopped.
  */
 export function probeOwnPaths(probeMounts: RawConfig[], sourceNames: string[] | null, explicitNames: string[] = []): string[] {
-    if (sourceNames === null) return [];
+    if (sourceNames === null) throw new Error("A volumes-from source could not be inspected, so the probe cannot tell its own volumes from the source's");
     return probeMounts
         .filter((mount) => {
             const name = String(mount.Name ?? '');
@@ -504,6 +502,8 @@ export class RecreateService {
         // Ask the daemon where the new image gives this container a volume of its
         // own. Before anything is stopped: a failure here changes nothing.
         let ownPaths: string[] = [];
+        // On every update, one attempt per probe, never fails it.
+        await this.sweepProbes();
         try {
             const probeBody = buildProbeBody(
                 inspect as unknown as RawConfig,
@@ -511,7 +511,6 @@ export class RecreateService {
                 resolveImageTag(String(inspect.Config?.Image ?? ''), containerName),
             );
             if (probeNeeded(probeBody, newImageConfig)) {
-                await this.sweepProbes();
                 const runId = newProbeRunId();
                 ownPaths = await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${runId}`, runId);
             }
@@ -650,10 +649,10 @@ export class RecreateService {
 
     /**
      * The volume names in the Mounts of the VolumesFrom sources (`name` or
-     * `name:ro`), or null when one source cannot be inspected: then the probe's
-     * volumes cannot be told from a source's (see `probeOwnPaths`).
+     * `name:ro`). Throws, naming the source, when one cannot be inspected: the
+     * probe's volumes could not then be told from a source's (see `probeOwnPaths`).
      */
-    private async sourceVolumeNames(probeBody: RawConfig): Promise<string[] | null> {
+    private async sourceVolumeNames(probeBody: RawConfig): Promise<string[]> {
         const names: string[] = [];
         for (const entry of (asMap(probeBody.HostConfig).VolumesFrom as unknown[] | undefined) ?? []) {
             const source = String(entry).split(':')[0];
@@ -662,8 +661,7 @@ export class RecreateService {
                     if (mount.Type === 'volume' && mount.Name) names.push(String(mount.Name));
                 }
             } catch (error) {
-                this.logger.warn(`Could not inspect the volumes-from source ${source}, so no volume is kept as the container's own: ${errorMessage(error)}`);
-                return null;
+                throw new Error(`Could not inspect the volumes-from source ${source}: ${errorMessage(error)}`);
             }
         }
         return names;
@@ -692,9 +690,9 @@ export class RecreateService {
         }
     }
 
-    /** The probes Docker lists (never started, a probe's name), as id, name and creation time. Throws when the list fails. */
+    /** The probes Docker lists (a probe's name, any state but live), as id, name and creation time. Throws when the list fails. */
     private async listProbes(): Promise<{ id: string; name: string; created: number }[]> {
-        const listed = await this.docker.listContainers({ all: true, filters: { status: ['created'], name: [PROBE_NAME_FILTER] } });
+        const listed = await this.docker.listContainers({ all: true, filters: { name: [PROBE_NAME_FILTER] } });
         return listed.filter(isProbeContainer).map((container) => ({
             id: container.Id,
             name: stripLeadingSlash(container.Names?.[0] ?? ''),

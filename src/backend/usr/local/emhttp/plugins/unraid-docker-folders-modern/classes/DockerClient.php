@@ -2315,11 +2315,10 @@ class DockerClient
    * here depends on removing the probe.
    *
    * $sourceNames is null when a VolumesFrom source could not be inspected. Then
-   * no mount of the probe can be told from a source's, and nothing is pinned
-   * as own. That is the choice that cannot drop data: a path left unpinned gets
-   * a fresh volume from the new container exactly as a plain `docker run`
-   * would, and the old volume stays on disk, while pinning a source's volume
-   * as the container's own would cut the container off from the source's data.
+   * no mount of the probe can be told from a source's, so this throws: an
+   * empty answer would make reuseAnonymousVolumes drop the container's
+   * existing pins and bring it back with empty volumes. The recreate fails
+   * before anything is stopped.
    *
    * @param array[] $probeMounts Mounts of the probe's inspect
    * @param string[]|null $sourceNames volume names in the VolumesFrom sources' Mounts, null when unknown
@@ -2329,7 +2328,7 @@ class DockerClient
   public static function probeOwnPaths(array $probeMounts, ?array $sourceNames, array $explicitNames = []): array
   {
     if ($sourceNames === null) {
-      return [];
+      throw new \RuntimeException('A volumes-from source could not be inspected, so the probe cannot tell its own volumes from the source\'s');
     }
     $paths = [];
     foreach ($probeMounts as $mount) {
@@ -2393,15 +2392,16 @@ class DockerClient
   }
 
   /**
-   * Whether a Docker list entry is a volume probe: a container that was never
-   * started (state `created`) AND either this release's probe (name ends in
+   * Whether a Docker list entry is a volume probe: a container that is not
+   * live (any state but running, paused or restarting: a probe whose delete
+   * failed can sit `created`, `removing` or `dead`) AND either this release's probe (name ends in
    * `-dfm-probe-<12 digits>` and it carries PROBE_RUN_LABEL) or one the earlier
    * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
    * A real container that merely carries a label is no probe.
    */
   public static function isProbeContainer(array $c): bool
   {
-    if (($c['State'] ?? '') !== 'created') {
+    if (in_array($c['State'] ?? '', ['running', 'paused', 'restarting'], true)) {
       return false;
     }
     $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
@@ -2621,21 +2621,20 @@ class DockerClient
 
   /**
    * The volume names in the Mounts of the VolumesFrom sources ("name" or
-   * "name:ro"), or null when one source cannot be inspected: then the probe's
-   * volumes cannot be told from a source's (see probeOwnPaths).
+   * "name:ro"). Throws, naming the source, when one cannot be inspected: the
+   * probe's volumes could not then be told from a source's (see probeOwnPaths).
    *
    * @param string[] $volumesFrom
-   * @return string[]|null
+   * @return string[]
    */
-  private function sourceVolumeNames(array $volumesFrom): ?array
+  private function sourceVolumeNames(array $volumesFrom): array
   {
     $names = [];
     foreach ($volumesFrom as $entry) {
       $source = explode(':', (string) $entry, 2)[0];
       $info = $this->inspectContainerRaw($source);
       if (!$info) {
-        error_log("Could not inspect the volumes-from source {$source}, so no volume is kept as the container's own: " . $this->lastError);
-        return null;
+        throw new \RuntimeException("Could not inspect the volumes-from source {$source}: " . $this->lastError);
       }
       foreach ((array) ($info['Mounts'] ?? []) as $mount) {
         if (($mount['Type'] ?? '') === 'volume' && !empty($mount['Name'])) {
@@ -2668,13 +2667,13 @@ class DockerClient
   }
 
   /**
-   * Docker's raw list of the containers that were never started and whose name
+   * Docker's raw list of the containers, in any state, whose name
    * has a probe's infix, or null (logged) when the lookup failed. The daemon's
    * name filter is only a pre-filter: see listProbeCandidates.
    */
   public function listCreatedProbeNamed(): ?array
   {
-    $filters = rawurlencode(json_encode(['status' => ['created'], 'name' => ['-dfm-probe-']]));
+    $filters = rawurlencode(json_encode(['name' => ['-dfm-probe-']]));
     $response = $this->request('GET', '/containers/json?all=1&filters=' . $filters);
     if ($response === false || $this->lastError !== '') {
       error_log('Could not look up volume probe containers: ' . $this->lastError);
@@ -2776,8 +2775,8 @@ class DockerClient
     // own. Before anything is stopped: a failure here changes nothing.
     $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
     $probe = ['paths' => [], 'error' => null];
+    $this->sweepProbes();
     if (self::probeNeeded($probeBody, $newImageConfig)) {
-      $this->sweepProbes();
       $runId = self::newProbeRunId();
       $probe = $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . $runId, $runId);
     }

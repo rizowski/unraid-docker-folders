@@ -101,12 +101,29 @@ describe('DockerEventService', () => {
         service.onModuleInit();
         await flush();
 
-        docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: { 'net.dfm.probe': '1' } } })}\n`);
-        docker.current().write(`${JSON.stringify({ Action: 'destroy', Actor: { Attributes: { 'net.dfm.probe': '1' } } })}\n`);
+        const probe = { name: 'app-dfm-probe-000000000001', 'net.dfm.probe': '1', 'net.dfm.probe.run': '000000000001' };
+        docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: probe } })}\n`);
+        docker.current().write(`${JSON.stringify({ Action: 'destroy', Actor: { Attributes: probe } })}\n`);
+        // The earlier release's probe: a 10 digit name and no label.
+        docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: { name: 'app-dfm-probe-1700000000' } } })}\n`);
         await vi.advanceTimersByTimeAsync(1000);
         expect(events.publish).not.toHaveBeenCalled();
 
         docker.current().write(`${JSON.stringify({ Action: 'start', Actor: { Attributes: { name: 'app' } } })}\n`);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(events.publish).toHaveBeenCalledWith('container', 'start');
+
+        service.onModuleDestroy();
+    });
+
+    it('does not ignore a real container that merely carries the probe label', async () => {
+        const docker = fakeDocker();
+        const events = fakeEvents();
+        const service = new DockerEventService(docker.client, events);
+        service.onModuleInit();
+        await flush();
+
+        docker.current().write(`${JSON.stringify({ Action: 'start', Actor: { Attributes: { name: 'real', 'net.dfm.probe': '1' } } })}\n`);
         await vi.advanceTimersByTimeAsync(1000);
         expect(events.publish).toHaveBeenCalledWith('container', 'start');
 

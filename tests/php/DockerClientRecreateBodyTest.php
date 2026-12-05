@@ -36,6 +36,9 @@ final class DockerClientRecreateBodyTest extends TestCase
     #[DataProvider('cases')]
     public function buildsTheSharedFixtureBody(array $case): void
     {
+        if (!empty($case['expectedProbeError'])) {
+            $this->expectException(\RuntimeException::class);
+        }
         $body = DockerClient::buildRecreateBody(
             $case['inspect'],
             $case['oldImageConfig'],

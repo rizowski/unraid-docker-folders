@@ -23,7 +23,9 @@ interface Case {
     probeMounts?: { Type: string; Name: string; Destination: string }[];
     /** Volume names the volumes-from sources show; null when a source cannot be inspected. */
     sourceMounts?: string[] | null;
-    expected: Record<string, unknown>;
+    /** The probe cannot answer (a source cannot be inspected): the recreate fails before anything is stopped. */
+    expectedProbeError?: boolean;
+    expected?: Record<string, unknown>;
 }
 
 const fixturePath = resolve(fileURLToPath(import.meta.url), '../../../../../../tests/fixtures/recreate/cases.json');
@@ -42,6 +44,10 @@ describe('recreate create body: fixtures shared with PHP', () => {
     });
 
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+        if (c.expectedProbeError) {
+            expect(() => ownPaths(c)).toThrow(/could not be inspected/);
+            return;
+        }
         const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, ownPaths(c));
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
@@ -51,7 +57,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
 describe('recreate probe: skipping it loses no own path', () => {
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
         const body = buildProbeBody(c.inspect as never, c.oldImageConfig, c.image);
-        if (!probeNeeded(body, c.newImageConfig)) {
+        if (!c.expectedProbeError && !probeNeeded(body, c.newImageConfig)) {
             expect(ownPaths(c)).toEqual([]);
         }
     });

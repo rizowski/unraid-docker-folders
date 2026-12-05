@@ -164,7 +164,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     public function skippingTheProbeLosesNoOwnPath(array $case): void
     {
         $body = DockerClient::buildProbeBody($case['inspect'], $case['oldImageConfig'], $case['image']);
-        if (!DockerClient::probeNeeded($body, $case['newImageConfig'])) {
+        if (empty($case['expectedProbeError']) && !DockerClient::probeNeeded($body, $case['newImageConfig'])) {
             $this->assertSame([], DockerClient::probeOwnPaths($case['probeMounts'] ?? [], array_key_exists('sourceMounts', $case) ? $case['sourceMounts'] : [], DockerClient::explicitVolumeNames($body)));
         }
         $this->addToAssertionCount(1);
@@ -201,7 +201,8 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $mounts = array_merge(self::ownAndSourceMounts(), [['Type' => 'volume', 'Name' => 'named', 'Destination' => '/n'], ['Type' => 'bind', 'Source' => '/x', 'Destination' => '/b']]);
         $this->assertSame(['/own'], DockerClient::probeOwnPaths($mounts, [self::HEX_A], ['named']));
-        $this->assertSame([], DockerClient::probeOwnPaths($mounts, null, ['named']), 'a source that cannot be inspected pins nothing');
+        $this->expectException(\RuntimeException::class);
+        DockerClient::probeOwnPaths($mounts, null, ['named']);
     }
 
     #[Test]
@@ -270,13 +271,15 @@ final class DockerClientVolumeProbeTest extends TestCase
     }
 
     #[Test]
-    public function aSourceThatCannotBeInspectedPinsNothingAsOwn(): void
+    public function aSourceThatCannotBeInspectedFailsTheProbeAndNamesTheSource(): void
     {
         $c = new ProbeFakeClient();
         $c->mounts = self::ownAndSourceMounts();
         $c->sources = ['src' => null];
         $r = $c->probeOwnVolumePaths(['HostConfig' => ['VolumesFrom' => ['src']]], 'app-dfm-probe-1');
-        $this->assertSame(['paths' => [], 'error' => null], $r);
+        $this->assertNull($r['paths']);
+        $this->assertStringContainsString('volumes-from source src', (string) $r['error']);
+        $this->assertContains('remove force=1 v=1', $c->log, 'the probe is still removed');
     }
 
     #[Test]
@@ -388,10 +391,14 @@ final class DockerClientVolumeProbeTest extends TestCase
             self::entry('no-run-label', 'app-dfm-probe-000000000003', 'created', [], $now - 100000),
             self::entry('fresh', 'app-dfm-probe-000000000004', 'created', $run, $now - 30),
             self::entry('no-age', 'app-dfm-probe-000000000005', 'created', $run, 0),
+            self::entry('stuck-removing', 'app-dfm-probe-000000000006', 'removing', $run, $now - 601),
+            self::entry('stuck-dead', 'app-dfm-probe-000000000007', 'dead', $run, $now - 601),
+            self::entry('paused', 'app-dfm-probe-000000000008', 'paused', $run, $now - 601),
+            self::entry('restarting', 'app-dfm-probe-000000000009', 'restarting', $run, $now - 601),
         ];
         $c->sweepProbes($now);
-        $this->assertSame(['old-a', 'old-release'], $c->removedIds);
-        $this->assertCount(2, $c->removeTimeouts);
+        $this->assertSame(['old-a', 'old-release', 'stuck-removing', 'stuck-dead'], $c->removedIds);
+        $this->assertCount(4, $c->removeTimeouts);
     }
 
     #[Test]
@@ -433,6 +440,8 @@ final class DockerClientVolumeProbeTest extends TestCase
             self::entry('labelled-created', 'real2', 'created', ['net.dfm.probe' => '1']),
             self::entry('running-probe-name', 'app-dfm-probe-000000000009', 'running', $run),
             self::entry('named-no-label', 'app-dfm-probe-000000000009', 'created', []),
+            self::entry('removing-probe', 'app-dfm-probe-000000000008', 'removing', $run),
+            self::entry('dead-probe', 'app-dfm-probe-000000000007', 'dead', $run),
             ['Id' => 'bare'],
         ];
         $this->assertSame(['a', 'labelled-real', 'labelled-created', 'running-probe-name', 'named-no-label', 'bare'], array_column(DockerClient::withoutProbes($list), 'Id'));

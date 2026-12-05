@@ -3865,7 +3865,7 @@
     ]
   },
   {
-    "name": "regression: a volumes-from source that cannot be inspected still gives the right answer",
+    "name": "regression: a volumes-from source that cannot be inspected fails the probe before anything is stopped",
     "inspect": {
       "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
       "Name": "/b",
@@ -3911,17 +3911,8 @@
         "RW": true
       }
     ],
-    "expected": {
-      "Image": "b:latest",
-      "HostConfig": {
-        "NetworkMode": "bridge",
-        "VolumesFrom": [
-          "a"
-        ]
-      },
-      "Volumes": {}
-    },
-    "sourceMounts": null
+    "sourceMounts": null,
+    "expectedProbeError": true
   },
   {
     "name": "precedence: --mount with no source and an image VOLUME at the same path give one mount with the old volume",

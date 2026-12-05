@@ -417,15 +417,25 @@ describe('RecreateService', () => {
             warn.mockRestore();
         });
 
-        it('a volumes-from source that cannot be inspected pins nothing as own, and says so', async () => {
+        it('a volumes-from source that cannot be inspected fails the probe, naming the source', async () => {
             docker.setProbe([{ Type: 'volume', Name: FRESH, Destination: '/data' }]);
             docker.setSource('src', null);
-            const warn = warnings();
 
-            expect(await service.ownVolumePaths({ HostConfig: { VolumesFrom: ['src'] } }, 'x-dfm-probe-1')).toEqual([]);
+            await expect(service.ownVolumePaths({ HostConfig: { VolumesFrom: ['src'] } }, 'x-dfm-probe-1')).rejects.toThrow(/Could not inspect the volumes-from source src/);
+        });
 
-            expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Could not inspect the volumes-from source src/));
-            warn.mockRestore();
+        it('a volumes-from source that cannot be inspected fails the update before anything is stopped', async () => {
+            const base = runningInspect();
+            build({ ...base, HostConfig: { ...base.HostConfig, VolumesFrom: ['src'] } });
+            docker.setImageConfig({ Cmd: ['serve'], Volumes: { '/data': {} } });
+            docker.setProbe([{ Type: 'volume', Name: FRESH, Destination: '/data' }]);
+            docker.setSource('src', null);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/not started.*volumes-from source src/);
+            expect(docker.calls.some((c) => c.startsWith('stop') || c.startsWith('rename') || c.startsWith('create'))).toBe(false);
         });
 
         it('a named volume the plugin passed itself is not the container own', async () => {
@@ -469,7 +479,7 @@ describe('RecreateService', () => {
             await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-000000000001')).rejects.toThrow(/Could not create the volume probe container/);
 
             expect(docker.sweepRemoved).toEqual(['stale-late']);
-            expect(docker.listCalls[0]).toEqual({ all: true, filters: { status: ['created'], name: ['-dfm-probe-'] } });
+            expect(docker.listCalls[0]).toEqual({ all: true, filters: { name: ['-dfm-probe-'] } });
         });
 
         it('a create the daemon refused (4xx) is not looked up by name', async () => {
@@ -517,11 +527,15 @@ describe('RecreateService', () => {
                 entry('stale-no-run-label', 'myapp-dfm-probe-000000000003', 'created', {}, now - 100_000),
                 entry('stale-fresh', 'myapp-dfm-probe-000000000004', 'created', RUN_LABELS, now - 30),
                 entry('stale-no-age', 'myapp-dfm-probe-000000000005', 'created', RUN_LABELS),
+                entry('stale-removing', 'myapp-dfm-probe-000000000006', 'removing', RUN_LABELS, now - 601),
+                entry('stale-dead', 'myapp-dfm-probe-000000000007', 'dead', RUN_LABELS, now - 601),
+                entry('stale-paused', 'myapp-dfm-probe-000000000008', 'paused', RUN_LABELS, now - 601),
+                entry('stale-restarting', 'myapp-dfm-probe-000000000009', 'restarting', RUN_LABELS, now - 601),
             ]);
 
             await service.sweepProbes(now);
 
-            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release']);
+            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release', 'stale-removing', 'stale-dead']);
         });
 
         it('the sweep does not wait for a removal and logs a failed one', async () => {
@@ -550,15 +564,16 @@ describe('RecreateService', () => {
             expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
         });
 
-        it('the probe is skipped when no volume can come from it, and so is the sweep', async () => {
+        it('the probe is skipped when no volume can come from it, but the sweep still runs', async () => {
             docker.setImageConfig({ Cmd: ['serve'] });
-            docker.listProbes([]);
+            docker.listProbes([entry('stale-mine', 'myapp-dfm-probe-000000000001', 'created', RUN_LABELS, 1)]);
 
             const result = await service.recreateContainer(OLD_ID);
 
             expect(result.success).toBe(true);
             expect(docker.probeLog).toEqual([]);
-            expect(docker.listCalls).toHaveLength(0);
+            expect(docker.sweepRemoved).toEqual(['stale-mine']);
+            expect(docker.listCalls).toHaveLength(1);
         });
 
         it('the probe still runs, after one sweep, when the new image declares a VOLUME', async () => {
