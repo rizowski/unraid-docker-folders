@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type Dockerode from 'dockerode';
 import { describe, expect, it } from 'vitest';
 
-import { buildCreateBody, buildProbeBody, probeNeeded, probeOwnPaths } from '../recreate.service.js';
+import { buildCreateBody, buildProbeBody, explicitVolumeNames, probeNeeded, probeOwnPaths } from '../recreate.service.js';
 
 /**
  * The same fixtures `tests/php/DockerClientRecreateBodyTest.php` reads: for
@@ -21,12 +21,20 @@ interface Case {
     newImageConfig: Record<string, unknown> | null;
     image: string;
     probeMounts?: { Type: string; Name: string; Destination: string }[];
-    probeRemoved?: string[];
+    /** Volume names the volumes-from sources show; null when a source cannot be inspected. */
+    sourceMounts?: string[] | null;
     expected: Record<string, unknown>;
 }
 
 const fixturePath = resolve(fileURLToPath(import.meta.url), '../../../../../../tests/fixtures/recreate/cases.json');
 const cases = JSON.parse(readFileSync(fixturePath, 'utf8')) as Case[];
+
+const ownPaths = (c: Case): string[] =>
+    probeOwnPaths(
+        c.probeMounts ?? [],
+        c.sourceMounts === undefined ? [] : c.sourceMounts,
+        explicitVolumeNames(buildProbeBody(c.inspect as never, c.oldImageConfig, c.image))
+    );
 
 describe('recreate create body: fixtures shared with PHP', () => {
     it('has fixtures', () => {
@@ -34,7 +42,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
     });
 
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, probeOwnPaths(c.probeMounts ?? [], c.probeRemoved ?? []));
+        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, ownPaths(c));
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
     });
@@ -44,7 +52,7 @@ describe('recreate probe: skipping it loses no own path', () => {
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
         const body = buildProbeBody(c.inspect as never, c.oldImageConfig, c.image);
         if (!probeNeeded(body, c.newImageConfig)) {
-            expect(probeOwnPaths(c.probeMounts ?? [], c.probeRemoved ?? [])).toEqual([]);
+            expect(ownPaths(c)).toEqual([]);
         }
     });
 });

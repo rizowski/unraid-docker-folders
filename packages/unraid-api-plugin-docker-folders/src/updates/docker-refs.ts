@@ -117,3 +117,22 @@ export const PROBE_RUN_LABEL = 'net.dfm.probe.run';
 
 /** True when a container's labels mark it as such a probe. It is no container of the user's. */
 export const isProbe = (labels: Record<string, string> | null | undefined): boolean => labels?.[PROBE_LABEL] === '1';
+
+/** The infix of a probe's name, `<container>-dfm-probe-<digits>`. Also the name filter the sweep sends, which lets `listWithoutProbes` show it the probes. */
+export const PROBE_NAME_FILTER = '-dfm-probe-';
+
+/**
+ * True when a Docker list entry is a volume probe: a container that was never
+ * started (state `created`) AND either this release's probe (name ends in
+ * `-dfm-probe-<12 digits>` and it carries `PROBE_RUN_LABEL`) or one the earlier
+ * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
+ * A real container that merely carries a label is no probe. Same rule as PHP's
+ * `DockerClient::isProbeContainer`.
+ */
+export const isProbeContainer = (container: { Names?: string[]; State?: string; Labels?: Record<string, string> | null }): boolean => {
+    if (container.State !== 'created') return false;
+    const name = stripLeadingSlash(container.Names?.[0] ?? '');
+    const labels = container.Labels ?? {};
+    if (/-dfm-probe-\d{12}$/.test(name)) return PROBE_RUN_LABEL in labels;
+    return /-dfm-probe-\d{10}$/.test(name) && !(PROBE_LABEL in labels) && !(PROBE_RUN_LABEL in labels);
+};

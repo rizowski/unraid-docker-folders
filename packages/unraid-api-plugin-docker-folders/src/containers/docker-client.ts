@@ -11,7 +11,7 @@
  */
 
 import Dockerode from 'dockerode';
-import { isProbe, PROBE_LABEL } from '../updates/docker-refs.js';
+import { isProbeContainer, PROBE_NAME_FILTER } from '../updates/docker-refs.js';
 
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
@@ -241,8 +241,6 @@ export interface DockerLifecycleClient extends DockerClient {
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
     createContainer(name: string, config: Record<string, unknown>): Promise<string>;
-    /** `GET /volumes/{name}`: true when the volume exists, false on 404. Any other failure rejects. */
-    volumeExists(name: string): Promise<boolean>;
 }
 
 /**
@@ -263,16 +261,18 @@ const LEGACY_INSPECT_API_VERSION = 'v1.41';
 
 /**
  * A container list without the volume probes of a recreate in flight. They are
- * no container of the user's, so every caller gets the list without them. Only
- * a caller that filters on the probe label (the recreate's own sweep) sees them.
+ * no container of the user's, so every caller gets the list without them, by
+ * the strict rule of `isProbeContainer` (never started, and a probe's name and
+ * label), so a real container that merely carries the label stays. Only the
+ * recreate's own sweep, which filters on the probe name, sees them.
  */
 export async function listWithoutProbes(
     list: (options: { all: boolean; filters?: Record<string, string[]> }) => Promise<DockerListContainer[]>,
     options: { all: boolean; filters?: Record<string, string[]> }
 ): Promise<DockerListContainer[]> {
     const containers = await list(options);
-    const wantsProbes = (options.filters?.label ?? []).includes(`${PROBE_LABEL}=1`);
-    return wantsProbes ? containers : containers.filter((container) => !isProbe(container.Labels));
+    const wantsProbes = (options.filters?.name ?? []).includes(PROBE_NAME_FILTER);
+    return wantsProbes ? containers : containers.filter((container) => !isProbeContainer(container));
 }
 
 export function createDockerClient(): EveryDockerClientShape {
@@ -318,15 +318,6 @@ export function createDockerClient(): EveryDockerClientShape {
                 name,
             });
             return container.id;
-        },
-        volumeExists: async (name) => {
-            try {
-                await dockerode.getVolume(name).inspect();
-                return true;
-            } catch (error) {
-                if ((error as { statusCode?: number } | null)?.statusCode === 404) return false;
-                throw error;
-            }
         },
     };
     return client;
