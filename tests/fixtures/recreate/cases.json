@@ -127,6 +127,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -161,12 +181,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -278,6 +308,34 @@
     },
     "newImageConfig": null,
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -312,17 +370,32 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "Target": "/gone"
+            "Target": "/gone",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -433,6 +506,34 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -481,17 +582,32 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "Target": "/gone"
+            "Target": "/gone",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -631,6 +747,34 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -670,12 +814,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -809,6 +963,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -844,12 +1018,22 @@
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "Target": "/keep",
-            "ReadOnly": true
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -983,6 +1167,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1014,12 +1218,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -1153,6 +1367,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1187,12 +1421,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       },
@@ -1325,6 +1569,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1359,12 +1623,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -1499,6 +1773,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1533,12 +1827,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ],
         "UTSMode": "host"
@@ -1673,6 +1977,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1707,12 +2031,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       },
@@ -1853,6 +2187,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1887,12 +2241,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       },
@@ -1935,6 +2299,25 @@
     "oldImageConfig": {},
     "newImageConfig": {},
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/shared",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/own",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
     "expected": {
       "Image": "app:latest",
       "Volumes": {
@@ -1949,7 +2332,12 @@
           {
             "Type": "volume",
             "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "Target": "/own"
+            "Target": "/own",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -1989,6 +2377,26 @@
     "oldImageConfig": {},
     "newImageConfig": {},
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/shared",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/own",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
     "expected": {
       "Image": "app:latest",
       "Volumes": {
@@ -2001,12 +2409,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/shared"
+            "Target": "/shared",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "Target": "/own"
+            "Target": "/own",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -2415,6 +2833,26 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -2449,12 +2887,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       }
@@ -2592,6 +3040,33 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "data-vol",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -2783,6 +3258,34 @@
       }
     },
     "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -2822,12 +3325,22 @@
           {
             "Type": "volume",
             "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Target": "/keep"
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           },
           {
             "Type": "volume",
             "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "Target": "/mine"
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
           }
         ]
       },
@@ -2872,12 +3385,16 @@
       }
     },
     "image": "b:latest",
-    "sourceMounts": [
+    "probeMounts": [
       {
+        "Type": "volume",
         "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "Destination": "/data"
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
       }
     ],
+    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -2927,12 +3444,16 @@
       }
     },
     "image": "b:latest",
-    "sourceMounts": [
+    "probeMounts": [
       {
+        "Type": "volume",
         "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "Destination": "/data"
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
       }
     ],
+    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -2974,12 +3495,16 @@
     "oldImageConfig": {},
     "newImageConfig": {},
     "image": "b:latest",
-    "sourceMounts": [
+    "probeMounts": [
       {
+        "Type": "volume",
         "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "Destination": "/data"
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
       }
     ],
+    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "Volumes": {
@@ -3021,12 +3546,16 @@
     "oldImageConfig": {},
     "newImageConfig": {},
     "image": "b:latest",
-    "sourceMounts": [
+    "probeMounts": [
       {
+        "Type": "volume",
         "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "Destination": "/data"
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
       }
     ],
+    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3082,11 +3611,17 @@
       }
     },
     "image": "b:latest",
-    "sourceMounts": [
+    "probeMounts": [
       {
-        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "Destination": "/data"
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
       }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     ],
     "expected": {
       "Image": "b:latest",
@@ -3104,6 +3639,778 @@
         ]
       },
       "Volumes": {}
+    }
+  },
+  {
+    "name": "probe: the container own anonymous volume is kept and marked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "probe: a path the new image dropped has no own volume, nothing is pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: the container's image declares the path, the source's volume is not pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: the container's image does not declare the path, the source's volume is not pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: a source starts mounting a path the container had its own volume at",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: a volumes-from source that cannot be inspected still gives the right answer",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "precedence: --mount with no source and an image VOLUME at the same path give one mount with the old volume",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {},
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "marked pin at a path the new image dropped is dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": null,
+    "newImageConfig": null,
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "marked read-only pin at a path the probe shows as own is kept unchanged",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": false
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "migration: an unmarked pin from older code at an own path gets the marker",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "migration: an unmarked pin at a path the new image dropped is dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "user --mount src=<hex> at a path no image declares is kept and stays unmarked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "probe: a read-only own volume is pinned read-only and marked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": false
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
     }
   }
 ]

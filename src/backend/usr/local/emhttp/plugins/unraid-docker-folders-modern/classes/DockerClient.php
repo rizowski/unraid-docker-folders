@@ -690,12 +690,13 @@ class DockerClient
    *
    * @param string $id Container ID or name
    * @param bool $force Force removal
+   * @param bool $volumes Also remove the anonymous volumes the container made itself (a volume of a source container stays)
    * @return bool Success
    */
-  public function removeContainer($id, $force = false)
+  public function removeContainer($id, $force = false, $volumes = false)
   {
-    $params = $force ? '?force=1' : '';
-    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . "{$params}");
+    $query = http_build_query(array_filter(['force' => $force ? 1 : 0, 'v' => $volumes ? 1 : 0]));
+    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . ($query !== '' ? "?{$query}" : ''));
     return $response !== false;
   }
 
@@ -2229,89 +2230,138 @@ class DockerClient
     return $config;
   }
 
-  /** A HostConfig.Mounts entry shaped like the one reuseAnonymousVolumes pins. */
-  private static function isPinnedAnonymousMount(array $mount): bool
+  /** Label on a volume mount this code pinned: the container's own anonymous volume, kept by path. */
+  const OWNED_LABEL = 'net.dfm.owned';
+
+  private static function isHexName($name): bool
   {
-    return ($mount['Type'] ?? '') === 'volume'
-      && preg_match('/^[0-9a-f]{64}$/', (string) ($mount['Source'] ?? '')) === 1
-      && !array_diff(array_keys($mount), ['Type', 'Source', 'Target', 'ReadOnly']);
+    return preg_match('/^[0-9a-f]{64}$/', (string) $name) === 1;
+  }
+
+  /** A HostConfig.Mounts entry that names a 64-hex volume: a pin of this code, an older pin, or a user's `--mount src=<hex>`. */
+  private static function isHexVolumeMount(array $mount): bool
+  {
+    return ($mount['Type'] ?? '') === 'volume' && self::isHexName($mount['Source'] ?? '');
+  }
+
+  /** A hex pin that carries OWNED_LABEL. */
+  private static function isOwnedPin(array $mount): bool
+  {
+    return self::isHexVolumeMount($mount) && (($mount['VolumeOptions']['Labels'][self::OWNED_LABEL] ?? null) === '1');
+  }
+
+  /** A hex pin as an older version wrote it (no label, no options): shape only, so a user's own mount looks the same. */
+  private static function isLegacyPin(array $mount): bool
+  {
+    return self::isHexVolumeMount($mount) && !array_diff(array_keys($mount), ['Type', 'Source', 'Target', 'ReadOnly']);
+  }
+
+  /**
+   * The body of the probe: a container that is created and never started, only
+   * to ask the daemon which paths the NEW image gives this container a fresh
+   * volume of its own. It carries what decides that and nothing else: the
+   * image, the user's Config.Volumes, Binds, VolumesFrom and HostConfig.Mounts
+   * without the hex pins (the pins are what the probe is asked about). No
+   * network, labels, ports or env, so it never joins a stack.
+   */
+  public static function buildProbeBody(array $inspect, ?array $oldImageConfig, string $image): array
+  {
+    $hostConfig = $inspect['HostConfig'] ?? [];
+    $config = self::userSettingsConfig($inspect['Config'] ?? [], $oldImageConfig, (string) ($inspect['Id'] ?? ''));
+    $body = ['Image' => $image, 'HostConfig' => ['NetworkMode' => 'none']];
+    if (!empty($config['Volumes'])) {
+      $body['Volumes'] = $config['Volumes'];
+    }
+    foreach (['Binds', 'VolumesFrom'] as $key) {
+      if (!empty($hostConfig[$key])) {
+        $body['HostConfig'][$key] = $hostConfig[$key];
+      }
+    }
+    $mounts = array_values(array_filter((array) ($hostConfig['Mounts'] ?? []), fn($m) => !self::isHexVolumeMount((array) $m)));
+    if ($mounts) {
+      $body['HostConfig']['Mounts'] = $mounts;
+    }
+    return self::emptyMapsToObjects($body);
+  }
+
+  /**
+   * The paths where the probe got a fresh anonymous volume of its own: a
+   * volume in the probe's Mounts that `rm -v` removed. A volume a source
+   * container supplies, a named volume and a bind mount survive `rm -v`.
+   *
+   * @param array[] $probeMounts Mounts of the probe's inspect
+   * @param string[] $removed names of the probe's volumes that were gone after the probe was removed
+   * @return string[]
+   */
+  public static function probeOwnPaths(array $probeMounts, array $removed): array
+  {
+    $paths = [];
+    foreach ($probeMounts as $mount) {
+      if (($mount['Type'] ?? '') === 'volume' && in_array($mount['Name'] ?? '', $removed, true)) {
+        $paths[] = (string) $mount['Destination'];
+      }
+    }
+    return $paths;
   }
 
   /**
    * HostConfig.Mounts for a recreate that keeps the old anonymous volumes.
    *
-   * A recreate would otherwise get a new empty volume for each one and
-   * orphan the old data. An anonymous volume is a volume mount with a
-   * 64-hex name that the user did not name: not the source of a bind
-   * ("name:/path") or of a HostConfig.Mounts entry.
+   * A recreate would otherwise give the container a new empty volume for each
+   * one and orphan the old data. Whether the new container gets a volume of
+   * its own at a path is not guessed: the probe (buildProbeBody) was created
+   * from the new image and $ownPaths holds the paths where it got one.
    *
-   * A declared mount with an empty Source gets the old volume name. A target
-   * already in Binds or Mounts is not added twice.
+   * An old 64-hex volume of the container is kept only at such a path, as
+   * `{Type: volume, Source: <hex>, Target, ReadOnly?, VolumeOptions: {Labels:
+   * {OWNED_LABEL: "1"}}}`. A path a source container supplies, or that the new
+   * image no longer declares, has no own volume in the probe, so nothing is
+   * pinned there. A marked pin at a path the probe no longer shows is dropped.
+   * Binds, named volumes, bind mounts and other mounts pass as the user set
+   * them. A mount with an empty Source (`--mount type=volume,dst=/x`) gets the
+   * old volume back, unmarked.
    *
-   * With `--volumes-from`, inspect lists the source's volumes in Mounts too,
-   * under 64-hex names and nowhere else. Those are not this container's own:
-   * Docker resolves them from the source again on every create, so pinning
-   * them would freeze the share on the source's volume of today. When
-   * VolumesFrom is set, a volume that belongs to a source container is skipped.
-   * $sourceMounts is the sources' Mounts. A volume is the source's when its
-   * name is in them, or when its path is one the sources mount (after the
-   * source was replaced, its volume has a new name and this container still
-   * lists the old one), or when its path is not in this container's own
-   * Config.Volumes. Docker gives volumes-from precedence over an anonymous
-   * `-v /x` and over the image's VOLUME at a path a source already mounts
-   * (checked on Docker 29: `docker run --volumes-from a -v /data` creates no
-   * volume of its own), so a hex volume at such a path is never this
-   * container's own. Only a declared mount is: an entry in HostConfig.Mounts
-   * with an empty Source (`--mount type=volume,dst=/x`) wins over the source,
-   * so it gets its volume back first. A hex Source already pinned in
-   * HostConfig.Mounts is not touched (this code never pins a source's volume).
-   * When the sources could not be read ($sourceMounts null), a volume at a
-   * path that is not in Config.Volumes is skipped instead.
+   * An unmarked hex pin (an older version's, or a user's `--mount src=<hex>`)
+   * follows the old rule once: dropped at a path the old image declared and the
+   * new one does not, kept otherwise, and marked only where the probe shows an
+   * own volume, so a user's mount at a path no image declares stays.
    *
-   * An anonymous volume at a path the OLD image declared with VOLUME, and the
-   * NEW image no longer declares, is dropped: the new image does not want
-   * that path to be a volume. The old volume stays on disk, unattached. A
-   * path that is not in the old image's Volumes is the user's own (for
-   * example `docker run -v /data`) and is always kept.
-   *
-   * Known gap, kept on purpose: a user's own `-v /x` at a path the old image
-   * also declared, which the new image no longer declares, is dropped too.
-   * Inspect shows the same anonymous volume in both cases, so the two cannot
-   * be told apart.
-   *
-   * The first recreate pins each kept anonymous volume into HostConfig.Mounts
-   * as `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next
-   * recreate that entry is a declared mount, so the same rule applies to it:
-   * an entry of exactly that shape at a removed path is dropped too. Inspect
-   * shows a user's own `--mount type=volume,src=<64-hex>,dst=/x` the same way,
-   * so that one is dropped as well when the old image declared /x and the new
-   * one does not (the same known gap). A mount with a named volume, a
-   * subpath, volume options or any other type is never dropped.
-   *
-   * With either image Config unknown (null), nothing is dropped. Any other
-   * declared mount in HostConfig.Mounts is never dropped.
-   *
-   * @param array|null $oldImageConfig inspect Config of the old image
-   * @param array|null $newImageConfig inspect Config of the image the new container uses
+   * @param string[] $ownPaths see probeOwnPaths
+   * @param array|null $oldImageConfig inspect Config of the old image (unmarked pins only)
+   * @param array|null $newImageConfig inspect Config of the new image (unmarked pins only)
    */
-  public static function reuseAnonymousVolumes(array $inspect, ?array $oldImageConfig = null, ?array $newImageConfig = null, ?array $sourceMounts = null): array
+  public static function reuseAnonymousVolumes(array $inspect, array $ownPaths, ?array $oldImageConfig = null, ?array $newImageConfig = null): array
   {
     $removedByImage = [];
     if ($oldImageConfig !== null && $newImageConfig !== null) {
       $removedByImage = array_diff_key((array) ($oldImageConfig['Volumes'] ?? []), (array) ($newImageConfig['Volumes'] ?? []));
     }
+    $own = array_flip($ownPaths);
+    $marker = ['Labels' => [self::OWNED_LABEL => '1']];
 
-    $hostConfig = $inspect['HostConfig'] ?? [];
-    $mounts = array_values((array) ($hostConfig['Mounts'] ?? []));
-    if ($removedByImage) {
-      $mounts = array_values(array_filter($mounts, fn($m) => !self::isPinnedAnonymousMount((array) $m) || !array_key_exists((string) ($m['Target'] ?? ''), $removedByImage)));
+    $mounts = [];
+    foreach ((array) ($inspect['HostConfig']['Mounts'] ?? []) as $mount) {
+      $target = (string) ($mount['Target'] ?? '');
+      if (self::isOwnedPin($mount)) {
+        if (isset($own[$target])) {
+          $mounts[] = $mount;
+        }
+        continue;
+      }
+      if (self::isLegacyPin($mount)) {
+        if (array_key_exists($target, $removedByImage)) {
+          continue;
+        }
+        if (isset($own[$target])) {
+          $mount['VolumeOptions'] = $marker;
+        }
+      }
+      $mounts[] = $mount;
     }
-    $sharedFrom = !empty($hostConfig['VolumesFrom']);
-    $ownVolumes = (array) ($inspect['Config']['Volumes'] ?? []);
 
     $named = [];
     $targets = [];
-    foreach ((array) ($hostConfig['Binds'] ?? []) as $bind) {
+    foreach ((array) ($inspect['HostConfig']['Binds'] ?? []) as $bind) {
       $parts = explode(':', (string) $bind);
       $named[$parts[0]] = true;
       if (isset($parts[1])) {
@@ -2330,31 +2380,21 @@ class DockerClient
     foreach ((array) ($inspect['Mounts'] ?? []) as $mount) {
       $name = (string) ($mount['Name'] ?? '');
       $target = (string) ($mount['Destination'] ?? '');
-      if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !preg_match('/^[0-9a-f]{64}$/', $name) || isset($named[$name])) {
+      if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !self::isHexName($name) || isset($named[$name])) {
         continue;
       }
-      // A declared mount with an empty Source: fill in the old volume. It is
-      // the container's own even where a source mounts the same path.
       foreach ($mounts as $i => $declared) {
         if (($declared['Type'] ?? '') === 'volume' && ($declared['Target'] ?? '') === $target && empty($declared['Source'])) {
           $mounts[$i]['Source'] = $name;
           continue 2;
         }
       }
-      if ($sharedFrom) {
-        $fromSource = !array_key_exists($target, $ownVolumes)
-          || ($sourceMounts !== null
-            && (in_array($name, array_column($sourceMounts, 'Name'), true)
-              || in_array($target, array_column($sourceMounts, 'Destination'), true)));
-        if ($fromSource) {
-          continue;
-        }
-      }
-      if (!isset($targets[$target]) && !array_key_exists($target, $removedByImage)) {
+      if (isset($own[$target]) && !isset($targets[$target])) {
         $entry = ['Type' => 'volume', 'Source' => $name, 'Target' => $target];
         if (($mount['RW'] ?? true) === false) {
           $entry['ReadOnly'] = true;
         }
+        $entry['VolumeOptions'] = $marker;
         $mounts[] = $entry;
       }
     }
@@ -2369,14 +2409,14 @@ class DockerClient
    * is not part of it (see planNetworks).
    *
    * @param array|null $oldImageConfig inspect Config of the old image, null when unknown
-   * @param array|null $newImageConfig inspect Config of the new image, null when unknown
+   * @param array|null $newImageConfig inspect Config of the image the new container uses, null when unknown
    * @param string $image the resolved image tag the new container uses
    * @param bool $endpointMacs true when the endpoints carry the MACs (the
    *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
    *   dropped then, because the primary endpoint has it
-   * @param array[]|null $sourceMounts the Mounts of the VolumesFrom sources, null when unknown (see reuseAnonymousVolumes)
+   * @param string[] $ownPaths where the probe got a fresh volume (see probeOwnPaths)
    */
-  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, ?array $sourceMounts = null): array
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, array $ownPaths = []): array
   {
     $config = self::userSettingsConfig(
       $inspect['Config'] ?? [],
@@ -2399,7 +2439,7 @@ class DockerClient
     unset($createBody['HostConfig']['ContainerIDFile']);
 
     // Keep anonymous volumes (and their data) across the recreate.
-    $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig, $sourceMounts);
+    $mounts = self::reuseAnonymousVolumes($inspect, $ownPaths, $oldImageConfig, $newImageConfig);
     // Empty means every mount was dropped: the copy of the inspect's own
     // Mounts must go too, or the dropped volume comes back.
     if ($mounts !== []) {
@@ -2418,27 +2458,65 @@ class DockerClient
   }
 
   /**
-   * The Mounts of the containers this one takes volumes from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
-   * one inspect fails: the caller then falls back to the path rule.
+   * Ask the daemon where the new container would get a fresh volume of its
+   * own: create the probe (never start it), read its Mounts, remove it with its
+   * volumes, then see which of its volumes are gone. The probe is removed on
+   * every path. Nothing has been stopped yet when this runs, so any failure
+   * here, including a probe that cannot be removed, fails the recreate cleanly.
+   *
+   * @return array ['paths' => string[]|null, 'error' => string|null]
    */
-  private function volumesFromMounts(array $inspect): ?array
+  public function probeOwnVolumePaths(array $probeBody, string $probeName): array
   {
-    $sources = (array) ($inspect['HostConfig']['VolumesFrom'] ?? []);
-    if ($sources === []) {
-      return null;
+    $probeId = $this->createContainer($probeName, $probeBody);
+    if (!$probeId) {
+      return ['paths' => null, 'error' => "Could not create the volume probe container {$probeName}: " . $this->lastError];
     }
-    $names = [];
-    foreach ($sources as $source) {
-      $ref = preg_replace('/:(ro|rw)$/', '', (string) $source);
-      $info = $this->inspectContainerRaw($ref);
-      if (!$info) {
-        return null;
+    $mounts = [];
+    $error = null;
+    try {
+      $info = $this->inspectContainerRaw($probeId);
+      if ($info) {
+        $mounts = (array) ($info['Mounts'] ?? []);
+      } else {
+        $error = "Could not inspect the volume probe container {$probeName}: " . $this->lastError;
       }
-      foreach ((array) ($info['Mounts'] ?? []) as $mount) {
-        $names[] = ['Name' => (string) ($mount['Name'] ?? ''), 'Destination' => (string) ($mount['Destination'] ?? '')];
+    } catch (\Throwable $e) {
+      $error = "Volume probe {$probeName} failed: " . $e->getMessage();
+    } finally {
+      // v=1 removes only the volumes the probe made itself.
+      $removed = $this->removeContainer($probeId, true, true) || $this->removeContainer($probeId, true, true);
+    }
+    if (!$removed) {
+      return ['paths' => null, 'error' => "Could not remove the volume probe container {$probeName}, remove it by hand: " . $this->lastError];
+    }
+    if ($error !== null) {
+      return ['paths' => null, 'error' => $error];
+    }
+    $gone = [];
+    foreach ($mounts as $mount) {
+      $name = (string) ($mount['Name'] ?? '');
+      if (($mount['Type'] ?? '') !== 'volume' || !self::isHexName($name)) {
+        continue;
+      }
+      $exists = $this->volumeExists($name);
+      if ($exists === null) {
+        return ['paths' => null, 'error' => "Could not check volume {$name} after the probe: " . $this->lastError];
+      }
+      if (!$exists) {
+        $gone[] = $name;
       }
     }
-    return $names;
+    return ['paths' => self::probeOwnPaths($mounts, $gone), 'error' => null];
+  }
+
+  /** True when the volume exists, false on 404, null when the answer is unknown. */
+  public function volumeExists(string $name): ?bool
+  {
+    if ($this->request('GET', '/volumes/' . rawurlencode($name)) !== false) {
+      return true;
+    }
+    return $this->lastErrorCode === 404 ? false : null;
   }
 
   /**
@@ -2479,8 +2557,19 @@ class DockerClient
     $image = $this->resolveImageTag($inspect['Config']['Image'] ?? '', $containerName);
 
     // The image the new container will use, inspected right before the create
-    // (after the pull). Without it no anonymous volume is dropped.
+    // (after the pull). Only the migration rule for older pins reads it.
     $newImageConfig = $this->getImageConfig($image);
+
+    // Ask the daemon where the new image gives this container a volume of its
+    // own. Before anything is stopped: a failure here changes nothing.
+    $probe = $this->probeOwnVolumePaths(
+      self::buildProbeBody($inspect, $imageConfig, $image),
+      $containerName . '-dfm-probe-' . time()
+    );
+    if ($probe['error'] !== null) {
+      $result['error'] = "Recreate of {$containerName} not started: " . $probe['error'];
+      return $result;
+    }
 
     // MAC addresses. From API 1.44 each endpoint's MacAddress is kept, set by
     // the user or generated by Docker, so a router's DHCP reservation stays
@@ -2493,7 +2582,7 @@ class DockerClient
     $daemonApi = $this->getDaemonApiVersion();
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
-    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $this->volumesFromMounts($inspect));
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $probe['paths']);
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.

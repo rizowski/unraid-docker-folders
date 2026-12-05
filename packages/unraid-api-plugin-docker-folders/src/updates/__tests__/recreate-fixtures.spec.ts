@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type Dockerode from 'dockerode';
 import { describe, expect, it } from 'vitest';
 
-import { buildCreateBody } from '../recreate.service.js';
+import { buildCreateBody, probeOwnPaths } from '../recreate.service.js';
 
 /**
  * The same fixtures `tests/php/DockerClientRecreateBodyTest.php` reads: for
@@ -20,7 +20,8 @@ interface Case {
     oldImageConfig: Record<string, unknown> | null;
     newImageConfig: Record<string, unknown> | null;
     image: string;
-    sourceMounts?: { Name: string; Destination: string }[];
+    probeMounts?: { Type: string; Name: string; Destination: string }[];
+    probeRemoved?: string[];
     expected: Record<string, unknown>;
 }
 
@@ -33,7 +34,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
     });
 
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, false, false, c.sourceMounts ?? null);
+        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, false, false, probeOwnPaths(c.probeMounts ?? [], c.probeRemoved ?? []));
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
     });

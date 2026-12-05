@@ -63,7 +63,8 @@ export interface DockerContainerHandle {
     stop(options: { t: number }): Promise<unknown>;
     restart(options: { t: number }): Promise<unknown>;
     unpause(): Promise<unknown>;
-    remove(options: { force: boolean }): Promise<unknown>;
+    /** `v` also removes the anonymous volumes the container made itself. */
+    remove(options: { force: boolean; v?: boolean }): Promise<unknown>;
 }
 
 export interface DockerImageHandle {
@@ -239,6 +240,8 @@ export interface DockerLifecycleClient extends DockerClient {
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
     createContainer(name: string, config: Record<string, unknown>): Promise<string>;
+    /** `GET /volumes/{name}`: true when the volume exists, false on 404. Any other failure rejects. */
+    volumeExists(name: string): Promise<boolean>;
 }
 
 /**
@@ -300,6 +303,15 @@ export function createDockerClient(): EveryDockerClientShape {
                 name,
             });
             return container.id;
+        },
+        volumeExists: async (name) => {
+            try {
+                await dockerode.getVolume(name).inspect();
+                return true;
+            } catch (error) {
+                if ((error as { statusCode?: number } | null)?.statusCode === 404) return false;
+                throw error;
+            }
         },
     };
     return client;

@@ -164,78 +164,101 @@ export function userSettingsConfig(
     return out;
 }
 
-/** One of a `--volumes-from` source's Mounts: what `reuseAnonymousVolumes` needs. */
-export interface SourceMount {
-    Name: string;
-    Destination: string;
+/** Label on a volume mount this code pinned: the container's own anonymous volume, kept by path. */
+export const OWNED_LABEL = 'net.dfm.owned';
+
+const isHexName = (value: unknown): boolean => /^[0-9a-f]{64}$/.test(String(value ?? ''));
+
+/** A HostConfig.Mounts entry that names a 64-hex volume: a pin of this code, an older pin, or a user's `--mount src=<hex>`. */
+const isHexVolumeMount = (mount: RawConfig): boolean => mount.Type === 'volume' && isHexName(mount.Source);
+
+/** A hex pin that carries `OWNED_LABEL`. */
+const isOwnedPin = (mount: RawConfig): boolean =>
+    isHexVolumeMount(mount) && asMap(asMap(mount.VolumeOptions).Labels)[OWNED_LABEL] === '1';
+
+/** A hex pin as an older version wrote it (no label, no options): shape only, so a user's own mount looks the same. */
+const isLegacyPin = (mount: RawConfig): boolean =>
+    isHexVolumeMount(mount) && Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key));
+
+/**
+ * The body of the probe, ported from `DockerClient::buildProbeBody`: a container
+ * that is created and never started, only to ask the daemon which paths the NEW
+ * image gives this container a fresh volume of its own. It carries the image,
+ * the user's Config.Volumes, Binds, VolumesFrom and HostConfig.Mounts without
+ * the hex pins, and no network, labels, ports or env.
+ */
+export function buildProbeBody(inspect: RawConfig, oldImageConfig: RawConfig | null, image: string): RawConfig {
+    const hostConfig = asMap(inspect.HostConfig);
+    const config = userSettingsConfig(asMap(inspect.Config), oldImageConfig, String(inspect.Id ?? ''));
+    const probeHost: RawConfig = { NetworkMode: 'none' };
+    for (const key of ['Binds', 'VolumesFrom']) {
+        if (Array.isArray(hostConfig[key]) && hostConfig[key].length > 0) probeHost[key] = hostConfig[key];
+    }
+    const mounts = ((hostConfig.Mounts as RawConfig[] | undefined) ?? []).filter((mount) => !isHexVolumeMount(mount));
+    if (mounts.length > 0) probeHost.Mounts = mounts;
+    const body: RawConfig = { Image: image, HostConfig: probeHost };
+    if (Object.keys(asMap(config.Volumes)).length > 0) body.Volumes = config.Volumes;
+    return body;
 }
 
-/** A HostConfig.Mounts entry shaped like the one `reuseAnonymousVolumes` pins. */
-function isPinnedAnonymousMount(mount: RawConfig): boolean {
-    return (
-        mount.Type === 'volume' &&
-        /^[0-9a-f]{64}$/.test(String(mount.Source ?? '')) &&
-        Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key))
-    );
+/**
+ * The paths where the probe got a fresh anonymous volume of its own: a volume
+ * in the probe's Mounts that `rm -v` removed. A volume a source container
+ * supplies, a named volume and a bind mount survive `rm -v`.
+ */
+export function probeOwnPaths(probeMounts: RawConfig[], removed: string[]): string[] {
+    return probeMounts
+        .filter((mount) => mount.Type === 'volume' && removed.includes(String(mount.Name ?? '')))
+        .map((mount) => String(mount.Destination));
 }
 
 /**
  * `HostConfig.Mounts` for a recreate that keeps the old anonymous volumes,
  * ported from `DockerClient::reuseAnonymousVolumes`.
  *
- * An anonymous volume is a volume mount with a 64-hex name that no bind or
- * HostConfig.Mounts entry names. One at a path the OLD image declared with
- * VOLUME and the NEW image no longer declares is dropped (the old volume stays
- * on disk, unattached). A path the old image did not declare is the user's own
- * and is always kept; so is any declared mount. With either image Config
- * unknown (null), nothing is dropped.
+ * Whether the new container gets a volume of its own at a path is not guessed:
+ * the probe was created from the new image and `ownPaths` holds the paths where
+ * it got one. An old 64-hex volume of the container is kept only at such a path,
+ * pinned with `VolumeOptions.Labels[OWNED_LABEL] = "1"`. A path a source
+ * supplies, or that the new image no longer declares, has no own volume in the
+ * probe, so nothing is pinned there. A marked pin at a path the probe no longer
+ * shows is dropped. Binds, named volumes, bind mounts and other mounts pass as
+ * the user set them. A mount with an empty Source (`--mount type=volume,dst=/x`)
+ * gets the old volume back, unmarked.
  *
- * With `--volumes-from`, inspect lists the source's volumes in Mounts too. Those
- * are not this container's own: Docker resolves them from the source on every
- * create, so a volume that belongs to a source is skipped when VolumesFrom is
- * set (`sourceMounts`: the sources' Mounts). It is the source's when its name
- * is among them, or when its path is one the sources mount (after the source
- * was replaced its volume has a new name and this container still lists the old
- * one), or when its path is not in this container's own Config.Volumes. Docker
- * gives volumes-from precedence over an anonymous `-v /x` and over the image's
- * VOLUME at a path a source already mounts (checked on Docker 29:
- * `docker run --volumes-from a -v /data` creates no volume of its own), so a hex
- * volume at such a path is never this container's own. Only a declared mount is:
- * an entry in HostConfig.Mounts with an empty Source
- * (`--mount type=volume,dst=/x`) wins over the source, so it gets its volume
- * back first. A hex Source already pinned in HostConfig.Mounts is not touched
- * (this code never pins a source's volume). With `sourceMounts` null (a source
- * could not be read), a volume at a path not in Config.Volumes is skipped.
- *
- * The first recreate pins each kept volume into HostConfig.Mounts as
- * `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next recreate
- * an entry of exactly that shape at a removed path is dropped by the same
- * rule. A user's `--mount type=volume,src=<64-hex>` looks the same, so it is
- * dropped too (same known gap). Named volumes, subpaths, volume options and
- * other mount types are never dropped.
- *
- * Known gap, kept on purpose (same as PHP): a user's own `-v /x` at a path the
- * old image also declared, which the new image no longer declares, is dropped
- * too. Inspect shows the same anonymous volume in both cases.
+ * An unmarked hex pin (an older version's, or a user's `--mount src=<hex>`)
+ * follows the old rule once: dropped at a path the old image declared and the
+ * new one does not, kept otherwise, and marked only where the probe shows an
+ * own volume, so a user's mount at a path no image declares stays.
  */
 export function reuseAnonymousVolumes(
     inspect: RawConfig,
+    ownPaths: string[],
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
-    sourceMounts: SourceMount[] | null = null,
 ): RawConfig[] {
-    const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
+    const hostConfig = asMap(inspect.HostConfig);
     const removedByImage =
         oldImageConfig !== null && newImageConfig !== null
             ? omitKeys(asMap(oldImageConfig.Volumes), asMap(newImageConfig.Volumes))
             : {};
-    // An entry this function pinned on an earlier recreate follows the same
-    // removed-by-image rule as an anonymous volume inspect lists.
-    const mounts = ((hostConfig.Mounts as RawConfig[] | undefined) ?? [])
-        .filter((mount) => !(isPinnedAnonymousMount(mount) && String(mount.Target ?? '') in removedByImage))
-        .map((mount) => ({ ...mount }));
-    const sharedFrom = Array.isArray(hostConfig.VolumesFrom) && hostConfig.VolumesFrom.length > 0;
-    const ownVolumes = asMap(((inspect.Config ?? {}) as RawConfig).Volumes);
+    const own = new Set(ownPaths);
+    const marker = { Labels: { [OWNED_LABEL]: '1' } };
+
+    const mounts: RawConfig[] = [];
+    for (const declared of (hostConfig.Mounts as RawConfig[] | undefined) ?? []) {
+        const mount = { ...declared };
+        const target = String(mount.Target ?? '');
+        if (isOwnedPin(mount)) {
+            if (own.has(target)) mounts.push(mount);
+            continue;
+        }
+        if (isLegacyPin(mount)) {
+            if (target in removedByImage) continue;
+            if (own.has(target)) mount.VolumeOptions = marker;
+        }
+        mounts.push(mount);
+    }
 
     const named = new Set<string>();
     const targets = new Set<string>();
@@ -252,21 +275,20 @@ export function reuseAnonymousVolumes(
     for (const mount of (inspect.Mounts as RawConfig[] | undefined) ?? []) {
         const name = String(mount.Name ?? '');
         const target = String(mount.Destination ?? '');
-        if (mount.Type !== 'volume' || target === '' || !/^[0-9a-f]{64}$/.test(name) || named.has(name)) continue;
-        // A declared mount with an empty Source: fill in the old volume. It is
-        // the container's own even where a source mounts the same path.
+        if (mount.Type !== 'volume' || target === '' || !isHexName(name) || named.has(name)) continue;
         const declared = mounts.find((m) => m.Type === 'volume' && m.Target === target && !m.Source);
         if (declared) {
             declared.Source = name;
             continue;
         }
-        if (sharedFrom) {
-            const fromSource =
-                !(target in ownVolumes) || (sourceMounts?.some((m) => m.Name === name || m.Destination === target) ?? false);
-            if (fromSource) continue;
-        }
-        if (!targets.has(target) && !(target in removedByImage)) {
-            mounts.push({ Type: 'volume', Source: name, Target: target, ...(mount.RW === false ? { ReadOnly: true } : {}) });
+        if (own.has(target) && !targets.has(target)) {
+            mounts.push({
+                Type: 'volume',
+                Source: name,
+                Target: target,
+                ...(mount.RW === false ? { ReadOnly: true } : {}),
+                VolumeOptions: marker,
+            });
         }
     }
     return mounts;
@@ -297,7 +319,7 @@ export function buildCreateBody(
     newImageConfig: RawConfig | null = null,
     derivedMacs = false,
     endpointMacs = false,
-    sourceMounts: SourceMount[] | null = null,
+    ownPaths: string[] = [],
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -313,7 +335,7 @@ export function buildCreateBody(
     const { ContainerIDFile: _containerIdFile, Mounts: _inspectMounts, ...hostConfigRest } = hostConfig;
 
     // Keep anonymous volumes (and their data) across the recreate.
-    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig, sourceMounts);
+    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, ownPaths, oldImageConfig, newImageConfig);
     const createBody: RawConfig = {
         ...config,
         HostConfig: mounts.length > 0 ? { ...hostConfigRest, Mounts: mounts } : hostConfigRest,
@@ -413,6 +435,17 @@ export class RecreateService {
         if (oldImageConfig === null) {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
         }
+        // Ask the daemon where the new image gives this container a volume of its
+        // own. Before anything is stopped: a failure here changes nothing.
+        let ownPaths: string[];
+        try {
+            ownPaths = await this.ownVolumePaths(
+                buildProbeBody(inspect as unknown as RawConfig, oldImageConfig, resolveImageTag(String(inspect.Config?.Image ?? ''), containerName)),
+                `${containerName}-dfm-probe-${Math.floor(Date.now() / 1000)}`,
+            );
+        } catch (error) {
+            return { success: false, newId: null, error: `Recreate of ${containerName} not started: ${errorMessage(error)}` };
+        }
         await this.restoreStoppedMac(inspect);
         const apiVersion = await this.daemonApiVersion();
         const createBody = buildCreateBody(
@@ -422,7 +455,7 @@ export class RecreateService {
             newImageConfig,
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),
-            await this.volumesFromMounts(inspect),
+            ownPaths,
         );
 
         let newId: string | null = null;
@@ -514,22 +547,54 @@ export class RecreateService {
     }
 
     /**
-     * The Mounts of the containers this one takes volumes from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
-     * an inspect fails: `reuseAnonymousVolumes` then falls back to the path rule.
+     * Ask the daemon where the new container would get a fresh volume of its
+     * own, ported from `DockerClient::probeOwnVolumePaths`: create the probe
+     * (never start it), read its Mounts, remove it with its volumes, then see
+     * which of its volumes are gone. The probe is removed on every path. Nothing
+     * has been stopped yet, so a failure here, a probe that cannot be removed
+     * included, fails the recreate cleanly. Throws with the reason.
      */
-    private async volumesFromMounts(inspect: Dockerode.ContainerInspectInfo): Promise<SourceMount[] | null> {
-        const sources = ((inspect.HostConfig as RawConfig | undefined)?.VolumesFrom as string[] | undefined) ?? [];
-        if (sources.length === 0) return null;
-        const mounts: SourceMount[] = [];
+    async ownVolumePaths(probeBody: RawConfig, probeName: string): Promise<string[]> {
+        let probeId: string;
         try {
-            for (const source of sources) {
-                const info = await this.docker.inspectContainerRaw(source.replace(/:(ro|rw)$/, ''));
-                for (const mount of info.Mounts ?? []) mounts.push({ Name: mount.Name ?? '', Destination: mount.Destination });
-            }
-        } catch {
-            return null;
+            probeId = await this.docker.createContainer(probeName, probeBody);
+        } catch (error) {
+            throw new Error(`Could not create the volume probe container ${probeName}: ${errorMessage(error)}`);
         }
-        return mounts;
+        let mounts: RawConfig[] = [];
+        let failure: string | null = null;
+        try {
+            mounts = ((await this.docker.inspectContainerRaw(probeId)).Mounts ?? []) as unknown as RawConfig[];
+        } catch (error) {
+            failure = `Volume probe ${probeName} failed: ${errorMessage(error)}`;
+        } finally {
+            // v removes only the volumes the probe made itself.
+            const removeError = await this.removeProbe(probeId);
+            if (removeError !== null) {
+                failure = `Could not remove the volume probe container ${probeName}, remove it by hand: ${removeError}`;
+            }
+        }
+        if (failure !== null) throw new Error(failure);
+        const gone: string[] = [];
+        for (const mount of mounts) {
+            const name = String(mount.Name ?? '');
+            if (mount.Type === 'volume' && isHexName(name) && !(await this.docker.volumeExists(name))) gone.push(name);
+        }
+        return probeOwnPaths(mounts, gone);
+    }
+
+    /** Remove the probe with its volumes, once more on failure. Resolves to the error text, or null when it is gone. */
+    private async removeProbe(id: string): Promise<string | null> {
+        let last = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                await this.docker.getContainer(id).remove({ force: true, v: true });
+                return null;
+            } catch (error) {
+                last = errorMessage(error);
+            }
+        }
+        return last;
     }
 
     /** The daemon's API version, or null when it cannot be read (treated as an old daemon). */

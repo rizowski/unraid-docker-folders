@@ -156,8 +156,8 @@ final class DockerClientRecreateUserSettingsTest extends TestCase
             ],
         ];
         $this->assertSame(
-            [['Type' => 'volume', 'Source' => self::VOL_A, 'Target' => '/data']],
-            DockerClient::reuseAnonymousVolumes($inspect)
+            [['Type' => 'volume', 'Source' => self::VOL_A, 'Target' => '/data', 'VolumeOptions' => ['Labels' => ['net.dfm.owned' => '1']]]],
+            DockerClient::reuseAnonymousVolumes($inspect, ['/data', '/x'])
         );
     }
 
@@ -170,7 +170,7 @@ final class DockerClientRecreateUserSettingsTest extends TestCase
         ];
         $this->assertEqualsCanonicalizing(
             [['Type' => 'volume', 'Source' => self::VOL_A, 'Target' => '/data']],
-            DockerClient::reuseAnonymousVolumes($inspect)
+            DockerClient::reuseAnonymousVolumes($inspect, ['/data'])
         );
     }
 
@@ -181,7 +181,7 @@ final class DockerClientRecreateUserSettingsTest extends TestCase
             'HostConfig' => ['Mounts' => [['Type' => 'volume', 'Source' => self::VOL_A, 'Target' => '/data']]],
             'Mounts' => [['Type' => 'volume', 'Name' => self::VOL_A, 'Destination' => '/data']],
         ];
-        $this->assertCount(1, DockerClient::reuseAnonymousVolumes($inspect));
+        $this->assertCount(1, DockerClient::reuseAnonymousVolumes($inspect, ['/data']));
     }
 
     #[Test]
@@ -191,12 +191,12 @@ final class DockerClientRecreateUserSettingsTest extends TestCase
             'HostConfig' => [],
             'Mounts' => [['Type' => 'volume', 'Name' => self::VOL_A, 'Destination' => '/data', 'RW' => false]],
         ];
-        $this->assertTrue(DockerClient::reuseAnonymousVolumes($inspect)[0]['ReadOnly']);
+        $this->assertTrue(DockerClient::reuseAnonymousVolumes($inspect, ['/data'])[0]['ReadOnly']);
     }
 
     #[Test]
     public function noMountsGivesAnEmptyList(): void
     {
-        $this->assertSame([], DockerClient::reuseAnonymousVolumes(['HostConfig' => [], 'Mounts' => []]));
+        $this->assertSame([], DockerClient::reuseAnonymousVolumes(['HostConfig' => [], 'Mounts' => []], []));
     }
 }

@@ -7,6 +7,8 @@ import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recr
 const OLD_ID = 'old-id';
 const NEW_ID = 'new-id';
 const NAME = 'myapp';
+const PROBE_ID = 'probe-id';
+const FRESH = 'd'.repeat(64);
 
 /**
  * A stand-in for `DockerLifecycleClient`, tracking every call so a rollback
@@ -31,6 +33,13 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     let failLegacyMac: Error | null = null;
     // The daemon the mock reports: Docker 29, as the cases below describe.
     let apiVersion = '1.56';
+    // The volume probe is kept out of `calls` too: the sequences below are about the container itself.
+    const probeLog: string[] = [];
+    let probeMounts: Record<string, unknown>[] = [];
+    let goneVolumes: string[] = [];
+    let failProbeCreate: Error | null = null;
+    let failProbeInspect: Error | null = null;
+    let probeRemoveFailures = 0;
 
     const handle = (id: string) => ({
         inspect: (): Promise<never> => Promise.reject(new Error('not used here')),
@@ -44,7 +53,15 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         },
         restart: (): Promise<never> => Promise.reject(new Error('not used here')),
         unpause: (): Promise<never> => Promise.reject(new Error('not used here')),
-        remove: async (options: { force: boolean }) => {
+        remove: async (options: { force: boolean; v?: boolean }) => {
+            if (id === PROBE_ID) {
+                probeLog.push(`remove force=${options.force} v=${options.v}`);
+                if (probeRemoveFailures > 0) {
+                    probeRemoveFailures--;
+                    throw new Error('probe remove failed');
+                }
+                return;
+            }
             calls.push(`remove ${id} force=${options.force}`);
             if (failRemoveFor.has(id)) throw new Error(`remove failed for ${id}`);
         },
@@ -60,6 +77,11 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         distributionInspect: () => Promise.reject(new Error('not used here')),
         pullImage: () => Promise.reject(new Error('not used here')),
         inspectContainerRaw: async (id: string) => {
+            if (id === PROBE_ID) {
+                probeLog.push('inspect');
+                if (failProbeInspect) throw failProbeInspect;
+                return { Mounts: probeMounts } as unknown as Dockerode.ContainerInspectInfo;
+            }
             calls.push(`inspect ${id}`);
             if (failInspect) throw failInspect;
             return inspect as Dockerode.ContainerInspectInfo;
@@ -74,7 +96,13 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
         },
+        volumeExists: async (name: string) => !goneVolumes.includes(name),
         createContainer: async (name: string) => {
+            if (name.includes('-dfm-probe-')) {
+                probeLog.push(`create ${name.replace(/\d+$/, 'TS')}`);
+                if (failProbeCreate) throw failProbeCreate;
+                return PROBE_ID;
+            }
             calls.push(`create ${name}`);
             if (failCreate) throw failCreate;
             return NEW_ID;
@@ -85,6 +113,20 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         client,
         calls,
         macLookups,
+        probeLog,
+        setProbe: (mounts: Record<string, unknown>[], gone: string[]) => {
+            probeMounts = mounts;
+            goneVolumes = gone;
+        },
+        failProbeCreate: (error: Error) => {
+            failProbeCreate = error;
+        },
+        failProbeInspect: (error: Error) => {
+            failProbeInspect = error;
+        },
+        failProbeRemove: (times: number) => {
+            probeRemoveFailures = times;
+        },
         setApiVersion: (version: string) => {
             apiVersion = version;
         },
@@ -247,6 +289,72 @@ describe('RecreateService', () => {
             `start ${NEW_ID}`,
             `remove ${OLD_ID} force=true`,
         ]);
+    });
+
+    describe('volume probe', () => {
+        const PROBE_CREATE = `create ${NAME}-dfm-probe-TS`;
+
+        it('is created, inspected and removed with its volumes before anything is stopped', async () => {
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog).toEqual([PROBE_CREATE, 'inspect', 'remove force=true v=true']);
+            // the container's own call sequence is untouched, and the probe came first
+            expect(docker.calls[0]).toBe(`inspect ${OLD_ID}`);
+            expect(docker.calls[1]).toBe(`stop ${OLD_ID} t=30`);
+        });
+
+        it('reports the paths where the probe own volumes were gone after the removal', async () => {
+            const old = 'a'.repeat(64);
+            build({
+                ...runningInspect(),
+                Mounts: [{ Type: 'volume', Name: old, Destination: '/data', RW: true }],
+            } as unknown as Dockerode.ContainerInspectInfo);
+            docker.setProbe([{ Type: 'volume', Name: FRESH, Destination: '/data' }], [FRESH]);
+
+            expect((await service.ownVolumePaths({}, 'x-dfm-probe-1'))).toEqual(['/data']);
+        });
+
+        it('create fails: nothing is stopped, renamed or created, and no probe is left', async () => {
+            docker.failProbeCreate(new Error('no such image'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/not started: Could not create the volume probe container myapp-dfm-probe-\d+: no such image/);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+            expect(docker.probeLog).toEqual([PROBE_CREATE]);
+        });
+
+        it('inspect fails: the probe is still removed and nothing is stopped', async () => {
+            docker.failProbeInspect(new Error('boom'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/Volume probe myapp-dfm-probe-\d+ failed: boom/);
+            expect(docker.probeLog).toEqual([PROBE_CREATE, 'inspect', 'remove force=true v=true']);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+        });
+
+        it('a failed removal is tried once more', async () => {
+            docker.failProbeRemove(1);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
+        });
+
+        it('a probe that cannot be removed fails the recreate by name, before any stop', async () => {
+            docker.failProbeRemove(2);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/Could not remove the volume probe container myapp-dfm-probe-\d+, remove it by hand: probe remove failed/);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+        });
     });
 
     it('a rollback that itself fails to restart the original is logged, not thrown', async () => {
