@@ -2250,17 +2250,21 @@ class DockerClient
    * under 64-hex names and nowhere else. Those are not this container's own:
    * Docker resolves them from the source again on every create, so pinning
    * them would freeze the share on the source's volume of today. When
-   * VolumesFrom is set, a volume that belongs to a source container is skipped,
-   * whatever its path: $sourceMounts is the sources' Mounts. A volume is the
-   * source's when its name is in them, or, after the source was replaced (its
-   * volume has a new name, and this container still lists the old one), when
-   * its path is one the sources mount and the old image declares as a VOLUME
-   * (Docker gives volumes-from precedence over an image's VOLUME, and an
-   * explicit `-v` at that path is the user's own). With the old image unknown,
-   * the path alone counts. Two images can declare the same VOLUME path, so
-   * Config.Volumes cannot tell. When the sources could not be read
-   * ($sourceMounts null), a volume at a path that is not in Config.Volumes is
-   * skipped instead.
+   * VolumesFrom is set, a volume that belongs to a source container is skipped.
+   * $sourceMounts is the sources' Mounts. A volume is the source's when its
+   * name is in them, or when its path is one the sources mount (after the
+   * source was replaced, its volume has a new name and this container still
+   * lists the old one), or when its path is not in this container's own
+   * Config.Volumes. Docker gives volumes-from precedence over an anonymous
+   * `-v /x` and over the image's VOLUME at a path a source already mounts
+   * (checked on Docker 29: `docker run --volumes-from a -v /data` creates no
+   * volume of its own), so a hex volume at such a path is never this
+   * container's own. Only a declared mount is: an entry in HostConfig.Mounts
+   * with an empty Source (`--mount type=volume,dst=/x`) wins over the source,
+   * so it gets its volume back first. A hex Source already pinned in
+   * HostConfig.Mounts is not touched (this code never pins a source's volume).
+   * When the sources could not be read ($sourceMounts null), a volume at a
+   * path that is not in Config.Volumes is skipped instead.
    *
    * An anonymous volume at a path the OLD image declared with VOLUME, and the
    * NEW image no longer declares, is dropped: the new image does not want
@@ -2327,23 +2331,21 @@ class DockerClient
       if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !preg_match('/^[0-9a-f]{64}$/', $name) || isset($named[$name])) {
         continue;
       }
-      if ($sharedFrom) {
-        if ($sourceMounts !== null) {
-          $fromSource = in_array($name, array_column($sourceMounts, 'Name'), true)
-            || (in_array($target, array_column($sourceMounts, 'Destination'), true)
-              && ($oldImageConfig === null || array_key_exists($target, (array) ($oldImageConfig['Volumes'] ?? []))));
-        } else {
-          $fromSource = !array_key_exists($target, $ownVolumes);
-        }
-        if ($fromSource) {
-          continue;
-        }
-      }
-      // A declared mount with an empty Source: fill in the old volume.
+      // A declared mount with an empty Source: fill in the old volume. It is
+      // the container's own even where a source mounts the same path.
       foreach ($mounts as $i => $declared) {
         if (($declared['Type'] ?? '') === 'volume' && ($declared['Target'] ?? '') === $target && empty($declared['Source'])) {
           $mounts[$i]['Source'] = $name;
           continue 2;
+        }
+      }
+      if ($sharedFrom) {
+        $fromSource = !array_key_exists($target, $ownVolumes)
+          || ($sourceMounts !== null
+            && (in_array($name, array_column($sourceMounts, 'Name'), true)
+              || in_array($target, array_column($sourceMounts, 'Destination'), true)));
+        if ($fromSource) {
+          continue;
         }
       }
       if (!isset($targets[$target]) && !array_key_exists($target, $removedByImage)) {

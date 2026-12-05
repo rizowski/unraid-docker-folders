@@ -191,15 +191,19 @@ function isPinnedAnonymousMount(mount: RawConfig): boolean {
  * With `--volumes-from`, inspect lists the source's volumes in Mounts too. Those
  * are not this container's own: Docker resolves them from the source on every
  * create, so a volume that belongs to a source is skipped when VolumesFrom is
- * set, whatever its path (`sourceMounts`: the sources' Mounts). It is the
- * source's when its name is among them, or, after the source was replaced (new
- * volume name, this container still lists the old one), when its path is one
- * the sources mount and the old image declares as a VOLUME. Docker gives
- * volumes-from precedence over an image's VOLUME, and an explicit `-v` at that
- * path is the user's own. With the old image unknown the path alone counts.
- * Pinning it would freeze the share on the source's volume of today. With
- * `sourceMounts` null (a source could not be read), a volume at a path not in
- * Config.Volumes is skipped.
+ * set (`sourceMounts`: the sources' Mounts). It is the source's when its name
+ * is among them, or when its path is one the sources mount (after the source
+ * was replaced its volume has a new name and this container still lists the old
+ * one), or when its path is not in this container's own Config.Volumes. Docker
+ * gives volumes-from precedence over an anonymous `-v /x` and over the image's
+ * VOLUME at a path a source already mounts (checked on Docker 29:
+ * `docker run --volumes-from a -v /data` creates no volume of its own), so a hex
+ * volume at such a path is never this container's own. Only a declared mount is:
+ * an entry in HostConfig.Mounts with an empty Source
+ * (`--mount type=volume,dst=/x`) wins over the source, so it gets its volume
+ * back first. A hex Source already pinned in HostConfig.Mounts is not touched
+ * (this code never pins a source's volume). With `sourceMounts` null (a source
+ * could not be read), a volume at a path not in Config.Volumes is skipped.
  *
  * The first recreate pins each kept volume into HostConfig.Mounts as
  * `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next recreate
@@ -247,19 +251,19 @@ export function reuseAnonymousVolumes(
         const name = String(mount.Name ?? '');
         const target = String(mount.Destination ?? '');
         if (mount.Type !== 'volume' || target === '' || !/^[0-9a-f]{64}$/.test(name) || named.has(name)) continue;
-        if (sharedFrom) {
-            const fromSource = sourceMounts
-                ? sourceMounts.some((m) => m.Name === name) ||
-                  (sourceMounts.some((m) => m.Destination === target) &&
-                      (oldImageConfig === null || target in asMap(oldImageConfig.Volumes)))
-                : !(target in ownVolumes);
-            if (fromSource) continue;
-        }
-        // A declared mount with an empty Source: fill in the old volume.
+        // A declared mount with an empty Source: fill in the old volume. It is
+        // the container's own even where a source mounts the same path.
         const declared = mounts.find((m) => m.Type === 'volume' && m.Target === target && !m.Source);
         if (declared) {
             declared.Source = name;
-        } else if (!targets.has(target) && !(target in removedByImage)) {
+            continue;
+        }
+        if (sharedFrom) {
+            const fromSource =
+                !(target in ownVolumes) || (sourceMounts?.some((m) => m.Name === name || m.Destination === target) ?? false);
+            if (fromSource) continue;
+        }
+        if (!targets.has(target) && !(target in removedByImage)) {
             mounts.push({ Type: 'volume', Source: name, Target: target, ...(mount.RW === false ? { ReadOnly: true } : {}) });
         }
     }
