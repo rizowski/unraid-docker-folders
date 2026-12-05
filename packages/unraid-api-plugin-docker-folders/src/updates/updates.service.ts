@@ -27,6 +27,7 @@ import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
 import { recreateWithDependents, type RecreateOutcome } from './recreate-dependents.js';
+import { withRecreateGroupLock } from './recreate-lock.js';
 import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
 import { ReleaseNotesService } from './release-notes.service.js';
@@ -1172,7 +1173,15 @@ export class UpdatesService {
 
                 emit({ type: 'recreating', container: name, message: `Recreating ${name}...` });
 
-                const result = await this.runRecreate(name, id);
+                // Another update of the same containers may be running. Say so now
+                // and every 15s, so the stream is not silent.
+                const result = await this.runRecreate(name, id, (group) =>
+                    emit({
+                        type: 'recreating',
+                        container: name,
+                        message: `Waiting for another update of ${group} to finish before recreating ${name}...`,
+                    })
+                );
                 if (result.success) {
                     anyRecreated = true;
                     emit({ type: 'recreated', container: name, message: `${name} updated successfully` });
@@ -1255,8 +1264,29 @@ export class UpdatesService {
      * `autoRecreate()` and `updateContainer()` share. See
      * `recreateWithDependents()`.
      */
-    private runRecreate(name: string, id: string): Promise<RecreateOutcome> {
-        return recreateWithDependents(this.recreate, (line) => this.updateLog.log(line), name, id);
+    private async runRecreate(
+        name: string,
+        id: string,
+        onWait?: (group: string, secondsWaited: number) => void
+    ): Promise<RecreateOutcome> {
+        const log = (line: string) => this.updateLog.log(line);
+        try {
+            // One recreate per namespace group at a time (issue #49). The
+            // dependents recurse inside this call, under the same lock.
+            return await withRecreateGroupLock(
+                this.recreate,
+                id,
+                () => recreateWithDependents(this.recreate, log, name, id),
+                (group, secs) => {
+                    log(`RECREATE Waiting for another update of ${group} before ${name} (${secs}s)`);
+                    onWait?.(group, secs);
+                }
+            );
+        } catch (error) {
+            const message = errorMessage(error);
+            log(`RECREATE FAIL ${name}: ${message}`);
+            return { success: false, newId: null, error: message, dependents: [] };
+        }
     }
 
     /**

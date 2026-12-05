@@ -168,6 +168,7 @@ function fakeRecreate(results: Map<string, RecreateResult> = new Map()) {
         // No container joins another's namespaces in these suites.
         inspectOrNull: async () => null,
         inspectAll: async () => [],
+        namespaceGroupRoot: async (id: string) => id,
         findDependents: async () => ({}),
         recreateContainer: async (id: string) => {
             calls.push(id);
@@ -1125,6 +1126,7 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
             // No container joins another's namespaces in these suites.
             inspectOrNull: async () => null,
             inspectAll: async () => [],
+        namespaceGroupRoot: async (id: string) => id,
             findDependents: async () => ({}),
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));
