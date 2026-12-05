@@ -1,0 +1,4416 @@
+[
+  {
+    "name": "old-only path dropped, old+new path kept, user -v path kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "new image inspect failed: every mount kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": null,
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/gone",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "old image inspect failed: whole config copied, every mount kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": null,
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1",
+        "EXTRA=1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1",
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "80/tcp": {},
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {},
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/gone",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "declared Mounts entry at an old-only path is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Target": "/gone"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/gone"
+          },
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "read-only anonymous volume stays read-only",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": false
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "container: network mode drops Hostname and ExposedPorts",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "my-host",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "container:other",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "container:other",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "user hostname is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "my-host",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Hostname": "my-host"
+    }
+  },
+  {
+    "name": "empty Entrypoint and User equal the old unset values and are dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        },
+        "User": ""
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": null,
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      },
+      "User": null
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "uts host mode drops a user hostname",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "my-host",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "UTSMode": "host"
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ],
+        "UTSMode": "host"
+      }
+    }
+  },
+  {
+    "name": "entrypoint override keeps a Cmd equal to the old image default",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "sleep"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Entrypoint": [
+        "sleep"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ]
+    }
+  },
+  {
+    "name": "numeric-looking WorkingDir that differs from the image is kept (strict compare)",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "1e1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        }
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "10",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "WorkingDir": "1e1"
+    }
+  },
+  {
+    "name": "--volumes-from: the source's volume is not pinned, the container's own -v is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Volumes": {
+          "/own": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "src"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/shared",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/own",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/shared",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/own",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Volumes": {
+        "/own": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "src"
+        ],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/own",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "no --volumes-from: both anonymous volumes are kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Volumes": {
+          "/own": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": []
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/shared",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/own",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/shared",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/own",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Volumes": {
+        "/own": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/shared",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/own",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "healthcheck: only --health-interval is kept, Test follows the new image",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 5000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v2"
+        ],
+        "Interval": 30000000000
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Interval": 5000000000
+      }
+    }
+  },
+  {
+    "name": "healthcheck: a custom Test is kept with the fields equal to the image's dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "mine"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "CMD",
+          "mine"
+        ]
+      }
+    }
+  },
+  {
+    "name": "healthcheck: equal to the image's is dropped, 0 and unset count as equal",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3,
+          "StartPeriod": 0
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    }
+  },
+  {
+    "name": "healthcheck: user --no-healthcheck is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "NONE"
+        ]
+      }
+    }
+  },
+  {
+    "name": "healthcheck: the image has none, the user's is kept whole",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    }
+  },
+  {
+    "name": "pinned anonymous volume at a path the new image dropped is dropped on the next recreate",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/gone"
+          },
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep"
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "named volume and hex volume with options at a dropped path are kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "data-vol",
+            "Target": "/gone"
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/old2",
+            "VolumeOptions": {
+              "NoCopy": true
+            }
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "data-vol",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/old2",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {},
+        "/old2": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "data-vol",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "data-vol",
+            "Target": "/gone"
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/old2",
+            "VolumeOptions": {
+              "NoCopy": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "user MAC on a bridge network stays in Config.MacAddress without endpoint MACs",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Tty": false,
+        "Env": [
+          "PATH=/usr/bin",
+          "MODE=v1",
+          "EXTRA=1"
+        ],
+        "Cmd": [
+          "serve",
+          "--v1"
+        ],
+        "Entrypoint": [
+          "/entry-v1"
+        ],
+        "WorkingDir": "/v1",
+        "Labels": {
+          "org.image": "v1",
+          "mine": "yes"
+        },
+        "ExposedPorts": {
+          "80/tcp": {},
+          "9000/tcp": {}
+        },
+        "Volumes": {
+          "/keep": {},
+          "/gone": {},
+          "/mine": {}
+        },
+        "MacAddress": "02:42:ac:11:00:09"
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "ContainerIDFile": "",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Target": "/gone"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "bind",
+          "Source": "/mnt/x",
+          "Destination": "/x",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/keep",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/gone",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "Destination": "/mine",
+          "RW": true
+        }
+      ],
+      "NetworkSettings": {
+        "Networks": {
+          "bridge": {
+            "MacAddress": "",
+            "NetworkID": "n1"
+          }
+        }
+      }
+    },
+    "oldImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v1"
+      ],
+      "Cmd": [
+        "serve",
+        "--v1"
+      ],
+      "Entrypoint": [
+        "/entry-v1"
+      ],
+      "WorkingDir": "/v1",
+      "Labels": {
+        "org.image": "v1"
+      },
+      "ExposedPorts": {
+        "80/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {},
+        "/gone": {}
+      }
+    },
+    "newImageConfig": {
+      "Env": [
+        "PATH=/usr/bin",
+        "MODE=v2"
+      ],
+      "Cmd": [
+        "serve",
+        "--v2"
+      ],
+      "Entrypoint": [
+        "/entry-v2"
+      ],
+      "WorkingDir": "/v2",
+      "Labels": {
+        "org.image": "v2"
+      },
+      "ExposedPorts": {
+        "81/tcp": {}
+      },
+      "Volumes": {
+        "/keep": {}
+      }
+    },
+    "image": "app:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/keep",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "Driver": "local",
+        "Destination": "/mine",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "Driver": "local",
+        "Destination": "/gone",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "expected": {
+      "Image": "app:latest",
+      "Tty": false,
+      "Env": [
+        "EXTRA=1"
+      ],
+      "Labels": {
+        "mine": "yes"
+      },
+      "ExposedPorts": {
+        "9000/tcp": {}
+      },
+      "Volumes": {
+        "/mine": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x"
+        ],
+        "RestartPolicy": {
+          "Name": "always"
+        },
+        "PortBindings": {
+          "9000/tcp": [
+            {
+              "HostPort": "9000"
+            }
+          ]
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/gone"
+          },
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/keep",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          },
+          {
+            "Type": "volume",
+            "Source": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "Target": "/mine",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "MacAddress": "02:42:ac:11:00:09"
+    }
+  },
+  {
+    "name": "regression: volumes-from source volume at an image-declared path follows the source after it is replaced",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: volumes-from source volume matched by name is skipped at an image-declared path",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: an anonymous -v at a path the sources mount is the source's, the daemon skips it",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      }
+    }
+  },
+  {
+    "name": "regression: volumes-from source replaced, the container's image does not declare the path",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: volumes-from: an own --mount with no source at a path the sources mount keeps its own volume",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "probe: the container own anonymous volume is kept and marked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "probe: a path the new image dropped has no own volume, nothing is pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: the container's image declares the path, the source's volume is not pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: the container's image does not declare the path, the source's volume is not pinned",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: a source starts mounting a path the container had its own volume at",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: a volumes-from source that cannot be inspected still gives the right answer",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "precedence: --mount with no source and an image VOLUME at the same path give one mount with the old volume",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {},
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "marked pin at a path the new image dropped is dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": null,
+    "newImageConfig": null,
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "marked read-only pin at a path the probe shows as own is kept unchanged",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": false
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "migration: an unmarked pin from older code at an own path gets the marker",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "migration: an unmarked pin at a path the new image dropped is dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "user --mount src=<hex> at a path no image declares is kept and stays unmarked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {}
+    },
+    "image": "b:latest",
+    "probeMounts": [],
+    "probeRemoved": [],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "probe: a read-only own volume is pinned read-only and marked",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Driver": "local",
+          "Destination": "/data",
+          "RW": false
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {}
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "probeMounts": [
+      {
+        "Type": "volume",
+        "Name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "Driver": "local",
+        "Destination": "/data",
+        "RW": true
+      }
+    ],
+    "probeRemoved": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data",
+            "ReadOnly": true,
+            "VolumeOptions": {
+              "Labels": {
+                "net.dfm.owned": "1"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+]

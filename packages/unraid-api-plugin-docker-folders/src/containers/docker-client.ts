@@ -63,7 +63,8 @@ export interface DockerContainerHandle {
     stop(options: { t: number }): Promise<unknown>;
     restart(options: { t: number }): Promise<unknown>;
     unpause(): Promise<unknown>;
-    remove(options: { force: boolean }): Promise<unknown>;
+    /** `v` also removes the anonymous volumes the container made itself. */
+    remove(options: { force: boolean; v?: boolean }): Promise<unknown>;
 }
 
 export interface DockerImageHandle {
@@ -81,7 +82,7 @@ export interface DockerImageHandle {
      */
     inspect(): Promise<{
         Id?: string;
-        Config?: { User?: unknown; Labels?: Record<string, string> | null } | null;
+        Config?: { User?: unknown; Labels?: Record<string, string> | null; [field: string]: unknown } | null;
         RepoDigests?: string[];
     }>;
 }
@@ -225,10 +226,22 @@ export interface DockerLifecycleClient extends DockerClient {
      * `NetworkSettings` payload to rebuild a create body from it.
      */
     inspectContainerRaw(id: string): Promise<Dockerode.ContainerInspectInfo>;
+    /**
+     * The `Config.MacAddress` of one container, read at API v1.41, or '' when
+     * there is none. Docker 29 drops that field from a stopped container's
+     * inspect at the newer API versions dockerode negotiates, and the endpoints
+     * report an empty MAC too, so v1.41 (what PHP pins) is the only place a
+     * `--mac-address` that was set survives.
+     */
+    inspectConfigMac(id: string): Promise<string>;
+    /** `GET /version` ApiVersion, e.g. '1.47'. Optional: a client without it reads as an old daemon. */
+    daemonApiVersion?(): Promise<string>;
     /** `POST /containers/{id}/rename?name=...` — `DockerClient::renameContainer`. */
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
     createContainer(name: string, config: Record<string, unknown>): Promise<string>;
+    /** `GET /volumes/{name}`: true when the volume exists, false on 404. Any other failure rejects. */
+    volumeExists(name: string): Promise<boolean>;
 }
 
 /**
@@ -243,6 +256,9 @@ export type EveryDockerClientShape = DockerLifecycleClient &
     DockerFoldersExtraDockerClient &
     BrowserDockerClient &
     ExecutorDockerClient;
+
+/** The API version PHP pins (`DOCKER_API_VERSION`); inspect there still reports `Config.MacAddress`. */
+const LEGACY_INSPECT_API_VERSION = 'v1.41';
 
 export function createDockerClient(): EveryDockerClientShape {
     const dockerode = new Dockerode({ socketPath: DOCKER_SOCKET_PATH });
@@ -263,6 +279,21 @@ export function createDockerClient(): EveryDockerClientShape {
         distributionInspect: (imageRef) => distributionInspect(dockerode, imageRef),
         pullImage: (imageRef) => dockerode.pull(imageRef),
         inspectContainerRaw: (id) => dockerode.getContainer(id).inspect(),
+        inspectConfigMac: async (id) => {
+            const info = await new Promise<{ Config?: { MacAddress?: unknown } }>((resolve, reject) => {
+                dockerode.modem.dial(
+                    {
+                        path: `/${LEGACY_INSPECT_API_VERSION}/containers/${encodeURIComponent(id)}/json?`,
+                        method: 'GET',
+                        statusCodes: { 200: true, 404: 'no such container', 500: 'server error' },
+                    },
+                    (err: unknown, data: unknown) => (err ? reject(err) : resolve(data as { Config?: { MacAddress?: unknown } }))
+                );
+            });
+            const mac = info.Config?.MacAddress;
+            return typeof mac === 'string' ? mac : '';
+        },
+        daemonApiVersion: async () => String(((await dockerode.version()) as { ApiVersion?: string }).ApiVersion ?? ''),
         renameContainer: async (id, newName) => {
             await dockerode.getContainer(id).rename({ name: newName });
         },
@@ -272,6 +303,15 @@ export function createDockerClient(): EveryDockerClientShape {
                 name,
             });
             return container.id;
+        },
+        volumeExists: async (name) => {
+            try {
+                await dockerode.getVolume(name).inspect();
+                return true;
+            } catch (error) {
+                if ((error as { statusCode?: number } | null)?.statusCode === 404) return false;
+                throw error;
+            }
         },
     };
     return client;

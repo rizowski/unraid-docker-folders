@@ -2,11 +2,13 @@ import type Dockerode from 'dockerode';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { DockerLifecycleClient } from '../../containers/docker-client.js';
-import { buildCreateBody, RecreateService } from '../recreate.service.js';
+import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recreate.service.js';
 
 const OLD_ID = 'old-id';
 const NEW_ID = 'new-id';
 const NAME = 'myapp';
+const PROBE_ID = 'probe-id';
+const FRESH = 'd'.repeat(64);
 
 /**
  * A stand-in for `DockerLifecycleClient`, tracking every call so a rollback
@@ -24,6 +26,20 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const failRemoveFor = new Set<string>();
     let failInspect: Error | null = null;
     let failCreate: Error | null = null;
+    // The v1.41 `Config.MacAddress` lookups are kept out of `calls`, so the
+    // exact-sequence assertions of the other cases do not change.
+    const macLookups: string[] = [];
+    let legacyMac = '';
+    let failLegacyMac: Error | null = null;
+    // The daemon the mock reports: Docker 29, as the cases below describe.
+    let apiVersion = '1.56';
+    // The volume probe is kept out of `calls` too: the sequences below are about the container itself.
+    const probeLog: string[] = [];
+    let probeMounts: Record<string, unknown>[] = [];
+    let goneVolumes: string[] = [];
+    let failProbeCreate: Error | null = null;
+    let failProbeInspect: Error | null = null;
+    let probeRemoveFailures = 0;
 
     const handle = (id: string) => ({
         inspect: (): Promise<never> => Promise.reject(new Error('not used here')),
@@ -37,7 +53,15 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         },
         restart: (): Promise<never> => Promise.reject(new Error('not used here')),
         unpause: (): Promise<never> => Promise.reject(new Error('not used here')),
-        remove: async (options: { force: boolean }) => {
+        remove: async (options: { force: boolean; v?: boolean }) => {
+            if (id === PROBE_ID) {
+                probeLog.push(`remove force=${options.force} v=${options.v}`);
+                if (probeRemoveFailures > 0) {
+                    probeRemoveFailures--;
+                    throw new Error('probe remove failed');
+                }
+                return;
+            }
             calls.push(`remove ${id} force=${options.force}`);
             if (failRemoveFor.has(id)) throw new Error(`remove failed for ${id}`);
         },
@@ -53,15 +77,32 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         distributionInspect: () => Promise.reject(new Error('not used here')),
         pullImage: () => Promise.reject(new Error('not used here')),
         inspectContainerRaw: async (id: string) => {
+            if (id === PROBE_ID) {
+                probeLog.push('inspect');
+                if (failProbeInspect) throw failProbeInspect;
+                return { Mounts: probeMounts } as unknown as Dockerode.ContainerInspectInfo;
+            }
             calls.push(`inspect ${id}`);
             if (failInspect) throw failInspect;
             return inspect as Dockerode.ContainerInspectInfo;
         },
+        inspectConfigMac: async (id: string) => {
+            macLookups.push(id);
+            if (failLegacyMac) throw failLegacyMac;
+            return legacyMac;
+        },
+        daemonApiVersion: async () => apiVersion,
         renameContainer: async (id: string, newName: string) => {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
         },
+        volumeExists: async (name: string) => !goneVolumes.includes(name),
         createContainer: async (name: string) => {
+            if (name.includes('-dfm-probe-')) {
+                probeLog.push(`create ${name.replace(/\d+$/, 'TS')}`);
+                if (failProbeCreate) throw failProbeCreate;
+                return PROBE_ID;
+            }
             calls.push(`create ${name}`);
             if (failCreate) throw failCreate;
             return NEW_ID;
@@ -71,6 +112,30 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     return {
         client,
         calls,
+        macLookups,
+        probeLog,
+        setProbe: (mounts: Record<string, unknown>[], gone: string[]) => {
+            probeMounts = mounts;
+            goneVolumes = gone;
+        },
+        failProbeCreate: (error: Error) => {
+            failProbeCreate = error;
+        },
+        failProbeInspect: (error: Error) => {
+            failProbeInspect = error;
+        },
+        failProbeRemove: (times: number) => {
+            probeRemoveFailures = times;
+        },
+        setApiVersion: (version: string) => {
+            apiVersion = version;
+        },
+        setLegacyMac: (mac: string) => {
+            legacyMac = mac;
+        },
+        failLegacyMac: (error: Error) => {
+            failLegacyMac = error;
+        },
         failInspect: (error: Error) => {
             failInspect = error;
         },
@@ -226,6 +291,72 @@ describe('RecreateService', () => {
         ]);
     });
 
+    describe('volume probe', () => {
+        const PROBE_CREATE = `create ${NAME}-dfm-probe-TS`;
+
+        it('is created, inspected and removed with its volumes before anything is stopped', async () => {
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog).toEqual([PROBE_CREATE, 'inspect', 'remove force=true v=true']);
+            // the container's own call sequence is untouched, and the probe came first
+            expect(docker.calls[0]).toBe(`inspect ${OLD_ID}`);
+            expect(docker.calls[1]).toBe(`stop ${OLD_ID} t=30`);
+        });
+
+        it('reports the paths where the probe own volumes were gone after the removal', async () => {
+            const old = 'a'.repeat(64);
+            build({
+                ...runningInspect(),
+                Mounts: [{ Type: 'volume', Name: old, Destination: '/data', RW: true }],
+            } as unknown as Dockerode.ContainerInspectInfo);
+            docker.setProbe([{ Type: 'volume', Name: FRESH, Destination: '/data' }], [FRESH]);
+
+            expect((await service.ownVolumePaths({}, 'x-dfm-probe-1'))).toEqual(['/data']);
+        });
+
+        it('create fails: nothing is stopped, renamed or created, and no probe is left', async () => {
+            docker.failProbeCreate(new Error('no such image'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/not started: Could not create the volume probe container myapp-dfm-probe-\d+: no such image/);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+            expect(docker.probeLog).toEqual([PROBE_CREATE]);
+        });
+
+        it('inspect fails: the probe is still removed and nothing is stopped', async () => {
+            docker.failProbeInspect(new Error('boom'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/Volume probe myapp-dfm-probe-\d+ failed: boom/);
+            expect(docker.probeLog).toEqual([PROBE_CREATE, 'inspect', 'remove force=true v=true']);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+        });
+
+        it('a failed removal is tried once more', async () => {
+            docker.failProbeRemove(1);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
+        });
+
+        it('a probe that cannot be removed fails the recreate by name, before any stop', async () => {
+            docker.failProbeRemove(2);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/Could not remove the volume probe container myapp-dfm-probe-\d+, remove it by hand: probe remove failed/);
+            expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+        });
+    });
+
     it('a rollback that itself fails to restart the original is logged, not thrown', async () => {
         docker.failCreate(new Error('no such image'));
         docker.failStart(OLD_ID); // the rollback's own restart of the original
@@ -244,7 +375,9 @@ describe('RecreateService', () => {
             Name: `/${NAME}`,
             State: { Running: false },
             Config: {
-                Hostname: 'should-be-dropped',
+                // The generated hostname (the old id's first 12 characters) is
+                // dropped; a user-set one stays (see recreate-fixtures.spec.ts).
+                Hostname: OLD_ID,
                 Image: 'linuxserver/plex:latest',
                 Labels: {},
             },
@@ -282,5 +415,124 @@ describe('RecreateService', () => {
         const endpoints = (capturedConfig?.NetworkingConfig as { EndpointsConfig: Record<string, unknown> })
             .EndpointsConfig.bridge as Record<string, unknown>;
         expect(Object.keys(endpoints).sort()).toEqual(['Aliases', 'DriverOpts', 'IPAMConfig', 'Links']);
+    });
+
+    describe('Config.MacAddress follows the daemon API version', () => {
+        const withConfigMac = () =>
+            ({
+                ...runningInspect(),
+                Config: { ...runningInspect().Config, MacAddress: '02:42:ac:dd:ee:47' },
+                NetworkSettings: { Networks: { bridge: { MacAddress: '' } } },
+            }) as unknown as Dockerode.ContainerInspectInfo;
+
+        it.each([
+            ['1.43', false],
+            ['1.44', true],
+            ['v1.56', true],
+            ['', false],
+            [null, false],
+        ])('endpointMacsSupported(%s) is %s', (version, expected) => {
+            expect(endpointMacsSupported(version)).toBe(expected);
+        });
+
+        it('keeps Config.MacAddress below API 1.44, where an endpoint MAC is ignored', () => {
+            expect(buildCreateBody(withConfigMac(), NAME, null, null, true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+        });
+
+        it('drops Config.MacAddress from API 1.44, the endpoint carries it', () => {
+            const body = buildCreateBody(withConfigMac(), NAME, null, null, false, true);
+            expect(body).not.toHaveProperty('MacAddress');
+            expect(
+                (body.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress,
+            ).toBe('02:42:ac:dd:ee:47');
+        });
+
+        it('keeps Config.MacAddress in the create sent to a Docker 24 daemon', async () => {
+            build(withConfigMac());
+            docker.setApiVersion('1.43');
+            let body: Record<string, unknown> | undefined;
+            docker.client.createContainer = async (_name: string, config: Record<string, unknown>) => {
+                body = config;
+                return NEW_ID;
+            };
+            const result = await service.recreateContainer(OLD_ID);
+            expect(result.success).toBe(true);
+            expect(body).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+        });
+    });
+
+    it('carries each network endpoint MacAddress into the create body', () => {
+        const inspect = {
+            ...runningInspect(),
+            NetworkSettings: {
+                Networks: {
+                    br0: { MacAddress: '02:42:ac:1f:2b:01' },
+                    none: { MacAddress: '' },
+                },
+            },
+        } as unknown as Dockerode.ContainerInspectInfo;
+
+        const endpoints = (buildCreateBody(inspect, NAME).NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> })
+            .EndpointsConfig;
+        expect(endpoints.br0.MacAddress).toBe('02:42:ac:1f:2b:01');
+        expect(endpoints.none).not.toHaveProperty('MacAddress');
+    });
+
+    describe('a stopped container whose inspect has no MAC anywhere (Docker 29 at a new API)', () => {
+        const MAC = '02:42:ac:dd:ee:47';
+        const noMacInspect = (running: boolean) =>
+            ({
+                ...(running ? runningInspect() : stoppedInspect()),
+                NetworkSettings: { Networks: { bridge: { MacAddress: '' } } },
+            }) as unknown as Dockerode.ContainerInspectInfo;
+
+        async function createBodyFor(inspect: Dockerode.ContainerInspectInfo) {
+            build(inspect);
+            docker.setLegacyMac(MAC);
+            let body: Record<string, unknown> | undefined;
+            docker.client.createContainer = async (_name: string, config: Record<string, unknown>) => {
+                body = config;
+                return NEW_ID;
+            };
+            const result = await service.recreateContainer(OLD_ID);
+            return { result, body };
+        }
+
+        const bridgeMac = (body?: Record<string, unknown>) =>
+            (body?.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress;
+
+        it('takes the MAC from the v1.41 inspect', async () => {
+            const { result, body } = await createBodyFor(noMacInspect(false));
+
+            expect(result.success).toBe(true);
+            expect(docker.macLookups).toEqual([OLD_ID]);
+            expect(bridgeMac(body)).toBe(MAC);
+            expect(body).not.toHaveProperty('MacAddress');
+        });
+
+        it('does not look when the container runs', async () => {
+            const { body } = await createBodyFor(noMacInspect(true));
+
+            expect(docker.macLookups).toEqual([]);
+            expect(bridgeMac(body)).toBeUndefined();
+        });
+
+        it('does not look when an endpoint already has a MAC', async () => {
+            const inspect = noMacInspect(false);
+            (inspect.NetworkSettings.Networks as Record<string, { MacAddress: string }>).bridge.MacAddress = '02:42:ac:11:00:09';
+            const { body } = await createBodyFor(inspect);
+
+            expect(docker.macLookups).toEqual([]);
+            expect(bridgeMac(body)).toBe('02:42:ac:11:00:09');
+        });
+
+        it('recreates without a MAC when the v1.41 read fails', async () => {
+            build(noMacInspect(false));
+            docker.failLegacyMac(new Error('boom'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+        });
     });
 });
