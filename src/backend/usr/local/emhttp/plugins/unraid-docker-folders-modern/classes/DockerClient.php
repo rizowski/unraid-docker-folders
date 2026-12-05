@@ -2215,6 +2215,14 @@ class DockerClient
    * A declared mount with an empty Source gets the old volume name. A target
    * already in Binds or Mounts is not added twice.
    *
+   * With `--volumes-from`, inspect lists the source's volumes in Mounts too,
+   * under 64-hex names and nowhere else. Those are not this container's own:
+   * Docker resolves them from the source again on every create, so pinning
+   * them would freeze the share on the source's volume of today. When
+   * VolumesFrom is set, a volume at a path that is not in Config.Volumes is
+   * skipped. Every volume the container declared itself (`-v /x`, the image's
+   * VOLUME) is in Config.Volumes.
+   *
    * An anonymous volume at a path the OLD image declared with VOLUME, and the
    * NEW image no longer declares, is dropped: the new image does not want
    * that path to be a volume. The old volume stays on disk, unattached. A
@@ -2241,6 +2249,8 @@ class DockerClient
 
     $hostConfig = $inspect['HostConfig'] ?? [];
     $mounts = array_values((array) ($hostConfig['Mounts'] ?? []));
+    $sharedFrom = !empty($hostConfig['VolumesFrom']);
+    $ownVolumes = (array) ($inspect['Config']['Volumes'] ?? []);
 
     $named = [];
     $targets = [];
@@ -2264,6 +2274,9 @@ class DockerClient
       $name = (string) ($mount['Name'] ?? '');
       $target = (string) ($mount['Destination'] ?? '');
       if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !preg_match('/^[0-9a-f]{64}$/', $name) || isset($named[$name])) {
+        continue;
+      }
+      if ($sharedFrom && !array_key_exists($target, $ownVolumes)) {
         continue;
       }
       // A declared mount with an empty Source: fill in the old volume.

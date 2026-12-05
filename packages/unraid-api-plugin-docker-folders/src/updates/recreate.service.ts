@@ -142,6 +142,12 @@ export function userSettingsConfig(
  * and is always kept; so is any declared mount. With either image Config
  * unknown (null), nothing is dropped.
  *
+ * With `--volumes-from`, inspect lists the source's volumes in Mounts too. Those
+ * are not this container's own: Docker resolves them from the source on every
+ * create, so a volume at a path not in Config.Volumes is skipped when
+ * VolumesFrom is set. Pinning it would freeze the share on the source's volume
+ * of today.
+ *
  * Known gap, kept on purpose (same as PHP): a user's own `-v /x` at a path the
  * old image also declared, which the new image no longer declares, is dropped
  * too. Inspect shows the same anonymous volume in both cases.
@@ -153,6 +159,8 @@ export function reuseAnonymousVolumes(
 ): RawConfig[] {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const mounts = [...((hostConfig.Mounts as RawConfig[] | undefined) ?? [])].map((mount) => ({ ...mount }));
+    const sharedFrom = Array.isArray(hostConfig.VolumesFrom) && hostConfig.VolumesFrom.length > 0;
+    const ownVolumes = asMap(((inspect.Config ?? {}) as RawConfig).Volumes);
     const removedByImage =
         oldImageConfig !== null && newImageConfig !== null
             ? omitKeys(asMap(oldImageConfig.Volumes), asMap(newImageConfig.Volumes))
@@ -174,6 +182,7 @@ export function reuseAnonymousVolumes(
         const name = String(mount.Name ?? '');
         const target = String(mount.Destination ?? '');
         if (mount.Type !== 'volume' || target === '' || !/^[0-9a-f]{64}$/.test(name) || named.has(name)) continue;
+        if (sharedFrom && !(target in ownVolumes)) continue;
         // A declared mount with an empty Source: fill in the old volume.
         const declared = mounts.find((m) => m.Type === 'volume' && m.Target === target && !m.Source);
         if (declared) {

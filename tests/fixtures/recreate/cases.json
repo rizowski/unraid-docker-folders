@@ -1898,5 +1898,118 @@
       },
       "WorkingDir": "1e1"
     }
+  },
+  {
+    "name": "--volumes-from: the source's volume is not pinned, the container's own -v is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Volumes": {
+          "/own": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "src"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/shared",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/own",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "Volumes": {
+        "/own": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "src"
+        ],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/own"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "no --volumes-from: both anonymous volumes are kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Volumes": {
+          "/own": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": []
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/shared",
+          "RW": true
+        },
+        {
+          "Type": "volume",
+          "Name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "Destination": "/own",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "Volumes": {
+        "/own": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/shared"
+          },
+          {
+            "Type": "volume",
+            "Source": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Target": "/own"
+          }
+        ]
+      }
+    }
   }
 ]
