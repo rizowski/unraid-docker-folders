@@ -1273,10 +1273,20 @@ export class UpdatesService {
         try {
             // One recreate per namespace group at a time (issue #49). The
             // dependents recurse inside this call, under the same lock.
+            // While this waits, an update of its parent can recreate it as a
+            // dependent, which gives it a new id. Follow it by name then.
             return await withRecreateGroupLock(
                 this.recreate,
-                id,
-                () => recreateWithDependents(this.recreate, log, name, id),
+                async () => ((await this.recreate.inspectOrNull(id)) ? id : name),
+                async () => {
+                    const current = (await this.recreate.inspectOrNull(id))
+                        ? id
+                        : ((await this.recreate.inspectOrNull(name))?.Id ?? id);
+                    if (current !== id) {
+                        log(`RECREATE ${name} was recreated by another update while this waited; recreating the new one`);
+                    }
+                    return recreateWithDependents(this.recreate, log, name, current);
+                },
                 (group, secs) => {
                     log(`RECREATE Waiting for another update of ${group} before ${name} (${secs}s)`);
                     onWait?.(group, secs);

@@ -117,6 +117,21 @@ describe('withRecreateGroupLock', () => {
         await Promise.all(runs);
     });
 
+    it('looks the container up again by the current reference each time', async () => {
+        const mutex = new KeyedMutex();
+        const asked: string[] = [];
+        const c = {
+            namespaceGroupRoot: async (ref: string) => {
+                asked.push(ref);
+                return 'web';
+            },
+        };
+        const refs = ['oldid', 'kid'];
+        await withRecreateGroupLock(c, async () => refs.shift() ?? 'kid', async () => 'ok', undefined, mutex);
+        // The id was gone by the second look: the name is used instead.
+        expect(asked).toEqual(['oldid', 'kid']);
+    });
+
     it('locks the new group when it moved while waiting', async () => {
         const mutex = new KeyedMutex();
         // The dead parent id first, the parent's name once the lock is held.

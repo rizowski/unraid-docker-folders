@@ -542,10 +542,19 @@ function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = 
     return recreateGroupMember($dockerClient, $name, $id, $parentRenames);
   }
   try {
+    // While this waits, an update of its parent can recreate it as a
+    // dependent, which gives it a new id. Follow it by name then.
+    $ref = fn() => $dockerClient->inspectContainerRaw($id) ? $id : $name;
     return withRecreateGroupLock(
       $dockerClient,
-      $id,
-      fn() => recreateGroupMember($dockerClient, $name, $id, []),
+      $ref,
+      function () use ($dockerClient, $name, $id) {
+        $current = $dockerClient->inspectContainerRaw($id) ? $id : ($dockerClient->inspectContainerRaw($name)['Id'] ?? $id);
+        if ($current !== $id) {
+          logUpdate("RECREATE {$name} was recreated by another update while this waited; recreating the new one");
+        }
+        return recreateGroupMember($dockerClient, $name, $current, []);
+      },
       $onWait
     );
   } catch (\RuntimeException $e) {
@@ -603,6 +612,7 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
  * Unrelated groups do not wait for each other. The group is looked up again
  * after the lock is held, and the lock is retried when it moved.
  *
+ * @param string|\Closure $id a container id or name, or a closure that gives the current one
  * @param callable|null $onWait fn(string $group, int $secondsWaited)
  * @param string|null $lockDir test hook
  * @throws \RuntimeException on timeout
@@ -611,10 +621,10 @@ function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWa
 {
   $lockDir = $lockDir ?? recreateLockDir();
   for ($attempt = 0; $attempt < 3; $attempt++) {
-    $group = $dockerClient->namespaceGroupRoot($id);
+    $group = $dockerClient->namespaceGroupRoot($id instanceof \Closure ? $id() : $id);
     $wait = $onWait === null ? null : fn($secs) => $onWait($group, $secs);
     $fh = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, $timeout);
-    if ($attempt < 2 && $dockerClient->namespaceGroupRoot($id) !== $group) {
+    if ($attempt < 2 && $dockerClient->namespaceGroupRoot($id instanceof \Closure ? $id() : $id) !== $group) {
       fclose($fh); // the group changed while this waited: lock the right one
       continue;
     }

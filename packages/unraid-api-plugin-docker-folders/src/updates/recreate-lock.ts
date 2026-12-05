@@ -79,26 +79,29 @@ type GroupClient = Pick<RecreateService, 'namespaceGroupRoot'>;
  * calls cannot recreate a parent and its child at the same time, or recreate
  * a child while the parent's dependents step runs (issue #49). Unrelated
  * groups do not wait for each other. The group is looked up again once the
- * lock is held, and the lock is retried when it moved.
+ * lock is held, and the lock is retried when it moved. `id` may be a function
+ * that gives the container's current id or name, for a caller whose container
+ * can be recreated, and so renumbered, while it waits.
  */
 export async function withRecreateGroupLock<T>(
     client: GroupClient,
-    id: string,
+    id: string | (() => Promise<string>),
     fn: () => Promise<T>,
     onWait?: (group: string, secondsWaited: number) => void,
     mutex: KeyedMutex = sharedMutex,
     options?: { timeoutMs?: number; heartbeatMs?: number }
 ): Promise<T> {
+    const ref = async () => (typeof id === 'string' ? id : id());
     const moved = Symbol('moved');
     for (let attempt = 0; attempt < 3; attempt++) {
-        const group = await client.namespaceGroupRoot(id);
+        const group = await client.namespaceGroupRoot(await ref());
         const result = await mutex.run<T | typeof moved>(
             group,
-            async () => (attempt < 2 && (await client.namespaceGroupRoot(id)) !== group ? moved : fn()),
+            async () => (attempt < 2 && (await client.namespaceGroupRoot(await ref())) !== group ? moved : fn()),
             onWait && ((secs) => onWait(group, secs)),
             options
         );
         if (result !== moved) return result;
     }
-    throw new Error(`Cannot settle which containers ${id} belongs with`);
+    throw new Error(`Cannot settle which containers ${await ref()} belongs with`);
 }

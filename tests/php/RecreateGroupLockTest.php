@@ -116,6 +116,39 @@ final class RecreateGroupLockTest extends TestCase
     }
 
     #[Test]
+    public function a_queued_recreate_follows_its_container_by_name_when_the_id_died_while_waiting(): void
+    {
+        // Another update recreated the child as a dependent: its old id is gone.
+        $client = new class {
+            public array $recreated = [];
+
+            public function namespaceGroupRoot($ref): string
+            {
+                return 'web';
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return $id === 'kid' ? ['Id' => 'newid', 'State' => ['Running' => true]] : null;
+            }
+
+            public function findDependents(array $parents): array
+            {
+                return [];
+            }
+
+            public function recreateContainer($id, array $renames = [])
+            {
+                $this->recreated[] = $id;
+                return ['success' => true, 'newId' => 'x', 'error' => null];
+            }
+        };
+        $result = recreateOneContainer($client, 'kid', 'oldid');
+        $this->assertTrue($result['success']);
+        $this->assertSame(['newid'], $client->recreated);
+    }
+
+    #[Test]
     public function the_group_root_is_the_topmost_parent_with_a_mid_recreate_name_cleaned(): void
     {
         $inspects = [
