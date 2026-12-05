@@ -233,6 +233,8 @@ export interface DockerLifecycleClient extends DockerClient {
      * `--mac-address` that was set survives.
      */
     inspectConfigMac(id: string): Promise<string>;
+    /** `GET /version` ApiVersion, e.g. '1.47'. Optional: a client without it reads as an old daemon. */
+    daemonApiVersion?(): Promise<string>;
     /** `POST /containers/{id}/rename?name=...` — `DockerClient::renameContainer`. */
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
@@ -288,6 +290,7 @@ export function createDockerClient(): EveryDockerClientShape {
             const mac = info.Config?.MacAddress;
             return typeof mac === 'string' ? mac : '';
         },
+        daemonApiVersion: async () => String(((await dockerode.version()) as { ApiVersion?: string }).ApiVersion ?? ''),
         renameContainer: async (id, newName) => {
             await dockerode.getContainer(id).rename({ name: newName });
         },

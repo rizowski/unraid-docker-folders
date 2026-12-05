@@ -39,6 +39,37 @@ function sameJson(a: unknown, b: unknown): boolean {
     return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** The MAC Docker before 28 generates for an IPv4 address, '' when `ip` is not one. */
+function ipDerivedMac(ip: unknown): string {
+    const parts = String(ip ?? '').split('.');
+    const valid = parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+    return valid ? '02:42:' + parts.map((p) => Number(p).toString(16).padStart(2, '0')).join(':') : '';
+}
+
+/**
+ * Whether the daemon at `apiVersion` (GET /version ApiVersion) builds a
+ * generated MAC from the IPv4 address: every Docker before 28 (API 1.48), and
+ * one that cannot be read. Same rule as `DockerClient::generatedMacsAreDerived`.
+ */
+export function generatedMacsAreDerived(apiVersion: string | null | undefined): boolean {
+    if (!apiVersion) return true;
+    const [major = 0, minor = 0] = apiVersion.replace(/^v/, '').split('.').map(Number);
+    return major < 1 || (major === 1 && minor < 48);
+}
+
+/**
+ * On a daemon that derives generated MACs from the IPv4, such a MAC is not
+ * kept unless the endpoint keeps a fixed IP: the new container gets a new IP,
+ * and another container can then get the old one and the same MAC. A user-set
+ * MAC never has that shape. Same as `DockerClient::planNetworks` with $derivedMacs.
+ */
+function dropsDerivedMac(endpoint: RawConfig, derivedMacs: boolean): boolean {
+    if (!derivedMacs) return false;
+    const ipam = (endpoint.IPAMConfig ?? {}) as RawConfig;
+    if (ipam.IPv4Address || ipam.IPv6Address) return false;
+    return String(endpoint.MacAddress).toLowerCase() === ipDerivedMac(endpoint.IPAddress);
+}
+
 /**
  * Reduce a container's inspect `Config` to what the user set, ported from
  * `DockerClient::userSettingsConfig`. Inspect Config merges the image's own
@@ -172,6 +203,7 @@ export function buildCreateBody(
     containerName: string,
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
+    derivedMacs = false,
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -224,7 +256,7 @@ export function buildCreateBody(
                 // reports it on the endpoint only, and a create without it
                 // assigns a new one. PHP does the same from API 1.44
                 // (DockerClient::planNetworks with $keepMacs).
-                ...(raw.MacAddress
+                ...(raw.MacAddress && !dropsDerivedMac(raw, derivedMacs)
                     ? { MacAddress: raw.MacAddress }
                     : netName === primaryName && configMac
                       ? { MacAddress: configMac }
@@ -287,7 +319,8 @@ export class RecreateService {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
         }
         await this.restoreStoppedMac(inspect);
-        const createBody = buildCreateBody(inspect, containerName, oldImageConfig, newImageConfig);
+        const derivedMacs = generatedMacsAreDerived(await this.daemonApiVersion());
+        const createBody = buildCreateBody(inspect, containerName, oldImageConfig, newImageConfig, derivedMacs);
 
         let newId: string | null = null;
 
@@ -374,6 +407,15 @@ export class RecreateService {
             if (mac) inspect.Config = { ...inspect.Config, MacAddress: mac } as Dockerode.ContainerInspectInfo['Config'];
         } catch (error) {
             this.logger.warn(`recreate ${stripLeadingSlash(inspect.Name ?? '')}: v1.41 MAC lookup failed: ${String(error)}`);
+        }
+    }
+
+    /** The daemon's API version, or null when it cannot be read (treated as an old daemon). */
+    private async daemonApiVersion(): Promise<string | null> {
+        try {
+            return (await this.docker.daemonApiVersion?.()) ?? null;
+        } catch {
+            return null;
         }
     }
 

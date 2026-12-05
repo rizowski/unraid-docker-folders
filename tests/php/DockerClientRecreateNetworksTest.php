@@ -157,7 +157,7 @@ JSON;
     #[DataProvider('macCases')]
     public function keepsEveryEndpointMacFromApi144(array $case): void
     {
-        $plan = DockerClient::planNetworks($case['inspect'], true);
+        $plan = DockerClient::planNetworks($case['inspect'], true, $case['derivedMacs'] ?? false);
         $macs = [];
         foreach ($plan['endpoints'] as $name => $endpoint) {
             $macs[$name] = ((array) $endpoint)['MacAddress'] ?? null;

@@ -2000,9 +2000,15 @@ class DockerClient
    * create only from API 1.44 (the plugin talks 1.41, where it is ignored),
    * and never on `network connect`; see endpointMacsSupported().
    *
+   * With $derivedMacs (a daemon before Docker 28, see generatedMacsAreDerived),
+   * a generated MAC that is built from the endpoint's IPv4 (02:42 plus its
+   * four bytes) is NOT kept unless the endpoint keeps a fixed IP. The new
+   * container gets a new IP, and another container can then get the old one,
+   * and with it the same derived MAC. A user-set MAC never has that shape.
+   *
    * @return array{primary: ?string, endpoints: array<string, object>}
    */
-  public static function planNetworks(array $inspect, bool $keepMacs = false): array
+  public static function planNetworks(array $inspect, bool $keepMacs = false, bool $derivedMacs = false): array
   {
     $networks = $inspect['NetworkSettings']['Networks'] ?? [];
     $plan = ['primary' => null, 'endpoints' => []];
@@ -2018,7 +2024,11 @@ class DockerClient
         }
       }
       if ($keepMacs && !empty($net['MacAddress'])) {
-        $endpoint['MacAddress'] = $net['MacAddress'];
+        $fixedIp = !empty($net['IPAMConfig']['IPv4Address']) || !empty($net['IPAMConfig']['IPv6Address']);
+        $derived = $derivedMacs && strtolower((string) $net['MacAddress']) === self::ipDerivedMac((string) ($net['IPAddress'] ?? ''));
+        if (!$derived || $fixedIp) {
+          $endpoint['MacAddress'] = $net['MacAddress'];
+        }
       }
       $plan['endpoints'][$netName] = (object) $endpoint;
     }
@@ -2040,6 +2050,24 @@ class DockerClient
       $plan['endpoints'][$plan['primary']]->MacAddress = $configMac;
     }
     return $plan;
+  }
+
+  /** The MAC that Docker before 28 generates for an IPv4 address ('' when it is not one). */
+  public static function ipDerivedMac(string $ip): string
+  {
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+      return '';
+    }
+    return vsprintf('02:42:%02x:%02x:%02x:%02x', array_map('intval', explode('.', $ip)));
+  }
+
+  /**
+   * Whether a daemon at $apiVersion builds a generated MAC from the IPv4
+   * address: every Docker before 28 (API 1.48), and one that cannot be read.
+   */
+  public static function generatedMacsAreDerived(?string $apiVersion): bool
+  {
+    return $apiVersion === null || $apiVersion === '' || version_compare(ltrim($apiVersion, 'v'), '1.48', '<');
   }
 
   /** The Config of an image's inspect, or null when the inspect failed. */
@@ -2363,7 +2391,7 @@ class DockerClient
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.
-    $networkPlan = self::planNetworks($inspect, $keepMacs);
+    $networkPlan = self::planNetworks($inspect, $keepMacs, self::generatedMacsAreDerived($daemonApi));
     if (!$keepMacs && count($networkPlan['endpoints']) > 1) {
       $api = $daemonApi ?? 'unknown';
       error_log("recreateContainer {$containerName}: Docker API {$api} is below " . self::ENDPOINT_MAC_API_VERSION . ", so MAC addresses on secondary networks cannot be kept");
