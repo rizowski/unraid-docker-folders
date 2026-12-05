@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.05-dev4
+### Fixed
+- Updating a container no longer fails for images that have neither a command nor an entrypoint. (#52)
+- Updates no longer abort with a "remove it by hand" error when cleaning up after a slow Docker removal. (#52)
+- Leftover temporary probe containers from updates are cleaned up automatically and no longer appear in container lists. (#52)
+
 ## 2026.12.05-dev3
 ### Fixed
 - The pull progress window now shows the registry rate-limit wait notice instead of looking frozen while a pull waits to retry. (#50)
