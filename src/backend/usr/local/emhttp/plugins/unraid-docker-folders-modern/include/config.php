@@ -532,14 +532,15 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  * and gets its own turn, so it is not recreated twice.
  *
  * @param string[] $skipIds ids of containers the caller recreates itself
+ * @param array $parentRenames old id => name of the parents recreated above this one
  * @return array DockerClient::recreateContainer()'s result, error always set on
  *   failure, plus `dependents`: list of ['name', 'parent', 'success', 'error']
  */
-function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [])
+function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [], array $parentRenames = [])
 {
   $old = $dockerClient->inspectContainerRaw($id);
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
-  $result = $dockerClient->recreateContainer($id);
+  $result = $dockerClient->recreateContainer($id, $parentRenames);
   $result['dependents'] = [];
   if (!$result['success']) {
     $result['error'] = $result['error'] ?? 'Unknown error';
@@ -558,7 +559,7 @@ function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [])
         continue;
       }
       logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], $skipIds);
+      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], $skipIds, [$old['Id'] => $name] + $parentRenames);
       $result['dependents'][] = [
         'name' => $child['name'],
         'parent' => $name,

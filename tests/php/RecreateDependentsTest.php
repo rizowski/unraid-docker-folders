@@ -57,6 +57,7 @@ final class RecreateDependentsTest extends TestCase
     {
         return new class($dependents, $fail) {
             public array $recreated = [];
+            public array $renames = [];
 
             public function __construct(private array $dependents, private array $fail)
             {
@@ -67,9 +68,10 @@ final class RecreateDependentsTest extends TestCase
                 return ['Id' => $id];
             }
 
-            public function recreateContainer($id)
+            public function recreateContainer($id, array $renames = [])
             {
                 $this->recreated[] = $id;
+                $this->renames[$id] = $renames;
                 return in_array($id, $this->fail, true)
                     ? ['success' => false, 'newId' => null, 'error' => 'boom ' . $id]
                     : ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
@@ -99,6 +101,9 @@ final class RecreateDependentsTest extends TestCase
         $this->assertTrue($result['success']);
         $this->assertSame([self::P, self::A, self::B], $client->recreated);
         $this->assertSame([true, true], array_column($result['dependents'], 'success'));
+        // The child is told the parent's old id now means the parent's name.
+        $this->assertSame([], $client->renames[self::P]);
+        $this->assertSame([self::P => 'parent'], $client->renames[self::A]);
     }
 
     #[Test]

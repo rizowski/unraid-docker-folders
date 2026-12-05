@@ -2907,9 +2907,11 @@ class DockerClient
    * On failure: clean up new container, rename old back, restart if needed
    *
    * @param string $id Container ID or name
+   * @param array $parentRenames old id => name of a parent that was just recreated,
+   *   so a `container:<old id>` in this container's modes resolves to the new parent
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
-  public function recreateContainer($id)
+  public function recreateContainer($id, array $parentRenames = [])
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
 
@@ -2972,7 +2974,7 @@ class DockerClient
     // namespace must name a parent that exists now.
     $shared = self::planSharedNamespaces(
       $inspect,
-      fn($ref) => $this->inspectContainerRaw($ref),
+      fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
       fn($labels) => $this->findContainersByLabels($labels),
       self::templateSharedModes($containerName)
     );
