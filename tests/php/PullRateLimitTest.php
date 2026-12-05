@@ -109,6 +109,27 @@ final class PullRateLimitTest extends TestCase
     }
 
     #[Test]
+    public function marksTheWaitNoticeSoPullPhpCanSendItAsAStatusEvent(): void
+    {
+        $this->run429([false, true]);
+        $this->assertTrue($this->events[0]['notice']);
+        $this->assertSame('', $this->events[0]['id']);
+    }
+
+    #[Test]
+    public function holdsBothShapesOfARateLimitLine(): void
+    {
+        $limit = 'toomanyrequests: You have reached your pull rate limit';
+        $this->assertTrue(dfmIsHeldRateLimitChunk(['error' => $limit]));
+        $this->assertTrue(dfmIsHeldRateLimitChunk(['message' => $limit]));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['error' => 'manifest unknown']));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['message' => 'No such image']));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['status' => 'Pulling fs layer', 'id' => 'abc']));
+        // A progress line that happens to carry both is still progress.
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['status' => 'x', 'message' => $limit]));
+    }
+
+    #[Test]
     public function givesUpAfterTheAttemptCap(): void
     {
         $this->assertFalse($this->run429([]));
@@ -128,5 +149,33 @@ final class PullRateLimitTest extends TestCase
         file_put_contents($this->state, (string) ($this->clock + 50));
         $this->assertTrue($this->run429([true]));
         $this->assertSame([50], $this->slept);
+    }
+
+    #[Test]
+    public function aDeadlineOneSecondAwayNeedsNoWaitAndNoNotice(): void
+    {
+        // Another pull pushed the shared deadline a second past this one's.
+        file_put_contents($this->state, (string) ($this->clock + 1));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([], $this->slept);
+        $this->assertSame([], $this->events);
+    }
+
+    #[Test]
+    public function aDeadlineMoreThanTheToleranceAwayStillWaitsAndAnnounces(): void
+    {
+        file_put_contents($this->state, (string) ($this->clock + 2));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([2], $this->slept);
+        $this->assertCount(1, $this->events);
+        $this->assertSame('Waiting for a registry rate limit, retrying in 2s', $this->events[0]['status']);
+    }
+
+    #[Test]
+    public function aPastDeadlineNeedsNoWait(): void
+    {
+        file_put_contents($this->state, (string) ($this->clock - 3));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([], $this->slept);
     }
 }

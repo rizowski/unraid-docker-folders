@@ -796,15 +796,28 @@ export class UpdatesService {
     ): Promise<{ success: boolean; error: string | null; digest: string | null }> {
         // A registry rate limit (429) is retried after a wait; other errors are not.
         let result = { success: false, error: null as string | null, digest: null as string | null };
+        // The wait notice goes out as a status event, which the modals show.
+        // A progress event without a layer id is dropped by them. Once the
+        // retry reports a layer, a status line replaces the notice.
+        let noticeShown = false;
+        const emitPull = (event: DockerFoldersPullEvent): void => {
+            if (noticeShown && event.type === 'progress' && event.id !== '') {
+                noticeShown = false;
+                emit({ type: 'status', message: `Pulling ${image}...` });
+            }
+            emit(event);
+        };
         await runWithPullRateLimitRetry(
             async (hold) => {
-                result = await this.pullAttempt(image, emit, hold);
+                result = await this.pullAttempt(image, emitPull, hold);
                 return result.success ? null : (result.error ?? 'Pull failed');
             },
             {
                 registry: imageRegistry(image),
-                notify: (status) =>
-                    emit({ type: 'progress', id: '', status, current: null, total: null }),
+                notify: (status) => {
+                    noticeShown = true;
+                    emit({ type: 'status', message: status });
+                },
             }
         );
         return result;

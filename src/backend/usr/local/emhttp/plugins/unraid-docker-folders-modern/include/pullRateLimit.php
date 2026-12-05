@@ -18,6 +18,8 @@ const DFM_PULL_RATE_LIMIT_MAX_ATTEMPTS = 4;
 const DFM_PULL_RATE_LIMIT_MAX_WAIT = 300;
 // Minimum wait before attempts 2, 3 and 4 (the retries).
 const DFM_PULL_RATE_LIMIT_FLOORS = [5, 15, 45];
+// A shared deadline this many seconds away or less needs no wait and no notice.
+const DFM_PULL_RATE_LIMIT_TOLERANCE = 1;
 
 /** True when a daemon or registry message reports a rate limit. */
 function dfmIsRateLimitMessage($message)
@@ -103,13 +105,18 @@ function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, cal
   $statePath = $statePath ?? dfmPullRateLimitStatePath($registry);
 
   $wait = function ($seconds, $label) use ($sleep, $onProgress) {
-    $onProgress(['id' => '', 'status' => "{$label}, retrying in {$seconds}s"]);
+    // 'notice' marks it for pull.php, which streams it as a status event. An
+    // id-less progress event is dropped by the modals, so the pull looked frozen.
+    $onProgress(['id' => '', 'status' => "{$label}, retrying in {$seconds}s", 'notice' => true]);
     $sleep($seconds);
   };
 
   for ($try = 1; $try <= DFM_PULL_RATE_LIMIT_MAX_ATTEMPTS; $try++) {
     $left = (int) @file_get_contents($statePath) - $now();
-    if ($left > 0) {
+    // Wait only for more than the tolerance: a pull that woke at its own
+    // deadline sees one that another pull pushed a second later, and must not
+    // announce "retrying in 1s" for that. The state file holds whole seconds.
+    if ($left > DFM_PULL_RATE_LIMIT_TOLERANCE) {
       $wait(min($left, DFM_PULL_RATE_LIMIT_MAX_WAIT), 'Waiting for a registry rate limit');
     }
 
@@ -124,4 +131,16 @@ function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, cal
     $wait(max(1, $deadline - $now()), 'Rate limited by the registry');
   }
   return false;
+}
+
+/**
+ * Whether a decoded pull stream line is the rate limit report that a retry
+ * will replace. A 429 arrives as an "error" line inside a 200 stream, or as
+ * one {"message"} object under a 429 status. Neither is progress, so with a
+ * retry coming the caller must not pass it on.
+ */
+function dfmIsHeldRateLimitChunk(array $chunk)
+{
+  if (isset($chunk['error'])) return dfmIsRateLimitMessage($chunk['error']);
+  return !isset($chunk['status']) && isset($chunk['message']) && dfmIsRateLimitMessage($chunk['message']);
 }
