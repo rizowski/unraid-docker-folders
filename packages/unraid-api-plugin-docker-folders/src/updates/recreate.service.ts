@@ -282,6 +282,7 @@ export class RecreateService {
         if (oldImageConfig === null) {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
         }
+        await this.restoreStoppedMac(inspect);
         const createBody = buildCreateBody(inspect, containerName, oldImageConfig, newImageConfig);
 
         let newId: string | null = null;
@@ -349,6 +350,26 @@ export class RecreateService {
             await this.tryRename(oldId, containerName);
             if (wasRunning) await this.tryStart(oldId, containerName);
             return { success: false, newId: null, error: errorMessage(error) };
+        }
+    }
+
+    /**
+     * A stopped container that ran with `--mac-address` has no MAC in the
+     * inspect the client negotiates (Docker 29): not in `Config`, not on an
+     * endpoint. Read it at v1.41 and put it in `Config.MacAddress`, where
+     * `buildCreateBody` looks. A failed read keeps the inspect as it was.
+     */
+    private async restoreStoppedMac(inspect: Dockerode.ContainerInspectInfo): Promise<void> {
+        if (inspect.State?.Running === true) return;
+        const config = (inspect.Config ?? {}) as RawConfig;
+        if (config.MacAddress) return;
+        const networks = Object.values(inspect.NetworkSettings?.Networks ?? {}) as RawConfig[];
+        if (networks.some((net) => net.MacAddress)) return;
+        try {
+            const mac = await this.docker.inspectConfigMac(inspect.Id);
+            if (mac) inspect.Config = { ...inspect.Config, MacAddress: mac } as Dockerode.ContainerInspectInfo['Config'];
+        } catch (error) {
+            this.logger.warn(`recreate ${stripLeadingSlash(inspect.Name ?? '')}: v1.41 MAC lookup failed: ${String(error)}`);
         }
     }
 

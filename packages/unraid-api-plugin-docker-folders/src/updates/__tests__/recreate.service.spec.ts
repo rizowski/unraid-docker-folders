@@ -24,6 +24,11 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const failRemoveFor = new Set<string>();
     let failInspect: Error | null = null;
     let failCreate: Error | null = null;
+    // The v1.41 `Config.MacAddress` lookups are kept out of `calls`, so the
+    // exact-sequence assertions of the other cases do not change.
+    const macLookups: string[] = [];
+    let legacyMac = '';
+    let failLegacyMac: Error | null = null;
 
     const handle = (id: string) => ({
         inspect: (): Promise<never> => Promise.reject(new Error('not used here')),
@@ -57,6 +62,11 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             if (failInspect) throw failInspect;
             return inspect as Dockerode.ContainerInspectInfo;
         },
+        inspectConfigMac: async (id: string) => {
+            macLookups.push(id);
+            if (failLegacyMac) throw failLegacyMac;
+            return legacyMac;
+        },
         renameContainer: async (id: string, newName: string) => {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
@@ -71,6 +81,13 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     return {
         client,
         calls,
+        macLookups,
+        setLegacyMac: (mac: string) => {
+            legacyMac = mac;
+        },
+        failLegacyMac: (error: Error) => {
+            failLegacyMac = error;
+        },
         failInspect: (error: Error) => {
             failInspect = error;
         },
@@ -301,5 +318,63 @@ describe('RecreateService', () => {
             .EndpointsConfig;
         expect(endpoints.br0.MacAddress).toBe('02:42:ac:1f:2b:01');
         expect(endpoints.none).not.toHaveProperty('MacAddress');
+    });
+
+    describe('a stopped container whose inspect has no MAC anywhere (Docker 29 at a new API)', () => {
+        const MAC = '02:42:ac:dd:ee:47';
+        const noMacInspect = (running: boolean) =>
+            ({
+                ...(running ? runningInspect() : stoppedInspect()),
+                NetworkSettings: { Networks: { bridge: { MacAddress: '' } } },
+            }) as unknown as Dockerode.ContainerInspectInfo;
+
+        async function createBodyFor(inspect: Dockerode.ContainerInspectInfo) {
+            build(inspect);
+            docker.setLegacyMac(MAC);
+            let body: Record<string, unknown> | undefined;
+            docker.client.createContainer = async (_name: string, config: Record<string, unknown>) => {
+                body = config;
+                return NEW_ID;
+            };
+            const result = await service.recreateContainer(OLD_ID);
+            return { result, body };
+        }
+
+        const bridgeMac = (body?: Record<string, unknown>) =>
+            (body?.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress;
+
+        it('takes the MAC from the v1.41 inspect', async () => {
+            const { result, body } = await createBodyFor(noMacInspect(false));
+
+            expect(result.success).toBe(true);
+            expect(docker.macLookups).toEqual([OLD_ID]);
+            expect(bridgeMac(body)).toBe(MAC);
+            expect(body).not.toHaveProperty('MacAddress');
+        });
+
+        it('does not look when the container runs', async () => {
+            const { body } = await createBodyFor(noMacInspect(true));
+
+            expect(docker.macLookups).toEqual([]);
+            expect(bridgeMac(body)).toBeUndefined();
+        });
+
+        it('does not look when an endpoint already has a MAC', async () => {
+            const inspect = noMacInspect(false);
+            (inspect.NetworkSettings.Networks as Record<string, { MacAddress: string }>).bridge.MacAddress = '02:42:ac:11:00:09';
+            const { body } = await createBodyFor(inspect);
+
+            expect(docker.macLookups).toEqual([]);
+            expect(bridgeMac(body)).toBe('02:42:ac:11:00:09');
+        });
+
+        it('recreates without a MAC when the v1.41 read fails', async () => {
+            build(noMacInspect(false));
+            docker.failLegacyMac(new Error('boom'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+        });
     });
 });
