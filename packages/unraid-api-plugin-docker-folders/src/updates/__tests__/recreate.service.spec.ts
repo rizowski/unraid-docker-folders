@@ -40,6 +40,14 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     let failProbeCreate: Error | null = null;
     let failProbeInspect: Error | null = null;
     let probeRemoveFailures = 0;
+    // Scripted failures for the probe's removal, used before probeRemoveFailures: an HTTP status, or 0 for a client-side timeout.
+    let probeRemoveScript: number[] = [];
+    // The probes Docker lists (label filter), and what the sweep removed by id.
+    let listedProbes: { Id: string; Names: string[]; Labels: Record<string, string> }[] | null = null;
+    const listCalls: unknown[] = [];
+    const sweepRemoved: string[] = [];
+    let imageConfig: Record<string, unknown> | null = null;
+    const probeBodies: Record<string, unknown>[] = [];
 
     const handle = (id: string) => ({
         inspect: (): Promise<never> => Promise.reject(new Error('not used here')),
@@ -54,8 +62,17 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         restart: (): Promise<never> => Promise.reject(new Error('not used here')),
         unpause: (): Promise<never> => Promise.reject(new Error('not used here')),
         remove: async (options: { force: boolean; v?: boolean }) => {
+            if (id.startsWith('stale-')) {
+                sweepRemoved.push(id);
+                return;
+            }
             if (id === PROBE_ID) {
                 probeLog.push(`remove force=${options.force} v=${options.v}`);
+                if (probeRemoveScript.length > 0) {
+                    const status = probeRemoveScript.shift() as number;
+                    if (status === -1) return;
+                    throw Object.assign(new Error(status === 404 ? 'no such container' : 'timeout'), status > 0 ? { statusCode: status } : {});
+                }
                 if (probeRemoveFailures > 0) {
                     probeRemoveFailures--;
                     throw new Error('probe remove failed');
@@ -68,10 +85,15 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     });
 
     const client: DockerLifecycleClient = {
-        listContainers: () => Promise.reject(new Error('not used here')),
+        listContainers: async (options) => {
+            listCalls.push(options);
+            if (listedProbes === null) throw new Error('not used here');
+            return listedProbes;
+        },
         getContainer: (id: string) => handle(id),
         getImage: () => {
-            throw new Error('not used here');
+            if (imageConfig === null) throw new Error('not used here');
+            return { inspect: async () => ({ Config: imageConfig }) } as unknown as ReturnType<DockerLifecycleClient['getImage']>;
         },
         getEvents: () => Promise.reject(new Error('not used here')),
         distributionInspect: () => Promise.reject(new Error('not used here')),
@@ -97,9 +119,10 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
         },
         volumeExists: async (name: string) => !goneVolumes.includes(name),
-        createContainer: async (name: string) => {
+        createContainer: async (name: string, body: Record<string, unknown>) => {
             if (name.includes('-dfm-probe-')) {
                 probeLog.push(`create ${name.replace(/\d+$/, 'TS')}`);
+                probeBodies.push(body);
                 if (failProbeCreate) throw failProbeCreate;
                 return PROBE_ID;
             }
@@ -126,6 +149,18 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         },
         failProbeRemove: (times: number) => {
             probeRemoveFailures = times;
+        },
+        scriptProbeRemove: (statuses: number[]) => {
+            probeRemoveScript = statuses;
+        },
+        listProbes: (probes: { Id: string; Names: string[]; Labels: Record<string, string> }[]) => {
+            listedProbes = probes;
+        },
+        listCalls,
+        sweepRemoved,
+        probeBodies,
+        setImageConfig: (config: Record<string, unknown>) => {
+            imageConfig = config;
         },
         setApiVersion: (version: string) => {
             apiVersion = version;
@@ -202,10 +237,10 @@ describe('RecreateService', () => {
             Config: { Image: 'app:latest', ExposedPorts: { '8080/tcp': {} }, Labels: {} },
             HostConfig: { NetworkMode: 'container:abc123' },
         } as unknown as Dockerode.ContainerInspectInfo;
-        expect(buildCreateBody(inspect, NAME)).not.toHaveProperty('ExposedPorts');
+        expect(buildCreateBody(inspect, NAME, null, null, [])).not.toHaveProperty('ExposedPorts');
 
         const bridge = { ...inspect, HostConfig: { NetworkMode: 'bridge' } } as unknown as Dockerode.ContainerInspectInfo;
-        expect(buildCreateBody(bridge, NAME).ExposedPorts).toEqual({ '8080/tcp': {} });
+        expect(buildCreateBody(bridge, NAME, null, null, []).ExposedPorts).toEqual({ '8080/tcp': {} });
     });
 
     it('a stopped container is never stopped or restarted', async () => {
@@ -346,6 +381,89 @@ describe('RecreateService', () => {
             expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
         });
 
+        it('a removal that finished after the first request timed out counts as removed (404 on the retry)', async () => {
+            docker.scriptProbeRemove([0, 404]);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
+        });
+
+        it('a probe that is already gone (404 at once) counts as removed', async () => {
+            docker.scriptProbeRemove([404]);
+
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(1);
+        });
+
+        it('another removal failure on both tries still fails by name', async () => {
+            docker.scriptProbeRemove([409, 0]);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/remove it by hand/);
+        });
+
+        it('a create that failed client side removes the probe the daemon made anyway, by exact name', async () => {
+            docker.failProbeCreate(new Error('timeout'));
+            const labels = { 'net.dfm.probe': '1' };
+            docker.listProbes([
+                { Id: 'stale-late', Names: ['/myapp-dfm-probe-1'], Labels: labels },
+                { Id: 'stale-other', Names: ['/myapp-dfm-probe-2'], Labels: labels },
+            ]);
+
+            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1')).rejects.toThrow(/Could not create the volume probe container/);
+
+            expect(docker.sweepRemoved).toEqual(['stale-late']);
+            expect(docker.listCalls).toEqual([{ all: true, filters: { label: ['net.dfm.probe=1'] } }]);
+        });
+
+        it('the probe body carries the label and a placeholder command', async () => {
+            await service.recreateContainer(OLD_ID);
+
+            expect(docker.probeBodies).toHaveLength(1);
+            expect(docker.probeBodies[0]).toMatchObject({ Cmd: ['true'], Labels: { 'net.dfm.probe': '1' } });
+        });
+
+        it('the sweep before a recreate removes only this container\'s own probes', async () => {
+            const labels = { 'net.dfm.probe': '1' };
+            docker.listProbes([
+                { Id: 'stale-mine', Names: ['/myapp-dfm-probe-1700000000'], Labels: labels },
+                { Id: 'stale-longer', Names: ['/xmyapp-dfm-probe-1700000000'], Labels: labels },
+                { Id: 'stale-other', Names: ['/myapp2-dfm-probe-1700000000'], Labels: labels },
+                { Id: 'stale-bad', Names: ['/myapp-dfm-probe-1x'], Labels: labels },
+                { Id: 'stale-nolabel', Names: ['/myapp-dfm-probe-1700000001'], Labels: {} },
+            ]);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.sweepRemoved).toEqual(['stale-mine']);
+        });
+
+        it('a sweep that cannot list does not stop the recreate', async () => {
+            // the default fake rejects the list
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
+        });
+
+        it('the probe is skipped when no volume can come from it', async () => {
+            docker.setImageConfig({ Cmd: ['serve'] });
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog).toEqual([]);
+        });
+
+        it('the probe still runs when the new image declares a VOLUME', async () => {
+            docker.setImageConfig({ Cmd: ['serve'], Volumes: { '/data': {} } });
+
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
+            expect(docker.probeLog).toEqual([PROBE_CREATE, 'inspect', 'remove force=true v=true']);
+        });
+
         it('a probe that cannot be removed fails the recreate by name, before any stop', async () => {
             docker.failProbeRemove(2);
 
@@ -436,11 +554,11 @@ describe('RecreateService', () => {
         });
 
         it('keeps Config.MacAddress below API 1.44, where an endpoint MAC is ignored', () => {
-            expect(buildCreateBody(withConfigMac(), NAME, null, null, true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+            expect(buildCreateBody(withConfigMac(), NAME, null, null, [], true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
         });
 
         it('drops Config.MacAddress from API 1.44, the endpoint carries it', () => {
-            const body = buildCreateBody(withConfigMac(), NAME, null, null, false, true);
+            const body = buildCreateBody(withConfigMac(), NAME, null, null, [], false, true);
             expect(body).not.toHaveProperty('MacAddress');
             expect(
                 (body.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress,
@@ -472,7 +590,7 @@ describe('RecreateService', () => {
             },
         } as unknown as Dockerode.ContainerInspectInfo;
 
-        const endpoints = (buildCreateBody(inspect, NAME).NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> })
+        const endpoints = (buildCreateBody(inspect, NAME, null, null, []).NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> })
             .EndpointsConfig;
         expect(endpoints.br0.MacAddress).toBe('02:42:ac:1f:2b:01');
         expect(endpoints.none).not.toHaveProperty('MacAddress');

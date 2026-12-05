@@ -41,7 +41,6 @@ final class DockerClientRecreateBodyTest extends TestCase
             $case['oldImageConfig'],
             $case['newImageConfig'],
             $case['image'],
-            false,
             DockerClient::probeOwnPaths($case['probeMounts'] ?? [], $case['probeRemoved'] ?? [])
         );
         // PHP cannot tell {} from []: compare the JSON round trip of both.

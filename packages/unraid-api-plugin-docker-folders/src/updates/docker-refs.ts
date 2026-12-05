@@ -108,3 +108,9 @@ export function nullableString(value: unknown): string | null {
 export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
+
+/** Label on a probe container: a never-started container a recreate makes to learn where the new image gives a volume of its own. */
+export const PROBE_LABEL = 'net.dfm.probe';
+
+/** True when a container's labels mark it as such a probe. It is no container of the user's. */
+export const isProbe = (labels: Record<string, string> | null | undefined): boolean => labels?.[PROBE_LABEL] === '1';

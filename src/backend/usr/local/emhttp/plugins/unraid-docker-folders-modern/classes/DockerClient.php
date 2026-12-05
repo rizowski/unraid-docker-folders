@@ -21,7 +21,7 @@ class DockerClient
   private $apiVersion;
   private $lastError = '';
   /** HTTP status behind the last failure, or 0 if it wasn't an HTTP error. */
-  private $lastErrorCode = 0;
+  protected $lastErrorCode = 0;
   /** The daemon's own message behind the last HTTP failure, or ''. */
   private $lastErrorReason = '';
   // The "Digest: sha256:..." line of the last pullImage() stream, or null.
@@ -183,6 +183,7 @@ class DockerClient
     if (!$response) {
       return [];
     }
+    $response = self::withoutProbes($response);
 
     // Build autostart lookup from Unraid XML templates
     $autostartMap = $this->getAutostartMap();
@@ -691,12 +692,13 @@ class DockerClient
    * @param string $id Container ID or name
    * @param bool $force Force removal
    * @param bool $volumes Also remove the anonymous volumes the container made itself (a volume of a source container stays)
+   * @param int $timeout Seconds before the request is cut off
    * @return bool Success
    */
-  public function removeContainer($id, $force = false, $volumes = false)
+  public function removeContainer($id, $force = false, $volumes = false, $timeout = 5)
   {
     $query = http_build_query(array_filter(['force' => $force ? 1 : 0, 'v' => $volumes ? 1 : 0]));
-    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . ($query !== '' ? "?{$query}" : ''));
+    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . ($query !== '' ? "?{$query}" : ''), null, $timeout);
     return $response !== false;
   }
 
@@ -1693,7 +1695,7 @@ class DockerClient
   public function listContainersRaw()
   {
     $response = $this->request('GET', '/containers/json?all=1');
-    return is_array($response) ? $response : null;
+    return is_array($response) ? self::withoutProbes($response) : null;
   }
 
   /**
@@ -2230,6 +2232,12 @@ class DockerClient
     return $config;
   }
 
+  /** Label on a probe container (see buildProbeBody). */
+  const PROBE_LABEL = 'net.dfm.probe';
+
+  /** Seconds a probe removal may take: it deletes the probe's volumes too. */
+  const PROBE_REMOVE_TIMEOUT = 60;
+
   /** Label on a volume mount this code pinned: the container's own anonymous volume, kept by path. */
   const OWNED_LABEL = 'net.dfm.owned';
 
@@ -2262,13 +2270,17 @@ class DockerClient
    * volume of its own. It carries what decides that and nothing else: the
    * image, the user's Config.Volumes, Binds, VolumesFrom and HostConfig.Mounts
    * without the hex pins (the pins are what the probe is asked about). No
-   * network, labels, ports or env, so it never joins a stack.
+   * network, ports or env, so it never joins a stack. PROBE_LABEL marks it, so
+   * a probe left behind can be found and kept out of the lists. A placeholder
+   * Cmd keeps the create from failing with "no command specified" for an image
+   * that sets neither a command nor an entrypoint (the user supplied one). The
+   * probe is never started, so the command never runs.
    */
   public static function buildProbeBody(array $inspect, ?array $oldImageConfig, string $image): array
   {
     $hostConfig = $inspect['HostConfig'] ?? [];
     $config = self::userSettingsConfig($inspect['Config'] ?? [], $oldImageConfig, (string) ($inspect['Id'] ?? ''));
-    $body = ['Image' => $image, 'HostConfig' => ['NetworkMode' => 'none']];
+    $body = ['Image' => $image, 'Cmd' => ['true'], 'Labels' => [self::PROBE_LABEL => '1'], 'HostConfig' => ['NetworkMode' => 'none']];
     if (!empty($config['Volumes'])) {
       $body['Volumes'] = $config['Volumes'];
     }
@@ -2302,6 +2314,45 @@ class DockerClient
       }
     }
     return $paths;
+  }
+
+  /**
+   * Whether the probe can tell anything. Own paths come from a volume the
+   * daemon makes for the probe, and that needs one of: a VOLUME of the new
+   * image (or an unknown image config), a user Config.Volumes entry, a bind
+   * with no host side, a mount with no source, or VolumesFrom. Without all of
+   * those the probe has no volume at all, so the answer is no paths and the
+   * create, inspect and remove can be skipped.
+   *
+   * @param array $probeBody see buildProbeBody
+   * @param array|null $newImageConfig inspect Config of the new image, null when unknown
+   */
+  public static function probeNeeded(array $probeBody, ?array $newImageConfig): bool
+  {
+    if ($newImageConfig === null || !empty($newImageConfig['Volumes']) || !empty($probeBody['Volumes'])) {
+      return true;
+    }
+    $host = (array) ($probeBody['HostConfig'] ?? []);
+    if (!empty($host['VolumesFrom'])) {
+      return true;
+    }
+    foreach ((array) ($host['Binds'] ?? []) as $bind) {
+      if (strpos((string) $bind, ':') === false) {
+        return true;
+      }
+    }
+    foreach ((array) ($host['Mounts'] ?? []) as $mount) {
+      if (($mount['Type'] ?? '') === 'volume' && empty($mount['Source'])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A container list without the probes (PROBE_LABEL): they are no container of the user's. */
+  public static function withoutProbes(array $list): array
+  {
+    return array_values(array_filter($list, fn($c) => (((array) ($c['Labels'] ?? []))[self::PROBE_LABEL] ?? null) !== '1'));
   }
 
   /**
@@ -2411,12 +2462,14 @@ class DockerClient
    * @param array|null $oldImageConfig inspect Config of the old image, null when unknown
    * @param array|null $newImageConfig inspect Config of the image the new container uses, null when unknown
    * @param string $image the resolved image tag the new container uses
+   * @param string[] $ownPaths where the probe got a fresh volume (see
+   *   probeOwnPaths). Required: a default of [] would drop every anonymous
+   *   volume for a caller that forgot it.
    * @param bool $endpointMacs true when the endpoints carry the MACs (the
    *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
    *   dropped then, because the primary endpoint has it
-   * @param string[] $ownPaths where the probe got a fresh volume (see probeOwnPaths)
    */
-  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, array $ownPaths = []): array
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, array $ownPaths, bool $endpointMacs = false): array
   {
     $config = self::userSettingsConfig(
       $inspect['Config'] ?? [],
@@ -2470,7 +2523,10 @@ class DockerClient
   {
     $probeId = $this->createContainer($probeName, $probeBody);
     if (!$probeId) {
-      return ['paths' => null, 'error' => "Could not create the volume probe container {$probeName}: " . $this->lastError];
+      // A create that timed out here may still have finished in the daemon.
+      $createError = $this->lastError;
+      $this->removeProbesNamed($probeName);
+      return ['paths' => null, 'error' => "Could not create the volume probe container {$probeName}: " . $createError];
     }
     $mounts = [];
     $error = null;
@@ -2484,8 +2540,7 @@ class DockerClient
     } catch (\Throwable $e) {
       $error = "Volume probe {$probeName} failed: " . $e->getMessage();
     } finally {
-      // v=1 removes only the volumes the probe made itself.
-      $removed = $this->removeContainer($probeId, true, true) || $this->removeContainer($probeId, true, true);
+      $removed = $this->removeProbeById($probeId);
     }
     if (!$removed) {
       return ['paths' => null, 'error' => "Could not remove the volume probe container {$probeName}, remove it by hand: " . $this->lastError];
@@ -2508,6 +2563,46 @@ class DockerClient
       }
     }
     return ['paths' => self::probeOwnPaths($mounts, $gone), 'error' => null];
+  }
+
+  /**
+   * Remove a probe with its own volumes (v=1 leaves a source container's
+   * volumes alone), once more on failure. A 404 on any attempt means it is
+   * gone: the first request may have finished after the client gave up on it.
+   */
+  private function removeProbeById(string $id): bool
+  {
+    for ($attempt = 0; $attempt < 2; $attempt++) {
+      if ($this->removeContainer($id, true, true, self::PROBE_REMOVE_TIMEOUT) || $this->lastErrorCode === 404) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Remove the probe of this exact name, if one exists. Best effort: a later recreate sweeps what is left. */
+  private function removeProbesNamed(string $probeName): void
+  {
+    foreach ($this->findContainersByLabels([self::PROBE_LABEL => '1']) as $found) {
+      if ($found['name'] === $probeName && !$this->removeProbeById($found['id'])) {
+        error_log("Could not remove the volume probe container {$probeName}: " . $this->lastError);
+      }
+    }
+  }
+
+  /**
+   * Remove the probes an earlier recreate of this container left behind (a
+   * create that timed out, a process that died). Only a container that carries
+   * PROBE_LABEL and is named `<container>-dfm-probe-<digits>` is touched.
+   */
+  public function sweepProbes(string $containerName): void
+  {
+    $pattern = '/^' . preg_quote($containerName, '/') . '-dfm-probe-\d+$/';
+    foreach ($this->findContainersByLabels([self::PROBE_LABEL => '1']) as $found) {
+      if (preg_match($pattern, $found['name']) === 1 && !$this->removeProbeById($found['id'])) {
+        error_log("Could not remove the old volume probe container {$found['name']}: " . $this->lastError);
+      }
+    }
   }
 
   /** True when the volume exists, false on 404, null when the answer is unknown. */
@@ -2562,10 +2657,11 @@ class DockerClient
 
     // Ask the daemon where the new image gives this container a volume of its
     // own. Before anything is stopped: a failure here changes nothing.
-    $probe = $this->probeOwnVolumePaths(
-      self::buildProbeBody($inspect, $imageConfig, $image),
-      $containerName . '-dfm-probe-' . time()
-    );
+    $this->sweepProbes($containerName);
+    $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
+    $probe = self::probeNeeded($probeBody, $newImageConfig)
+      ? $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . time())
+      : ['paths' => [], 'error' => null];
     if ($probe['error'] !== null) {
       $result['error'] = "Recreate of {$containerName} not started: " . $probe['error'];
       return $result;
@@ -2582,7 +2678,7 @@ class DockerClient
     $daemonApi = $this->getDaemonApiVersion();
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
-    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $probe['paths']);
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.

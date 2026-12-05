@@ -144,7 +144,7 @@ export interface DockerEventsOptions {
 }
 
 export interface DockerClient {
-    listContainers(options: { all: boolean }): Promise<DockerListContainer[]>;
+    listContainers(options: { all: boolean; filters?: Record<string, string[]> }): Promise<DockerListContainer[]>;
     getContainer(id: string): DockerContainerHandle;
     getImage(id: string): DockerImageHandle;
     getEvents(options: DockerEventsOptions): Promise<NodeJS.ReadableStream>;

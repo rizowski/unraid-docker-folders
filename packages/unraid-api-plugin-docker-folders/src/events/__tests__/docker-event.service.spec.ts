@@ -94,6 +94,25 @@ describe('DockerEventService', () => {
         service.onModuleDestroy();
     });
 
+    it('ignores the events of a volume probe', async () => {
+        const docker = fakeDocker();
+        const events = fakeEvents();
+        const service = new DockerEventService(docker.client, events);
+        service.onModuleInit();
+        await flush();
+
+        docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: { 'net.dfm.probe': '1' } } })}\n`);
+        docker.current().write(`${JSON.stringify({ Action: 'destroy', Actor: { Attributes: { 'net.dfm.probe': '1' } } })}\n`);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(events.publish).not.toHaveBeenCalled();
+
+        docker.current().write(`${JSON.stringify({ Action: 'start', Actor: { Attributes: { name: 'app' } } })}\n`);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(events.publish).toHaveBeenCalledWith('container', 'start');
+
+        service.onModuleDestroy();
+    });
+
     it('publishes exactly once for a burst inside the coalesce window', async () => {
         const docker = fakeDocker();
         const events = fakeEvents();

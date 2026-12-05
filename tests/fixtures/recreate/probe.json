@@ -1,0 +1,423 @@
+[
+  {
+    "name": "an image with no command and no entrypoint still gets a command, so the create is accepted",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ],
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none"
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "no VOLUME in the new image, no user volume, no source container: no probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none"
+      }
+    },
+    "needed": false
+  },
+  {
+    "name": "a VOLUME of the new image needs the probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ],
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none"
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "a volume the user added (not the old image's) needs the probe and rides in the body",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ],
+        "Volumes": {
+          "/mine": {},
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ],
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none"
+      },
+      "Volumes": {
+        "/mine": {}
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "VolumesFrom needs the probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "src"
+        ]
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none",
+        "VolumesFrom": [
+          "src"
+        ]
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "a bind with no host side makes a volume, so it needs the probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/data"
+        ]
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none",
+        "Binds": [
+          "/data"
+        ]
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "a host bind and a named volume make no volume of their own: no probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Binds": [
+          "/mnt/x:/x",
+          "named:/n"
+        ],
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/mnt/y",
+            "Target": "/y"
+          },
+          {
+            "Type": "volume",
+            "Source": "named",
+            "Target": "/named"
+          }
+        ]
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none",
+        "Binds": [
+          "/mnt/x:/x",
+          "named:/n"
+        ],
+        "Mounts": [
+          {
+            "Type": "bind",
+            "Source": "/mnt/y",
+            "Target": "/y"
+          },
+          {
+            "Type": "volume",
+            "Source": "named",
+            "Target": "/named"
+          }
+        ]
+      }
+    },
+    "needed": false
+  },
+  {
+    "name": "a volume mount with no source needs the probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "",
+            "Target": "/anon"
+          }
+        ]
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none",
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "",
+            "Target": "/anon"
+          }
+        ]
+      }
+    },
+    "needed": true
+  },
+  {
+    "name": "an unknown new image config needs the probe",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Config": {
+        "Image": "app:1",
+        "Cmd": [
+          "serve"
+        ]
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Cmd": [
+        "serve"
+      ]
+    },
+    "newImageConfig": null,
+    "image": "app:2",
+    "expectedBody": {
+      "Image": "app:2",
+      "Cmd": [
+        "true"
+      ],
+      "Labels": {
+        "net.dfm.probe": "1"
+      },
+      "HostConfig": {
+        "NetworkMode": "none"
+      }
+    },
+    "needed": true
+  }
+]

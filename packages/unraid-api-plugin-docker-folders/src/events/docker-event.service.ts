@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 
 import { DOCKER_CLIENT_TOKEN, type DockerClient } from '../containers/docker-client.js';
+import { isProbe } from '../updates/docker-refs.js';
 import { EventBusService } from './event-bus.service.js';
 
 /**
@@ -129,7 +130,9 @@ export class DockerEventService implements OnModuleInit, OnModuleDestroy {
         for (const line of lines) {
             if (line.trim() === '') continue;
             try {
-                const event = JSON.parse(line) as { Action?: string };
+                const event = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
+                // A volume probe of a recreate is no container of the user's.
+                if (isProbe(event.Actor?.Attributes)) continue;
                 // The prefix, because Docker writes `health_status: healthy`.
                 const action = (event.Action ?? 'event').split(':')[0].trim();
                 this.schedule(action);
