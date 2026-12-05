@@ -2752,9 +2752,10 @@ class DockerClient
    *
    * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
    * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
+   * @param array $templateModes HostConfig field => parent ref the Unraid template names
    * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
    */
-  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels): array
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = []): array
   {
     $modes = [];
     $hostConfig = $inspect['HostConfig'] ?? [];
@@ -2774,14 +2775,47 @@ class DockerClient
         }
       }
 
-      $name = self::composeParentName($inspect, $findByLabels);
+      // Docker stores the id, not the name, in the child's HostConfig. An
+      // Unraid template keeps the name the user typed in its extra parameters.
+      $name = null;
+      $templateRef = $templateModes[$field] ?? null;
+      if ($templateRef !== null) {
+        $parent = $inspectRef($templateRef);
+        if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+          $name = ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
+        }
+      }
+      $name ??= self::composeParentName($inspect, $findByLabels);
       if ($name === null) {
         $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
-        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found. Recreate the container that owns the namespace first, or set {$field} to its name"];
+        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"];
       }
       $modes[$field] = 'container:' . $name;
     }
     return ['modes' => $modes, 'error' => null];
+  }
+
+  /**
+   * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
+   * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
+   * container has no template.
+   */
+  private static function templateSharedModes(string $containerName): array
+  {
+    $xml = @simplexml_load_file('/boot/config/plugins/dockerMan/templates-user/my-' . basename($containerName) . '.xml');
+    return $xml ? self::parseSharedModes((string) $xml->ExtraParams) : [];
+  }
+
+  public static function parseSharedModes(string $extraParams): array
+  {
+    $fields = ['net' => 'NetworkMode', 'network' => 'NetworkMode', 'ipc' => 'IpcMode', 'pid' => 'PidMode'];
+    $modes = [];
+    if (preg_match_all('/--(net|network|ipc|pid)[= ]container:([A-Za-z0-9][A-Za-z0-9_.-]*)/', $extraParams, $m, PREG_SET_ORDER)) {
+      foreach ($m as $hit) {
+        $modes[$fields[$hit[1]]] = $hit[2];
+      }
+    }
+    return $modes;
   }
 
   /**
@@ -2887,7 +2921,8 @@ class DockerClient
     $shared = self::planSharedNamespaces(
       $inspect,
       fn($ref) => $this->inspectContainerRaw($ref),
-      fn($labels) => $this->findContainersByLabels($labels)
+      fn($labels) => $this->findContainersByLabels($labels),
+      self::templateSharedModes($containerName)
     );
     if ($shared['error'] !== null) {
       $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];

@@ -104,6 +104,42 @@ final class DockerClientSharedNamespaceTest extends TestCase
     }
 
     #[Test]
+    public function staleIdResolvesThroughTheTemplateName(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'container:' . self::OLD]),
+            self::inspectOf(['vpn' => ['Id' => self::NEW, 'Name' => '/vpn']]),
+            self::noLabels(),
+            ['NetworkMode' => 'vpn']
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:vpn'], $plan['modes']);
+    }
+
+    #[Test]
+    public function templateNamingAMissingContainerIsAnError(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'container:' . self::OLD]),
+            self::inspectOf([]),
+            self::noLabels(),
+            ['NetworkMode' => 'vpn']
+        );
+        $this->assertNotNull($plan['error']);
+    }
+
+    #[Test]
+    public function parsesSharedModesFromExtraParams(): void
+    {
+        $this->assertSame(
+            ['NetworkMode' => 'vpn', 'IpcMode' => 'a.b', 'PidMode' => 'c_d'],
+            DockerClient::parseSharedModes('--restart=always --net=container:vpn --ipc container:a.b --pid=container:c_d')
+        );
+        $this->assertSame(['NetworkMode' => 'vpn'], DockerClient::parseSharedModes('--network=container:vpn'));
+        $this->assertSame([], DockerClient::parseSharedModes('--net=host --memory=1g'));
+    }
+
+    #[Test]
     public function staleIdWithoutLabelsIsAnError(): void
     {
         $plan = DockerClient::planSharedNamespaces(
