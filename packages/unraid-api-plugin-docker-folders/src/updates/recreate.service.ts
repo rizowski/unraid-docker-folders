@@ -72,7 +72,12 @@ export function endpointMacsSupported(apiVersion: string | null | undefined): bo
  * On a daemon that derives generated MACs from the IPv4, such a MAC is not
  * kept unless the endpoint keeps a fixed IP: the new container gets a new IP,
  * and another container can then get the old one and the same MAC. A user-set
- * MAC never has that shape. Same as `DockerClient::planNetworks` with $derivedMacs.
+ * MAC can have that shape too. On the primary network it is kept anyway: a
+ * daemon before Docker 28 still reports it in Config.MacAddress, and
+ * `buildCreateBody` hands that to the primary endpoint. Known gap: on a
+ * secondary network nothing tells the two apart, so a user-set MAC of that shape
+ * without a fixed IP is dropped there. Same as `DockerClient::planNetworks`
+ * with $derivedMacs.
  */
 function dropsDerivedMac(endpoint: RawConfig, derivedMacs: boolean): boolean {
     if (!derivedMacs) return false;

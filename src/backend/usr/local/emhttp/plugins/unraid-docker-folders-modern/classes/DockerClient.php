@@ -2004,7 +2004,13 @@ class DockerClient
    * a generated MAC that is built from the endpoint's IPv4 (02:42 plus its
    * four bytes) is NOT kept unless the endpoint keeps a fixed IP. The new
    * container gets a new IP, and another container can then get the old one,
-   * and with it the same derived MAC. A user-set MAC never has that shape.
+   * and with it the same derived MAC. A user-set MAC can have that shape too
+   * (`--mac-address 02:42:ac:11:00:03` on a container that gets .3). On the
+   * primary network it is kept anyway: a daemon before Docker 28 still reports
+   * it in Config.MacAddress, and the Config.MacAddress rule below hands it to
+   * the primary endpoint. Known gap: on a secondary network nothing tells a
+   * user-set MAC from a generated one, so a user-set MAC of that shape without
+   * a fixed IP is dropped there.
    *
    * @return array{primary: ?string, endpoints: array<string, object>}
    */
