@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.05-dev3
+### Fixed
+- The pull progress window now shows the registry rate-limit wait notice instead of looking frozen while a pull waits to retry. (#50)
+- Image pulls no longer announce an extra one-second retry wait and sleep longer than needed when a rate-limit wait ends. (#50)
+
 ## 2026.12.05-dev2
 ### Fixed
 - Updating a container now keeps only the settings you set, so the new image's defaults (environment, command, entrypoint, healthcheck, labels) are no longer overridden by the old image's. (#47)

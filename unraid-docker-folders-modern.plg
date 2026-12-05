@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "unraid-docker-folders-modern">
 <!ENTITY author "rizowski">
-<!ENTITY version "2026.12.05-dev2">
-<!ENTITY md5 "ede23ffda0313c83a6c4918f1d5ff3a4">
+<!ENTITY version "2026.12.05-dev3">
+<!ENTITY md5 "da8eadeffe468d4fdf19393d8db91fdf">
 <!ENTITY launch "Docker">
 <!ENTITY plugdir "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github "rizowski/unraid-docker-folders">
@@ -165,6 +165,10 @@
 
 
 
+
+###2026.12.05-dev3
+- Fixed: The pull progress window now shows the registry rate-limit wait notice instead of looking frozen while a pull waits to retry. (#50)
+- Fixed: Image pulls no longer announce an extra one-second retry wait and sleep longer than needed when a rate-limit wait ends. (#50)
 ###2026.12.05-dev2
 - Fixed: Updating a container now keeps only the settings you set, so the new image's defaults (environment, command, entrypoint, healthcheck, labels) are no longer overridden by the old image's. (#47)
 - Fixed: Updating a container keeps the MAC address on every network, including secondary networks and stopped containers, so router DHCP reservations no longer break. (#47)
