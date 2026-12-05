@@ -24,4 +24,9 @@ describe('listWithoutProbes', () => {
         const list = await listWithoutProbes(async () => [all[1]], { all: true, filters: { label: ['net.dfm.probe=1'] } });
         expect(list.map((c) => c.Id)).toEqual(['p']);
     });
+
+    it('does not show probes to a caller whose label only starts like the probe label', async () => {
+        const list = await listWithoutProbes(async () => all, { all: true, filters: { label: ['net.dfm.probe.run=1'] } });
+        expect(list.map((c) => c.Id)).toEqual(['a']);
+    });
 });

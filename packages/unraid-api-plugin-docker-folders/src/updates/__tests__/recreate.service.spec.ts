@@ -1,5 +1,6 @@
+import { Logger } from '@nestjs/common';
 import type Dockerode from 'dockerode';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DockerLifecycleClient } from '../../containers/docker-client.js';
 import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recreate.service.js';
@@ -43,7 +44,11 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     // Scripted failures for the probe's removal, used before probeRemoveFailures: an HTTP status, or 0 for a client-side timeout.
     let probeRemoveScript: number[] = [];
     // The probes Docker lists (label filter), and what the sweep removed by id.
-    let listedProbes: { Id: string; Names: string[]; Labels: Record<string, string> }[] | null = null;
+    let listedProbes: { Id: string; Names: string[]; Labels: Record<string, string>; Created?: number }[] | null = null;
+    // After a probe removal that timed out or got a 409, inspect answers from this script: 'there', or 'gone' (404). Empty means gone.
+    let probeWaiting = false;
+    let probeInspectScript: string[] = [];
+    let failList: Error | null = null;
     const listCalls: unknown[] = [];
     const sweepRemoved: string[] = [];
     let imageConfig: Record<string, unknown> | null = null;
@@ -71,6 +76,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
                 if (probeRemoveScript.length > 0) {
                     const status = probeRemoveScript.shift() as number;
                     if (status === -1) return;
+                    probeWaiting = status === 0 || status === 409;
                     throw Object.assign(new Error(status === 404 ? 'no such container' : 'timeout'), status > 0 ? { statusCode: status } : {});
                 }
                 if (probeRemoveFailures > 0) {
@@ -87,6 +93,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const client: DockerLifecycleClient = {
         listContainers: async (options) => {
             listCalls.push(options);
+            if (failList) throw failList;
             if (listedProbes === null) throw new Error('not used here');
             return listedProbes;
         },
@@ -102,6 +109,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             if (id === PROBE_ID) {
                 probeLog.push('inspect');
                 if (failProbeInspect) throw failProbeInspect;
+                if (probeWaiting && (probeInspectScript.shift() ?? 'gone') === 'gone') throw Object.assign(new Error('no such container'), { statusCode: 404 });
                 return { Mounts: probeMounts } as unknown as Dockerode.ContainerInspectInfo;
             }
             calls.push(`inspect ${id}`);
@@ -153,8 +161,14 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         scriptProbeRemove: (statuses: number[]) => {
             probeRemoveScript = statuses;
         },
-        listProbes: (probes: { Id: string; Names: string[]; Labels: Record<string, string> }[]) => {
+        listProbes: (probes: { Id: string; Names: string[]; Labels: Record<string, string>; Created?: number }[]) => {
             listedProbes = probes;
+        },
+        failList: (error: Error) => {
+            failList = error;
+        },
+        scriptProbeInspect: (answers: string[]) => {
+            probeInspectScript = answers;
         },
         listCalls,
         sweepRemoved,
@@ -206,6 +220,7 @@ describe('RecreateService', () => {
     function build(inspect: Dockerode.ContainerInspectInfo) {
         docker = fakeLifecycleClient(inspect);
         service = new RecreateService(docker.client);
+        service.probeWait = { budgetMs: 60, intervalMs: 5, lookupRetryMs: 0 };
     }
 
     beforeEach(() => {
@@ -381,13 +396,44 @@ describe('RecreateService', () => {
             expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
         });
 
-        it('a removal that finished after the first request timed out counts as removed (404 on the retry)', async () => {
-            docker.scriptProbeRemove([0, 404]);
+        it('a removal that finished after the first request timed out counts as removed (the probe is gone)', async () => {
+            docker.scriptProbeRemove([0]);
 
             const result = await service.recreateContainer(OLD_ID);
 
             expect(result.success).toBe(true);
-            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(2);
+            // a check that the probe is gone follows the timeout, not a second delete
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(1);
+        });
+
+        it('a timed out delete waits until the probe is gone, without sending a second delete', async () => {
+            docker.scriptProbeRemove([0]);
+            docker.scriptProbeInspect(['there', 'there', 'gone']);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(1);
+            // the first inspect is the probe read, then three checks
+            expect(docker.probeLog.filter((l) => l === 'inspect')).toHaveLength(4);
+        });
+
+        it('a 409 removal already in progress is waited for, not retried into a failure', async () => {
+            docker.scriptProbeRemove([409]);
+            docker.scriptProbeInspect(['there', 'gone']);
+
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
+            expect(docker.probeLog.filter((l) => l.startsWith('remove'))).toHaveLength(1);
+        });
+
+        it('a removal that never finishes fails by name after the wait budget', async () => {
+            docker.scriptProbeRemove([0, 409]);
+            docker.scriptProbeInspect(Array<string>(500).fill('there'));
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/remove it by hand/);
         });
 
         it('a probe that is already gone (404 at once) counts as removed', async () => {
@@ -398,7 +444,7 @@ describe('RecreateService', () => {
         });
 
         it('another removal failure on both tries still fails by name', async () => {
-            docker.scriptProbeRemove([409, 0]);
+            docker.scriptProbeRemove([500, 500]);
 
             const result = await service.recreateContainer(OLD_ID);
 
@@ -417,7 +463,7 @@ describe('RecreateService', () => {
             await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1')).rejects.toThrow(/Could not create the volume probe container/);
 
             expect(docker.sweepRemoved).toEqual(['stale-late']);
-            expect(docker.listCalls).toEqual([{ all: true, filters: { label: ['net.dfm.probe=1'] } }]);
+            expect(docker.listCalls[0]).toEqual({ all: true, filters: { label: ['net.dfm.probe=1', expect.stringMatching(/^net\.dfm\.probe\.run=\d{12}$/)] } });
         });
 
         it('the probe body carries the label and a placeholder command', async () => {
@@ -427,20 +473,60 @@ describe('RecreateService', () => {
             expect(docker.probeBodies[0]).toMatchObject({ Cmd: ['true'], Labels: { 'net.dfm.probe': '1' } });
         });
 
-        it('the sweep before a recreate removes only this container\'s own probes', async () => {
+        it('each run labels its probe with its own run id, and the name ends in it', async () => {
+            await service.recreateContainer(OLD_ID);
+            const label = (docker.probeBodies[0].Labels as Record<string, string>)['net.dfm.probe.run'];
+            expect(label).toMatch(/^\d{12}$/);
+            expect(docker.probeLog[0]).toBe(`create ${NAME}-dfm-probe-TS`);
+            await service.recreateContainer(OLD_ID);
+            expect((docker.probeBodies[1].Labels as Record<string, string>)['net.dfm.probe.run']).not.toBe(label);
+        });
+
+        it('a create that failed client side looks the probe up once more when it shows late', async () => {
+            docker.failProbeCreate(new Error('timeout'));
+            docker.listProbes([]);
+
+            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1', '111111111111')).rejects.toThrow(/Could not create/);
+
+            expect(docker.listCalls).toHaveLength(2);
+        });
+
+        it('a create that failed client side never removes a probe of another run', async () => {
+            docker.failProbeCreate(new Error('timeout'));
             const labels = { 'net.dfm.probe': '1' };
+            docker.listProbes([{ Id: 'stale-theirs', Names: ['/myapp-dfm-probe-2'], Labels: labels }]);
+
+            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1', '111111111111')).rejects.toThrow(/Could not create/);
+
+            expect(docker.sweepRemoved).toEqual([]);
+            expect(docker.listCalls[0]).toEqual({ all: true, filters: { label: ['net.dfm.probe=1', 'net.dfm.probe.run=111111111111'] } });
+        });
+
+        it('the sweep removes every labelled probe older than ten minutes, whatever its name, and skips younger ones', async () => {
+            const labels = { 'net.dfm.probe': '1' };
+            const now = 1_700_001_000;
             docker.listProbes([
-                { Id: 'stale-mine', Names: ['/myapp-dfm-probe-1700000000'], Labels: labels },
-                { Id: 'stale-longer', Names: ['/xmyapp-dfm-probe-1700000000'], Labels: labels },
-                { Id: 'stale-other', Names: ['/myapp2-dfm-probe-1700000000'], Labels: labels },
-                { Id: 'stale-bad', Names: ['/myapp-dfm-probe-1x'], Labels: labels },
-                { Id: 'stale-nolabel', Names: ['/myapp-dfm-probe-1700000001'], Labels: {} },
+                { Id: 'stale-mine', Names: ['/myapp-dfm-probe-1'], Labels: labels, Created: now - 601 },
+                { Id: 'stale-renamed', Names: ['/anything'], Labels: labels, Created: now - 100_000 },
+                { Id: 'stale-other-app', Names: ['/other-dfm-probe-5'], Labels: labels, Created: now - 700 },
+                { Id: 'stale-fresh', Names: ['/myapp-dfm-probe-3'], Labels: labels, Created: now - 30 },
+                { Id: 'stale-no-age', Names: ['/x'], Labels: labels },
+                { Id: 'stale-nolabel', Names: ['/myapp-dfm-probe-4'], Labels: {}, Created: now - 5000 },
             ]);
 
-            const result = await service.recreateContainer(OLD_ID);
+            await service.sweepProbes(now);
 
-            expect(result.success).toBe(true);
-            expect(docker.sweepRemoved).toEqual(['stale-mine']);
+            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-renamed', 'stale-other-app']);
+        });
+
+        it('a sweep that fails to list says so in the log', async () => {
+            docker.failList(new Error('socket hang up'));
+            const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+            await service.sweepProbes();
+
+            expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Could not look for old volume probe containers: socket hang up/));
+            warn.mockRestore();
         });
 
         it('a sweep that cannot list does not stop the recreate', async () => {

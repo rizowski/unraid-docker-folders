@@ -1,8 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomInt } from 'node:crypto';
+
 import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
-import { errorMessage, isProbe, PROBE_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
+import { errorMessage, isProbe, PROBE_LABEL, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
 
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
@@ -180,8 +182,22 @@ const isOwnedPin = (mount: RawConfig): boolean =>
 const isLegacyPin = (mount: RawConfig): boolean =>
     isHexVolumeMount(mount) && Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key));
 
-/** The probe's name is `<container>-dfm-probe-<unix seconds>`. */
+/** The probe's name is `<container>-dfm-probe-<run id>`, the run id being 12 random digits. */
 const PROBE_NAME_INFIX = '-dfm-probe-';
+
+/** A fresh id for one recreate run: digits only, so it can end a container name. */
+export const newProbeRunId = (): string => String(randomInt(0, 1_000_000_000_000)).padStart(12, '0');
+
+/** A probe younger than this may belong to a recreate in flight, so the sweep leaves it. */
+const PROBE_SWEEP_MIN_AGE_SECONDS = 600;
+
+/** A client side timeout: no HTTP status, and a timeout in the code or the text. */
+const isTimeout = (error: unknown): boolean => {
+    const e = error as { statusCode?: number; code?: string } | null;
+    return !e?.statusCode && (/TIMEDOUT|TIMEOUT/i.test(e?.code ?? '') || /time(d)?[ -]?out/i.test(errorMessage(error)));
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The body of the probe, ported from `DockerClient::buildProbeBody`: a container
@@ -432,6 +448,9 @@ export function buildCreateBody(
 export class RecreateService {
     private readonly logger = new Logger(RecreateService.name);
 
+    /** How long a removal that timed out, or that the daemon says is in progress, may take to finish, and how often to check. Tests shorten these. */
+    probeWait = { budgetMs: 60_000, intervalMs: 1_000, lookupRetryMs: 1_000 };
+
     constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
 
     async recreateContainer(id: string): Promise<RecreateResult> {
@@ -463,14 +482,15 @@ export class RecreateService {
         // own. Before anything is stopped: a failure here changes nothing.
         let ownPaths: string[];
         try {
-            await this.sweepProbes(containerName);
+            await this.sweepProbes();
+            const runId = newProbeRunId();
             const probeBody = buildProbeBody(
                 inspect as unknown as RawConfig,
                 oldImageConfig,
                 resolveImageTag(String(inspect.Config?.Image ?? ''), containerName),
             );
             ownPaths = probeNeeded(probeBody, newImageConfig)
-                ? await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${Math.floor(Date.now() / 1000)}`)
+                ? await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${runId}`, runId)
                 : [];
         } catch (error) {
             return { success: false, newId: null, error: `Recreate of ${containerName} not started: ${errorMessage(error)}` };
@@ -583,13 +603,14 @@ export class RecreateService {
      * has been stopped yet, so a failure here, a probe that cannot be removed
      * included, fails the recreate cleanly. Throws with the reason.
      */
-    async ownVolumePaths(probeBody: RawConfig, probeName: string): Promise<string[]> {
+    async ownVolumePaths(probeBody: RawConfig, probeName: string, runId: string = newProbeRunId()): Promise<string[]> {
+        const labeled: RawConfig = { ...probeBody, Labels: { ...(asMap(probeBody.Labels) as Record<string, string>), [PROBE_RUN_LABEL]: runId } };
         let probeId: string;
         try {
-            probeId = await this.docker.createContainer(probeName, probeBody);
+            probeId = await this.docker.createContainer(probeName, labeled);
         } catch (error) {
             // A create that failed client side may still have finished in the daemon.
-            await this.removeProbesNamed(probeName);
+            await this.removeProbesNamed(probeName, runId);
             throw new Error(`Could not create the volume probe container ${probeName}: ${errorMessage(error)}`);
         }
         let mounts: RawConfig[] = [];
@@ -615,9 +636,11 @@ export class RecreateService {
     }
 
     /**
-     * Remove the probe with its volumes, once more on failure. A 404 on any
-     * attempt means it is gone: the first request may have finished after the
-     * caller gave up on it. Resolves to the error text, or null when it is gone.
+     * Remove the probe with its volumes, once more on failure. A 404 means it
+     * is gone: a request may have finished after the caller gave up on it. A
+     * timeout, or a 409 (the removal is already in progress), means the daemon
+     * is still deleting it, so wait for the probe to disappear instead of
+     * sending a second delete. Resolves to the error text, or null when it is gone.
      */
     private async removeProbe(id: string): Promise<string | null> {
         let last = '';
@@ -626,50 +649,77 @@ export class RecreateService {
                 await this.docker.getContainer(id).remove({ force: true, v: true });
                 return null;
             } catch (error) {
-                if ((error as { statusCode?: number } | null)?.statusCode === 404) return null;
+                const status = (error as { statusCode?: number } | null)?.statusCode;
+                if (status === 404) return null;
                 last = errorMessage(error);
+                if ((status === 409 || isTimeout(error)) && (await this.waitUntilGone(id))) return null;
             }
         }
         return last;
     }
 
-    /** The probes (`PROBE_LABEL`) Docker lists, as id and name. Throws when the list fails. */
-    private async listProbes(): Promise<{ id: string; name: string }[]> {
-        const listed = await this.docker.listContainers({ all: true, filters: { label: [`${PROBE_LABEL}=1`] } });
-        return listed
-            .filter((container) => isProbe(container.Labels))
-            .map((container) => ({ id: container.Id, name: stripLeadingSlash(container.Names?.[0] ?? '') }));
+    /** Poll the probe's inspect until it answers 404. False when the budget runs out first. */
+    private async waitUntilGone(id: string): Promise<boolean> {
+        const deadline = Date.now() + this.probeWait.budgetMs;
+        do {
+            try {
+                await this.docker.inspectContainerRaw(id);
+            } catch (error) {
+                if ((error as { statusCode?: number } | null)?.statusCode === 404) return true;
+            }
+            await sleep(this.probeWait.intervalMs);
+        } while (Date.now() < deadline);
+        return false;
     }
 
-    /** Remove the probe of this exact name, if one exists. Best effort: a later recreate sweeps what is left. */
-    private async removeProbesNamed(probeName: string): Promise<void> {
-        try {
-            for (const probe of (await this.listProbes()).filter((p) => p.name === probeName)) {
-                const error = await this.removeProbe(probe.id);
-                if (error !== null) this.logger.warn(`Could not remove the volume probe container ${probeName}: ${error}`);
+    /** The probes (`PROBE_LABEL`, plus any more labels) Docker lists, as id, name and creation time. Throws when the list fails. */
+    private async listProbes(extraLabels: string[] = []): Promise<{ id: string; name: string; created: number }[]> {
+        const listed = await this.docker.listContainers({ all: true, filters: { label: [`${PROBE_LABEL}=1`, ...extraLabels] } });
+        return listed
+            .filter((container) => isProbe(container.Labels))
+            .map((container) => ({
+                id: container.Id,
+                name: stripLeadingSlash(container.Names?.[0] ?? ''),
+                created: Number(container.Created ?? 0),
+            }));
+    }
+
+    /**
+     * Remove the probe of this run and exact name, if one exists. The daemon may
+     * finish a timed out create a moment later, so the lookup is tried twice.
+     * Best effort: a later recreate sweeps what is left.
+     */
+    private async removeProbesNamed(probeName: string, runId: string): Promise<void> {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) await sleep(this.probeWait.lookupRetryMs);
+            try {
+                const mine = (await this.listProbes([`${PROBE_RUN_LABEL}=${runId}`])).filter((p) => p.name === probeName);
+                for (const probe of mine) {
+                    const error = await this.removeProbe(probe.id);
+                    if (error !== null) this.logger.warn(`Could not remove the volume probe container ${probeName}: ${error}`);
+                }
+                if (mine.length > 0) return;
+            } catch (error) {
+                this.logger.warn(`Could not look up the volume probe container ${probeName}: ${errorMessage(error)}`);
             }
-        } catch (error) {
-            this.logger.warn(`Could not look up the volume probe container ${probeName}: ${errorMessage(error)}`);
         }
     }
 
     /**
-     * Remove the probes an earlier recreate of this container left behind (a
-     * create that timed out, a process that died). Only a container that
-     * carries `PROBE_LABEL` and is named `<container>-dfm-probe-<digits>` is
-     * touched. Best effort.
+     * Remove the probes an earlier recreate left behind (a create that
+     * finished after the client gave up, a process that died): every container
+     * that carries `PROBE_LABEL` and is older than ten minutes, whatever its
+     * name. A younger one may belong to a recreate running right now. Best effort.
      */
-    async sweepProbes(containerName: string): Promise<void> {
+    async sweepProbes(nowSeconds: number = Math.floor(Date.now() / 1000)): Promise<void> {
         try {
-            const mine = (name: string): boolean =>
-                name.startsWith(`${containerName}${PROBE_NAME_INFIX}`) &&
-                /^\d+$/.test(name.slice(containerName.length + PROBE_NAME_INFIX.length));
-            for (const probe of (await this.listProbes()).filter((p) => mine(p.name))) {
+            for (const probe of await this.listProbes()) {
+                if (probe.created <= 0 || nowSeconds - probe.created < PROBE_SWEEP_MIN_AGE_SECONDS) continue;
                 const error = await this.removeProbe(probe.id);
                 if (error !== null) this.logger.warn(`Could not remove the old volume probe container ${probe.name}: ${error}`);
             }
         } catch (error) {
-            this.logger.warn(`Could not look for old volume probe containers of ${containerName}: ${errorMessage(error)}`);
+            this.logger.warn(`Could not look for old volume probe containers: ${errorMessage(error)}`);
         }
     }
 

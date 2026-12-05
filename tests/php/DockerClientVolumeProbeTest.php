@@ -35,6 +35,21 @@ final class ProbeFakeClient extends DockerClient
     public array $found = [];
     public array $mounts = [];
     public array $gone = [];
+    /** @var string[] scripted answers for inspect while waiting on a removal: 'gone' (404) or 'there'; an empty script means 'gone' */
+    public array $inspectScript = [];
+    /** @var string a lookup error: makes findContainersByLabels fail like a socket error would */
+    public string $lookupError = '';
+    /** @var int how many times findContainersByLabels is called */
+    public int $lookupCalls = 0;
+    /** True once a removal timed out or was refused: inspect then answers from inspectScript. */
+    public bool $removeWaiting = false;
+
+    public function __construct()
+    {
+        $this->probePollBudget = 0.05;
+        $this->probePollInterval = 0.01;
+        $this->probeLookupRetryDelay = 0.0;
+    }
 
     public function createContainer($name, $config, $apiVersion = null)
     {
@@ -48,6 +63,10 @@ final class ProbeFakeClient extends DockerClient
         if ($this->throwOnInspect) {
             throw new RuntimeException('boom');
         }
+        if ($this->removeWaiting) {
+            $this->lastErrorCode = (array_shift($this->inspectScript) ?? 'gone') === 'gone' ? 404 : 0;
+            return $this->lastErrorCode === 404 ? null : ['Mounts' => []];
+        }
         return $this->failInspect ? null : ['Mounts' => $this->mounts];
     }
 
@@ -59,6 +78,8 @@ final class ProbeFakeClient extends DockerClient
         if ($this->removeScript) {
             $answer = array_shift($this->removeScript);
             $this->lastErrorCode = is_int($answer) ? $answer : 0;
+            $this->lastError = $answer === 'timeout' ? 'Docker API error: Operation timed out after 60001 milliseconds' : '';
+            $this->removeWaiting = in_array($answer, ['timeout', 409], true);
             return $answer === 'ok';
         }
         $this->lastErrorCode = 0;
@@ -72,6 +93,8 @@ final class ProbeFakeClient extends DockerClient
     public function findContainersByLabels(array $labels)
     {
         $this->lookups[] = json_encode($labels);
+        $this->lookupCalls++;
+        $this->lastError = $this->lookupError;
         return $this->found;
     }
 
@@ -228,7 +251,8 @@ final class DockerClientVolumeProbeTest extends TestCase
         $c = new ProbeFakeClient();
         $c->removeScript = ['timeout', 404];
         $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-        $this->assertSame(['create', 'inspect', 'remove force=1 v=1', 'remove force=1 v=1'], $c->log);
+        // a timeout is now followed by a check that the probe is gone, not by a second delete
+        $this->assertSame(['create', 'inspect', 'remove force=1 v=1', 'inspect'], $c->log);
     }
 
     #[Test]
@@ -243,7 +267,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     public function otherRemovalFailuresStillFail(): void
     {
         $c = new ProbeFakeClient();
-        $c->removeScript = [409, 'timeout'];
+        $c->removeScript = [500, 500];
         $this->assertStringContainsString('remove it by hand', $c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
     }
 
@@ -273,35 +297,107 @@ final class DockerClientVolumeProbeTest extends TestCase
         $c = new ProbeFakeClient();
         $c->failCreate = true;
         $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertSame(['{"net.dfm.probe":"1"}'], $c->lookups);
+        $this->assertCount(2, $c->lookups, 'the by-name lookup is tried once more');
+        $this->assertSame(1, preg_match('/^\{"net\.dfm\.probe":"1","net\.dfm\.probe\.run":"\d+"\}$/', $c->lookups[0]));
         $body = DockerClient::buildProbeBody(['Config' => [], 'HostConfig' => []], null, 'app:2');
         $this->assertSame(['net.dfm.probe' => '1'], $body['Labels']);
     }
 
     #[Test]
-    public function theSweepRemovesOnlyThisContainersOwnProbes(): void
+    public function aRetryAfterATimedOutDeleteWaitsForTheRemovalInsteadOfFailing(): void
     {
         $c = new ProbeFakeClient();
-        $c->found = [
-            ['id' => 'mine-old', 'name' => 'app-dfm-probe-1700000000'],
-            ['id' => 'other-app', 'name' => 'app2-dfm-probe-1700000000'],
-            ['id' => 'longer-name', 'name' => 'myapp-dfm-probe-1700000000'],
-            ['id' => 'not-a-stamp', 'name' => 'app-dfm-probe-x'],
-            ['id' => 'nested', 'name' => 'app-dfm-probe-1-dfm-probe-2'],
-            ['id' => 'mine-newer', 'name' => 'app-dfm-probe-1700000099'],
-        ];
-        $c->sweepProbes('app');
-        $this->assertSame(['mine-old', 'mine-newer'], $c->removedIds);
-        $this->assertSame([DockerClient::PROBE_REMOVE_TIMEOUT, DockerClient::PROBE_REMOVE_TIMEOUT], $c->removeTimeouts);
+        $c->removeScript = ['timeout'];
+        $c->inspectScript = ['there', 'there', 'gone'];
+        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
+        $this->assertCount(1, array_filter($c->log, fn($l) => str_starts_with($l, 'remove')), 'no second delete was sent');
     }
 
     #[Test]
-    public function theSweepNamesTheContainerLiterally(): void
+    public function aRemovalAlreadyInProgressIsWaitedForNotRetried(): void
     {
         $c = new ProbeFakeClient();
-        $c->found = [['id' => 'x', 'name' => 'appXdfm-probe-1']];
-        $c->sweepProbes('app.');
-        $this->assertSame([], $c->removedIds);
+        $c->removeScript = [409];
+        $c->inspectScript = ['there', 'gone'];
+        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
+        $this->assertCount(1, array_filter($c->log, fn($l) => str_starts_with($l, 'remove')));
+    }
+
+    #[Test]
+    public function aRemovalThatNeverFinishesFailsAfterTheBudget(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->removeScript = ['timeout', 409];
+        $c->inspectScript = array_fill(0, 500, 'there');
+        $this->assertStringContainsString('remove it by hand', $c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
+    }
+
+    #[Test]
+    public function eachRunNamesAndLabelsItsOwnProbe(): void
+    {
+        $a = DockerClient::newProbeRunId();
+        $b = DockerClient::newProbeRunId();
+        $this->assertMatchesRegularExpression('/^\d{12}$/', $a);
+        $this->assertNotSame($a, $b);
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        $c->probeOwnVolumePaths([], 'app-dfm-probe-' . $a, $a);
+        $this->assertSame(['{"net.dfm.probe":"1","net.dfm.probe.run":"' . $a . '"}'], array_unique($c->lookups));
+    }
+
+    #[Test]
+    public function aNameClashNeverDeletesAnotherRunsProbe(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        // the lookup carries this run's label, so the daemon answers with this run's probe only; the name match is a second guard
+        $c->found = [['id' => 'mine', 'name' => 'app-dfm-probe-1', 'created' => 0], ['id' => 'same-name-elsewhere', 'name' => 'app-dfm-probe-2', 'created' => 0]];
+        $c->probeOwnVolumePaths([], 'app-dfm-probe-1', '111111111111');
+        $this->assertSame(['mine'], $c->removedIds);
+        $this->assertStringContainsString('"net.dfm.probe.run":"111111111111"', $c->lookups[0]);
+    }
+
+    #[Test]
+    public function theByNameLookupIsRetriedOnceWhenTheProbeShowsLate(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        $c->found = [];
+        $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        $this->assertSame(2, $c->lookupCalls);
+    }
+
+    #[Test]
+    public function theSweepRemovesEveryProbeOlderThanTheMinimumAgeWhateverItsName(): void
+    {
+        $c = new ProbeFakeClient();
+        $now = 1700001000;
+        $c->found = [
+            ['id' => 'old-a', 'name' => 'app-dfm-probe-1', 'created' => $now - 601],
+            ['id' => 'old-other', 'name' => 'renamed-by-hand', 'created' => $now - 100000],
+            ['id' => 'fresh', 'name' => 'app-dfm-probe-3', 'created' => $now - 30],
+            ['id' => 'no-age', 'name' => 'x', 'created' => 0],
+        ];
+        $c->sweepProbes($now);
+        $this->assertSame(['old-a', 'old-other'], $c->removedIds);
+        $this->assertSame(['{"net.dfm.probe":"1"}'], $c->lookups);
+    }
+
+    #[Test]
+    public function aFailedLookupIsLoggedNotTreatedAsNone(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->lookupError = 'Docker API error: connection refused';
+        $log = tempnam(sys_get_temp_dir(), 'dfm');
+        $old = ini_set('error_log', $log);
+        $c->sweepProbes();
+        $c->failCreate = true;
+        $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        ini_set('error_log', $old === false ? '' : $old);
+        $text = (string) file_get_contents($log);
+        unlink($log);
+        $this->assertStringContainsString('Could not look up old volume probe containers', $text);
+        $this->assertStringContainsString('Could not look up the volume probe container app-dfm-probe-1', $text);
     }
 
     #[Test]

@@ -271,7 +271,7 @@ export async function listWithoutProbes(
     options: { all: boolean; filters?: Record<string, string[]> }
 ): Promise<DockerListContainer[]> {
     const containers = await list(options);
-    const wantsProbes = (options.filters?.label ?? []).some((label) => label.startsWith(PROBE_LABEL));
+    const wantsProbes = (options.filters?.label ?? []).includes(`${PROBE_LABEL}=1`);
     return wantsProbes ? containers : containers.filter((container) => !isProbe(container.Labels));
 }
 

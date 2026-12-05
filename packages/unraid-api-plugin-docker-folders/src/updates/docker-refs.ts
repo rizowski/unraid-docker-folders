@@ -112,5 +112,8 @@ export function errorMessage(error: unknown): string {
 /** Label on a probe container: a never-started container a recreate makes to learn where the new image gives a volume of its own. */
 export const PROBE_LABEL = 'net.dfm.probe';
 
+/** Label on a probe: the id of the recreate run that made it, so a run removes only its own. */
+export const PROBE_RUN_LABEL = 'net.dfm.probe.run';
+
 /** True when a container's labels mark it as such a probe. It is no container of the user's. */
 export const isProbe = (labels: Record<string, string> | null | undefined): boolean => labels?.[PROBE_LABEL] === '1';
