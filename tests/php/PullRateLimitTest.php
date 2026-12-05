@@ -150,4 +150,32 @@ final class PullRateLimitTest extends TestCase
         $this->assertTrue($this->run429([true]));
         $this->assertSame([50], $this->slept);
     }
+
+    #[Test]
+    public function aDeadlineOneSecondAwayNeedsNoWaitAndNoNotice(): void
+    {
+        // Another pull pushed the shared deadline a second past this one's.
+        file_put_contents($this->state, (string) ($this->clock + 1));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([], $this->slept);
+        $this->assertSame([], $this->events);
+    }
+
+    #[Test]
+    public function aDeadlineMoreThanTheToleranceAwayStillWaitsAndAnnounces(): void
+    {
+        file_put_contents($this->state, (string) ($this->clock + 2));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([2], $this->slept);
+        $this->assertCount(1, $this->events);
+        $this->assertSame('Waiting for a registry rate limit, retrying in 2s', $this->events[0]['status']);
+    }
+
+    #[Test]
+    public function aPastDeadlineNeedsNoWait(): void
+    {
+        file_put_contents($this->state, (string) ($this->clock - 3));
+        $this->assertTrue($this->run429([true]));
+        $this->assertSame([], $this->slept);
+    }
 }

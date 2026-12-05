@@ -15,6 +15,8 @@ export const PULL_RATE_LIMIT_MAX_ATTEMPTS = 4;
 const PULL_RATE_LIMIT_MAX_WAIT_SECONDS = 300;
 /** Minimum wait before attempts 2, 3 and 4 (the retries). */
 const PULL_RATE_LIMIT_FLOORS = [5, 15, 45];
+/** A shared deadline this close needs no wait and no notice. */
+export const PULL_RATE_LIMIT_TOLERANCE_MS = 1000;
 
 export function isRateLimitMessage(message: string): boolean {
     return /toomanyrequests|too many requests|rate limit|http 429|status:? 429/i.test(message);
@@ -116,14 +118,17 @@ export async function runWithPullRateLimitRetry(
     };
 
     let error: string | null = null;
-    // The deadline the last wait ran to. A timer can fire a millisecond early,
-    // and the check below would then announce "retrying in 1s" for nothing.
-    let waitedUntil = 0;
     for (let attemptNo = 1; attemptNo <= PULL_RATE_LIMIT_MAX_ATTEMPTS; attemptNo++) {
         const sharedDeadline = sharedDeadlines.get(registry) ?? 0;
-        const left = Math.ceil((sharedDeadline - now()) / 1000);
-        if (left > 0 && sharedDeadline > waitedUntil) {
-            await wait(Math.min(left, PULL_RATE_LIMIT_MAX_WAIT_SECONDS), 'Waiting for a registry rate limit');
+        const leftMs = sharedDeadline - now();
+        // Wait only for more than the tolerance. A pull that woke at its own
+        // deadline sees one that another pull pushed a few ms later, or a timer
+        // that fired early, and must not announce "retrying in 1s" for that.
+        if (leftMs > PULL_RATE_LIMIT_TOLERANCE_MS) {
+            await wait(
+                Math.min(Math.ceil(leftMs / 1000), PULL_RATE_LIMIT_MAX_WAIT_SECONDS),
+                'Waiting for a registry rate limit'
+            );
         }
 
         const last = attemptNo === PULL_RATE_LIMIT_MAX_ATTEMPTS;
@@ -136,7 +141,6 @@ export async function runWithPullRateLimitRetry(
         );
         sharedDeadlines.set(registry, deadline);
         await wait(Math.max(1, Math.ceil((deadline - now()) / 1000)), 'Rate limited by the registry');
-        waitedUntil = deadline;
     }
     return error;
 }

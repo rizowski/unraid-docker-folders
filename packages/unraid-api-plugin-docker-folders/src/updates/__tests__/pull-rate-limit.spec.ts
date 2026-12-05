@@ -144,4 +144,53 @@ describe('pull rate limit', () => {
         expect(out).toBeNull();
         expect(slept).toEqual([3]);
     });
+    describe('a shared deadline that another pull pushed a little later', () => {
+        /** Pull A is limited once at clock 1_000_000, so the deadline is 1_005_000. */
+        async function seedDeadline() {
+            const a = [LIMIT, null];
+            await runWithPullRateLimitRetry(async () => a.shift() ?? null, harness().hooks);
+        }
+
+        async function pullAt(clock: number) {
+            const slept: number[] = [];
+            const notes: string[] = [];
+            const out = await runWithPullRateLimitRetry(async () => null, {
+                notify: (s) => notes.push(s),
+                sleep: async (ms) => {
+                    slept.push(ms / 1000);
+                    clock += ms;
+                },
+                now: () => clock,
+            });
+            return { out, slept, notes };
+        }
+
+        it('does not announce or sleep for a gap inside the tolerance', async () => {
+            // 400 ms before the deadline, and exactly at the tolerance.
+            for (const clock of [1_004_600, 1_004_000]) {
+                resetPullRateLimitState();
+                await seedDeadline();
+                const r = await pullAt(clock);
+                expect(r.out).toBeNull();
+                expect(r.slept).toEqual([]);
+                expect(r.notes).toEqual([]);
+            }
+        });
+
+        it('still waits for the time owed after the wall clock steps back', async () => {
+            await seedDeadline();
+            // The clock stepped back 4 s, so the old waitedUntil rule would skip
+            // a wait that is still owed. 4 s left is real: wait for it.
+            const r = await pullAt(1_001_000);
+            expect(r.slept).toEqual([4]);
+            expect(r.notes).toEqual(['Waiting for a registry rate limit, retrying in 4s']);
+        });
+
+        it('still waits and announces when more than the tolerance is left', async () => {
+            await seedDeadline();
+            const r = await pullAt(1_003_500);
+            expect(r.slept).toEqual([2]);
+            expect(r.notes).toEqual(['Waiting for a registry rate limit, retrying in 2s']);
+        });
+    });
 });

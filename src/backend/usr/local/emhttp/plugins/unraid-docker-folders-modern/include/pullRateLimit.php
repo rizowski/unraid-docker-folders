@@ -18,6 +18,8 @@ const DFM_PULL_RATE_LIMIT_MAX_ATTEMPTS = 4;
 const DFM_PULL_RATE_LIMIT_MAX_WAIT = 300;
 // Minimum wait before attempts 2, 3 and 4 (the retries).
 const DFM_PULL_RATE_LIMIT_FLOORS = [5, 15, 45];
+// A shared deadline this many seconds away or less needs no wait and no notice.
+const DFM_PULL_RATE_LIMIT_TOLERANCE = 1;
 
 /** True when a daemon or registry message reports a rate limit. */
 function dfmIsRateLimitMessage($message)
@@ -111,7 +113,10 @@ function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, cal
 
   for ($try = 1; $try <= DFM_PULL_RATE_LIMIT_MAX_ATTEMPTS; $try++) {
     $left = (int) @file_get_contents($statePath) - $now();
-    if ($left > 0) {
+    // Wait only for more than the tolerance: a pull that woke at its own
+    // deadline sees one that another pull pushed a second later, and must not
+    // announce "retrying in 1s" for that. The state file holds whole seconds.
+    if ($left > DFM_PULL_RATE_LIMIT_TOLERANCE) {
       $wait(min($left, DFM_PULL_RATE_LIMIT_MAX_WAIT), 'Waiting for a registry rate limit');
     }
 
