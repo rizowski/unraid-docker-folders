@@ -116,6 +116,25 @@ describe('DockerEventService', () => {
         service.onModuleDestroy();
     });
 
+    it('does not ignore start, die or health events of a running container with a probe-shaped name', async () => {
+        const docker = fakeDocker();
+        const events = fakeEvents();
+        const service = new DockerEventService(docker.client, events);
+        service.onModuleInit();
+        await flush();
+
+        for (const action of ['start', 'die', 'health_status: healthy']) {
+            const probeName = { name: 'app-dfm-probe-1700000000' };
+            docker.current().write(`${JSON.stringify({ Action: action, Actor: { Attributes: probeName } })}\n`);
+            await vi.advanceTimersByTimeAsync(1000);
+        }
+        expect(events.publish).toHaveBeenCalledWith('container', 'start');
+        expect(events.publish).toHaveBeenCalledWith('container', 'die');
+        expect(events.publish).toHaveBeenCalledWith('container', 'health_status');
+
+        service.onModuleDestroy();
+    });
+
     it('does not ignore a real container that merely carries the probe label', async () => {
         const docker = fakeDocker();
         const events = fakeEvents();

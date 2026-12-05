@@ -57,7 +57,9 @@ describe('recreate create body: fixtures shared with PHP', () => {
 describe('recreate probe: skipping it loses no own path', () => {
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
         const body = buildProbeBody(c.inspect as never, c.oldImageConfig, c.image);
-        if (!c.expectedProbeError && !probeNeeded(body, c.newImageConfig)) {
+        if (c.expectedProbeError) {
+            expect(probeNeeded(body, c.newImageConfig)).toBe(true);
+        } else if (!probeNeeded(body, c.newImageConfig)) {
             expect(ownPaths(c)).toEqual([]);
         }
     });

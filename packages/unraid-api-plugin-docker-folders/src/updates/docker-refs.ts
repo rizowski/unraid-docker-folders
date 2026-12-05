@@ -118,19 +118,25 @@ export const PROBE_RUN_LABEL = 'net.dfm.probe.run';
 /** The infix of a probe's name, `<container>-dfm-probe-<digits>`. Also the name filter the sweep sends, which lets `listWithoutProbes` show it the probes. */
 export const PROBE_NAME_FILTER = '-dfm-probe-';
 
-const LIVE_STATES = ['running', 'paused', 'restarting'];
+/** The states a never-started probe can be in: `created`, or `removing` / `dead` after a failed delete. An `exited` container is the user's. */
+const PROBE_STATES = ['created', 'removing', 'dead'];
 
 /**
- * True when a Docker list entry is a volume probe: a container that is not
- * live (any state but running, paused or restarting: a probe whose delete
- * failed can sit `created`, `removing` or `dead`) AND either this release's probe (name ends in
+ * True when a Docker list entry is a volume probe: a container in a state a
+ * never-started probe can be in (`PROBE_STATES`) AND either this release's probe (name ends in
  * `-dfm-probe-<12 digits>` and it carries `PROBE_RUN_LABEL`) or one the earlier
  * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
  * A real container that merely carries a label is no probe. Same rule as PHP's
  * `DockerClient::isProbeContainer`.
  */
-export const isProbeContainer = (container: { Names?: string[]; State?: string; Labels?: Record<string, string> | null }): boolean => {
-    if (LIVE_STATES.includes(container.State ?? '')) return false;
+export const isProbeContainer = (container: { Names?: string[]; State?: string; Labels?: Record<string, string> | null }): boolean =>
+    PROBE_STATES.includes(container.State ?? '') && isProbeShaped(container);
+
+/**
+ * The name and label half of `isProbeContainer`, for a Docker event, which
+ * carries no state. Callers must limit it to the actions a probe produces.
+ */
+export const isProbeShaped = (container: { Names?: string[]; Labels?: Record<string, string> | null }): boolean => {
     const name = stripLeadingSlash(container.Names?.[0] ?? '');
     const labels = container.Labels ?? {};
     if (/-dfm-probe-\d{12}$/.test(name)) return PROBE_RUN_LABEL in labels;

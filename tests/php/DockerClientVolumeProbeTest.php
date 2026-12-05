@@ -81,7 +81,7 @@ final class ProbeFakeClient extends DockerClient
         return $answer === 'ok';
     }
 
-    public function listCreatedProbeNamed(): ?array
+    public function listProbeNamed(): ?array
     {
         $this->lookupCalls++;
         if ($this->lookupError !== '') {
@@ -95,6 +95,11 @@ final class ProbeFakeClient extends DockerClient
 final class DockerClientVolumeProbeTest extends TestCase
 {
     private const HEX_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    protected function setUp(): void
+    {
+        DockerClient::resetSweptProbes();
+    }
+
     private const HEX_D = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
 
     #[Test]
@@ -164,7 +169,9 @@ final class DockerClientVolumeProbeTest extends TestCase
     public function skippingTheProbeLosesNoOwnPath(array $case): void
     {
         $body = DockerClient::buildProbeBody($case['inspect'], $case['oldImageConfig'], $case['image']);
-        if (empty($case['expectedProbeError']) && !DockerClient::probeNeeded($body, $case['newImageConfig'])) {
+        if (!empty($case['expectedProbeError'])) {
+            $this->assertTrue(DockerClient::probeNeeded($body, $case['newImageConfig']), 'a case that expects a probe error needs the probe');
+        } elseif (!DockerClient::probeNeeded($body, $case['newImageConfig'])) {
             $this->assertSame([], DockerClient::probeOwnPaths($case['probeMounts'] ?? [], array_key_exists('sourceMounts', $case) ? $case['sourceMounts'] : [], DockerClient::explicitVolumeNames($body)));
         }
         $this->addToAssertionCount(1);
@@ -397,8 +404,36 @@ final class DockerClientVolumeProbeTest extends TestCase
             self::entry('restarting', 'app-dfm-probe-000000000009', 'restarting', $run, $now - 601),
         ];
         $c->sweepProbes($now);
-        $this->assertSame(['old-a', 'old-release', 'stuck-removing', 'stuck-dead'], $c->removedIds);
-        $this->assertCount(4, $c->removeTimeouts);
+        $this->assertSame(['old-a', 'old-release', 'stuck-dead'], $c->removedIds);
+        $this->assertCount(3, $c->removeTimeouts);
+    }
+
+    #[Test]
+    public function aProbeTheSweepAlreadyTriedIsNotRetriedInThisProcessUntilItIsGone(): void
+    {
+        DockerClient::resetSweptProbes();
+        $c = new ProbeFakeClient();
+        $now = 1700001000;
+        $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->removeScript = [500, 500];
+        $this->logOf(function () use ($c, $now) {
+            $c->sweepProbes($now);
+            $c->sweepProbes($now);
+        });
+        $this->assertSame(['stuck'], $c->removedIds);
+        $c->listing = [];
+        $c->sweepProbes($now);
+        $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $this->logOf(fn() => $c->sweepProbes($now));
+        $this->assertSame(['stuck', 'stuck'], $c->removedIds);
+    }
+
+    #[Test]
+    public function anExitedContainerOfTheUsersWithAProbeShapedNameIsNoProbe(): void
+    {
+        $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', 'exited', [])));
+        $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', 'exited', ['net.dfm.probe.run' => '1'])));
+        $this->assertTrue(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', 'created', [])));
     }
 
     #[Test]

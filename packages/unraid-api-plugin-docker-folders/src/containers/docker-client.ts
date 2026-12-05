@@ -262,8 +262,8 @@ const LEGACY_INSPECT_API_VERSION = 'v1.41';
 /**
  * A container list without the volume probes of a recreate in flight. They are
  * no container of the user's, so every caller gets the list without them, by
- * the strict rule of `isProbeContainer` (never started, and a probe's name and
- * label), so a real container that merely carries the label stays. Only the
+ * the strict rule of `isProbeContainer` (a state a never-started probe can be in,
+ * and a probe's name and label), so a real container that merely carries the label stays. Only the
  * recreate's own sweep, which filters on the probe name, sees them.
  */
 export async function listWithoutProbes(

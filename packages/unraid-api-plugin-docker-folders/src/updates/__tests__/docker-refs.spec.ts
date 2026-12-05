@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isImageOutdated, isTagReference, resolveImageTag, selectRecreateTargets } from '../docker-refs.js';
+import { isImageOutdated, isProbeContainer, isTagReference, resolveImageTag, selectRecreateTargets } from '../docker-refs.js';
 
 const SHA = `sha256:${'a'.repeat(64)}`;
 
@@ -70,5 +70,18 @@ describe('selectRecreateTargets', () => {
             targets: [],
             missing: ['gone'],
         });
+    });
+});
+
+describe('isProbeContainer', () => {
+    it('is no probe when the container is exited, whatever its name', () => {
+        expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State: 'exited', Labels: {} })).toBe(false);
+        expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State: 'exited', Labels: { 'net.dfm.probe.run': '1' } })).toBe(false);
+    });
+
+    it('is a probe in the states a never-started probe can be in', () => {
+        for (const State of ['created', 'removing', 'dead']) {
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State, Labels: {} })).toBe(true);
+        }
     });
 });

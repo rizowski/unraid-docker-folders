@@ -2392,16 +2392,16 @@ class DockerClient
   }
 
   /**
-   * Whether a Docker list entry is a volume probe: a container that is not
-   * live (any state but running, paused or restarting: a probe whose delete
-   * failed can sit `created`, `removing` or `dead`) AND either this release's probe (name ends in
+   * Whether a Docker list entry is a volume probe: a container in a state a
+   * never-started probe can be in (`created`, or `removing` / `dead` after a
+   * failed delete; an `exited` container of the user's is no probe) AND either this release's probe (name ends in
    * `-dfm-probe-<12 digits>` and it carries PROBE_RUN_LABEL) or one the earlier
    * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
    * A real container that merely carries a label is no probe.
    */
   public static function isProbeContainer(array $c): bool
   {
-    if (in_array($c['State'] ?? '', ['running', 'paused', 'restarting'], true)) {
+    if (!in_array($c['State'] ?? '', ['created', 'removing', 'dead'], true)) {
       return false;
     }
     $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
@@ -2671,7 +2671,7 @@ class DockerClient
    * has a probe's infix, or null (logged) when the lookup failed. The daemon's
    * name filter is only a pre-filter: see listProbeCandidates.
    */
-  public function listCreatedProbeNamed(): ?array
+  public function listProbeNamed(): ?array
   {
     $filters = rawurlencode(json_encode(['name' => ['-dfm-probe-']]));
     $response = $this->request('GET', '/containers/json?all=1&filters=' . $filters);
@@ -2685,7 +2685,7 @@ class DockerClient
   /** The raw list entries that isProbeContainer accepts, or null when the lookup failed. */
   public function listProbeCandidates(): ?array
   {
-    $list = $this->listCreatedProbeNamed();
+    $list = $this->listProbeNamed();
     return $list === null ? null : array_values(array_filter($list, fn($c) => self::isProbeContainer((array) $c)));
   }
 
@@ -2711,22 +2711,43 @@ class DockerClient
     }
   }
 
+  /** Ids of the probes a sweep already tried to remove in this process, so a probe that cannot be deleted costs one attempt, not one per update. */
+  private static array $sweptProbeIds = [];
+
+  /** Forget the probes already attempted (tests). */
+  public static function resetSweptProbes(): void
+  {
+    self::$sweptProbeIds = [];
+  }
+
   /**
    * Remove the probes an earlier recreate left behind (a create that finished
-   * after the client gave up, a process that died): the containers
-   * isProbeContainer accepts that are older than PROBE_SWEEP_MIN_AGE. A younger
-   * one may belong to a recreate running right now. One attempt per probe, no
-   * waiting.
+   * after the client gave up, a process that died): the `created` and `dead`
+   * containers isProbeContainer accepts that are older than
+   * PROBE_SWEEP_MIN_AGE. A `removing` one is already being deleted. A younger
+   * one may belong to a recreate running right now. One attempt per probe in
+   * this process, no waiting: an id that was tried is skipped until it is gone
+   * from the list.
    */
   public function sweepProbes(?int $now = null): void
   {
     $now ??= time();
-    foreach ($this->listProbeCandidates() ?? [] as $found) {
+    $candidates = $this->listProbeCandidates();
+    if ($candidates === null) {
+      return;
+    }
+    self::$sweptProbeIds = array_intersect_key(self::$sweptProbeIds, array_flip(array_map(fn($c) => (string) ($c['Id'] ?? ''), $candidates)));
+    foreach ($candidates as $found) {
+      $id = (string) ($found['Id'] ?? '');
       $created = (int) ($found['Created'] ?? 0);
+      if (!in_array($found['State'] ?? '', ['created', 'dead'], true) || isset(self::$sweptProbeIds[$id])) {
+        continue;
+      }
       if ($created <= 0 || $now - $created < self::PROBE_SWEEP_MIN_AGE) {
         continue;
       }
-      $this->removeProbeBestEffort((string) $found['Id'], ltrim((string) ($found['Names'][0] ?? ''), '/'));
+      self::$sweptProbeIds[$id] = true;
+      $this->removeProbeBestEffort($id, ltrim((string) ($found['Names'][0] ?? ''), '/'));
     }
   }
 

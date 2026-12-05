@@ -690,13 +690,14 @@ export class RecreateService {
         }
     }
 
-    /** The probes Docker lists (a probe's name, any state but live), as id, name and creation time. Throws when the list fails. */
-    private async listProbes(): Promise<{ id: string; name: string; created: number }[]> {
+    /** The probes Docker lists (a probe's name and a probe's state), as id, name and creation time. Throws when the list fails. */
+    private async listProbes(): Promise<{ id: string; name: string; created: number; state: string }[]> {
         const listed = await this.docker.listContainers({ all: true, filters: { name: [PROBE_NAME_FILTER] } });
         return listed.filter(isProbeContainer).map((container) => ({
             id: container.Id,
             name: stripLeadingSlash(container.Names?.[0] ?? ''),
             created: Number(container.Created ?? 0),
+            state: container.State ?? '',
         }));
     }
 
@@ -719,16 +720,27 @@ export class RecreateService {
         }
     }
 
+    /** Ids of the probes a sweep already tried to remove, so one that cannot be deleted costs one attempt, not one per update. */
+    private readonly sweptProbeIds = new Set<string>();
+
     /**
      * Remove the probes an earlier recreate left behind (a create that
-     * finished after the client gave up, a process that died): the containers
-     * `isProbeContainer` accepts that are older than ten minutes. A younger one
-     * may belong to a recreate running right now. One attempt per probe, no waiting.
+     * finished after the client gave up, a process that died): the `created`
+     * and `dead` containers `isProbeContainer` accepts that are older than ten
+     * minutes. A `removing` one is already being deleted. A younger one may
+     * belong to a recreate running right now. One attempt per probe while the
+     * process runs, no waiting: a tried id is skipped until it is gone from the list.
      */
     async sweepProbes(nowSeconds: number = Math.floor(Date.now() / 1000)): Promise<void> {
         try {
-            for (const probe of await this.listProbes()) {
+            const probes = await this.listProbes();
+            const listed = new Set(probes.map((p) => p.id));
+            for (const id of this.sweptProbeIds) if (!listed.has(id)) this.sweptProbeIds.delete(id);
+            for (const probe of probes) {
+                if (probe.state !== 'created' && probe.state !== 'dead') continue;
+                if (this.sweptProbeIds.has(probe.id)) continue;
                 if (probe.created <= 0 || nowSeconds - probe.created < PROBE_SWEEP_MIN_AGE_SECONDS) continue;
+                this.sweptProbeIds.add(probe.id);
                 await this.removeProbeBestEffort(probe.id, probe.name);
             }
         } catch (error) {

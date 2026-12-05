@@ -422,6 +422,7 @@ describe('RecreateService', () => {
             docker.setSource('src', null);
 
             await expect(service.ownVolumePaths({ HostConfig: { VolumesFrom: ['src'] } }, 'x-dfm-probe-1')).rejects.toThrow(/Could not inspect the volumes-from source src/);
+            expect(docker.probeLog).toContain('remove force=true v=true');
         });
 
         it('a volumes-from source that cannot be inspected fails the update before anything is stopped', async () => {
@@ -535,7 +536,23 @@ describe('RecreateService', () => {
 
             await service.sweepProbes(now);
 
-            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release', 'stale-removing', 'stale-dead']);
+            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release', 'stale-dead']);
+        });
+
+        it('a probe the sweep already tried is not retried until it is gone from the list', async () => {
+            const warn = warnings();
+            const stuck = entry('stale-stuck', 'myapp-dfm-probe-000000000001', 'dead', RUN_LABELS, 1);
+            docker.listProbes([stuck]);
+            await service.sweepProbes(1_700_001_000);
+            await service.sweepProbes(1_700_001_000);
+            expect(docker.sweepRemoved).toEqual(['stale-stuck']);
+
+            docker.listProbes([]);
+            await service.sweepProbes(1_700_001_000);
+            docker.listProbes([stuck]);
+            await service.sweepProbes(1_700_001_000);
+            expect(docker.sweepRemoved).toEqual(['stale-stuck', 'stale-stuck']);
+            warn.mockRestore();
         });
 
         it('the sweep does not wait for a removal and logs a failed one', async () => {
