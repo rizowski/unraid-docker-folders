@@ -161,6 +161,15 @@ export function userSettingsConfig(
     return out;
 }
 
+/** A HostConfig.Mounts entry shaped like the one `reuseAnonymousVolumes` pins. */
+function isPinnedAnonymousMount(mount: RawConfig): boolean {
+    return (
+        mount.Type === 'volume' &&
+        /^[0-9a-f]{64}$/.test(String(mount.Source ?? '')) &&
+        Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key))
+    );
+}
+
 /**
  * `HostConfig.Mounts` for a recreate that keeps the old anonymous volumes,
  * ported from `DockerClient::reuseAnonymousVolumes`.
@@ -178,6 +187,13 @@ export function userSettingsConfig(
  * VolumesFrom is set. Pinning it would freeze the share on the source's volume
  * of today.
  *
+ * The first recreate pins each kept volume into HostConfig.Mounts as
+ * `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next recreate
+ * an entry of exactly that shape at a removed path is dropped by the same
+ * rule. A user's `--mount type=volume,src=<64-hex>` looks the same, so it is
+ * dropped too (same known gap). Named volumes, subpaths, volume options and
+ * other mount types are never dropped.
+ *
  * Known gap, kept on purpose (same as PHP): a user's own `-v /x` at a path the
  * old image also declared, which the new image no longer declares, is dropped
  * too. Inspect shows the same anonymous volume in both cases.
@@ -188,13 +204,17 @@ export function reuseAnonymousVolumes(
     newImageConfig: RawConfig | null = null,
 ): RawConfig[] {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
-    const mounts = [...((hostConfig.Mounts as RawConfig[] | undefined) ?? [])].map((mount) => ({ ...mount }));
-    const sharedFrom = Array.isArray(hostConfig.VolumesFrom) && hostConfig.VolumesFrom.length > 0;
-    const ownVolumes = asMap(((inspect.Config ?? {}) as RawConfig).Volumes);
     const removedByImage =
         oldImageConfig !== null && newImageConfig !== null
             ? omitKeys(asMap(oldImageConfig.Volumes), asMap(newImageConfig.Volumes))
             : {};
+    // An entry this function pinned on an earlier recreate follows the same
+    // removed-by-image rule as an anonymous volume inspect lists.
+    const mounts = ((hostConfig.Mounts as RawConfig[] | undefined) ?? [])
+        .filter((mount) => !(isPinnedAnonymousMount(mount) && String(mount.Target ?? '') in removedByImage))
+        .map((mount) => ({ ...mount }));
+    const sharedFrom = Array.isArray(hostConfig.VolumesFrom) && hostConfig.VolumesFrom.length > 0;
+    const ownVolumes = asMap(((inspect.Config ?? {}) as RawConfig).Volumes);
 
     const named = new Set<string>();
     const targets = new Set<string>();
@@ -260,7 +280,8 @@ export function buildCreateBody(
     );
     config.Image = resolveImageTag(String(config.Image ?? ''), containerName);
 
-    const { ContainerIDFile: _containerIdFile, ...hostConfigRest } = hostConfig;
+    // Mounts is rebuilt below; an empty result must not leave the inspect's own copy behind.
+    const { ContainerIDFile: _containerIdFile, Mounts: _inspectMounts, ...hostConfigRest } = hostConfig;
 
     // Keep anonymous volumes (and their data) across the recreate.
     const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig);

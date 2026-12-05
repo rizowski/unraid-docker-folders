@@ -2225,6 +2225,14 @@ class DockerClient
     return $config;
   }
 
+  /** A HostConfig.Mounts entry shaped like the one reuseAnonymousVolumes pins. */
+  private static function isPinnedAnonymousMount(array $mount): bool
+  {
+    return ($mount['Type'] ?? '') === 'volume'
+      && preg_match('/^[0-9a-f]{64}$/', (string) ($mount['Source'] ?? '')) === 1
+      && !array_diff(array_keys($mount), ['Type', 'Source', 'Target', 'ReadOnly']);
+  }
+
   /**
    * HostConfig.Mounts for a recreate that keeps the old anonymous volumes.
    *
@@ -2255,8 +2263,17 @@ class DockerClient
    * Inspect shows the same anonymous volume in both cases, so the two cannot
    * be told apart.
    *
-   * With either image Config unknown (null), nothing is dropped. A declared
-   * mount in HostConfig.Mounts is never dropped.
+   * The first recreate pins each kept anonymous volume into HostConfig.Mounts
+   * as `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next
+   * recreate that entry is a declared mount, so the same rule applies to it:
+   * an entry of exactly that shape at a removed path is dropped too. Inspect
+   * shows a user's own `--mount type=volume,src=<64-hex>,dst=/x` the same way,
+   * so that one is dropped as well when the old image declared /x and the new
+   * one does not (the same known gap). A mount with a named volume, a
+   * subpath, volume options or any other type is never dropped.
+   *
+   * With either image Config unknown (null), nothing is dropped. Any other
+   * declared mount in HostConfig.Mounts is never dropped.
    *
    * @param array|null $oldImageConfig inspect Config of the old image
    * @param array|null $newImageConfig inspect Config of the image the new container uses
@@ -2270,6 +2287,9 @@ class DockerClient
 
     $hostConfig = $inspect['HostConfig'] ?? [];
     $mounts = array_values((array) ($hostConfig['Mounts'] ?? []));
+    if ($removedByImage) {
+      $mounts = array_values(array_filter($mounts, fn($m) => !self::isPinnedAnonymousMount((array) $m) || !array_key_exists((string) ($m['Target'] ?? ''), $removedByImage)));
+    }
     $sharedFrom = !empty($hostConfig['VolumesFrom']);
     $ownVolumes = (array) ($inspect['Config']['Volumes'] ?? []);
 
@@ -2356,8 +2376,12 @@ class DockerClient
 
     // Keep anonymous volumes (and their data) across the recreate.
     $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig);
+    // Empty means every mount was dropped: the copy of the inspect's own
+    // Mounts must go too, or the dropped volume comes back.
     if ($mounts !== []) {
       $createBody['HostConfig']['Mounts'] = $mounts;
+    } else {
+      unset($createBody['HostConfig']['Mounts']);
     }
 
     $createBody = self::emptyMapsToObjects($createBody);
