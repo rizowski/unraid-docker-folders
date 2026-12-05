@@ -36,13 +36,19 @@ final class DockerClientRecreateBodyTest extends TestCase
     #[DataProvider('cases')]
     public function buildsTheSharedFixtureBody(array $case): void
     {
+        if (!empty($case['expectedProbeError'])) {
+            $this->expectException(\RuntimeException::class);
+        }
         $body = DockerClient::buildRecreateBody(
             $case['inspect'],
             $case['oldImageConfig'],
             $case['newImageConfig'],
             $case['image'],
-            false,
-            DockerClient::probeOwnPaths($case['probeMounts'] ?? [], $case['probeRemoved'] ?? [])
+            DockerClient::probeOwnPaths(
+                $case['probeMounts'] ?? [],
+                array_key_exists('sourceMounts', $case) ? $case['sourceMounts'] : [],
+                DockerClient::explicitVolumeNames(DockerClient::buildProbeBody($case['inspect'], $case['oldImageConfig'], $case['image']))
+            )
         );
         // PHP cannot tell {} from []: compare the JSON round trip of both.
         $this->assertEquals($case['expected'], json_decode((string) json_encode($body), true));

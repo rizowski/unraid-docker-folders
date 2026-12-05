@@ -11,6 +11,7 @@
  */
 
 import Dockerode from 'dockerode';
+import { isProbeContainer, PROBE_NAME_FILTER } from '../updates/docker-refs.js';
 
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
@@ -144,7 +145,7 @@ export interface DockerEventsOptions {
 }
 
 export interface DockerClient {
-    listContainers(options: { all: boolean }): Promise<DockerListContainer[]>;
+    listContainers(options: { all: boolean; filters?: Record<string, string[]> }): Promise<DockerListContainer[]>;
     getContainer(id: string): DockerContainerHandle;
     getImage(id: string): DockerImageHandle;
     getEvents(options: DockerEventsOptions): Promise<NodeJS.ReadableStream>;
@@ -240,8 +241,6 @@ export interface DockerLifecycleClient extends DockerClient {
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
     createContainer(name: string, config: Record<string, unknown>): Promise<string>;
-    /** `GET /volumes/{name}`: true when the volume exists, false on 404. Any other failure rejects. */
-    volumeExists(name: string): Promise<boolean>;
 }
 
 /**
@@ -260,6 +259,22 @@ export type EveryDockerClientShape = DockerLifecycleClient &
 /** The API version PHP pins (`DOCKER_API_VERSION`); inspect there still reports `Config.MacAddress`. */
 const LEGACY_INSPECT_API_VERSION = 'v1.41';
 
+/**
+ * A container list without the volume probes of a recreate in flight. They are
+ * no container of the user's, so every caller gets the list without them, by
+ * the strict rule of `isProbeContainer` (a state a never-started probe can be in,
+ * and a probe's name and label), so a real container that merely carries the label stays. Only the
+ * recreate's own sweep, which filters on the probe name, sees them.
+ */
+export async function listWithoutProbes(
+    list: (options: { all: boolean; filters?: Record<string, string[]> }) => Promise<DockerListContainer[]>,
+    options: { all: boolean; filters?: Record<string, string[]> }
+): Promise<DockerListContainer[]> {
+    const containers = await list(options);
+    const wantsProbes = (options.filters?.name ?? []).includes(PROBE_NAME_FILTER);
+    return wantsProbes ? containers : containers.filter((container) => !isProbeContainer(container));
+}
+
 export function createDockerClient(): EveryDockerClientShape {
     const dockerode = new Dockerode({ socketPath: DOCKER_SOCKET_PATH });
 
@@ -271,7 +286,7 @@ export function createDockerClient(): EveryDockerClientShape {
     // straight through, so this is the only place that checks their
     // signatures still match.
     const client: EveryDockerClientShape = {
-        listContainers: (options) => dockerode.listContainers(options),
+        listContainers: (options) => listWithoutProbes((o) => dockerode.listContainers(o), options),
         getContainer: (id) => dockerode.getContainer(id),
         getImage: (id) => dockerode.getImage(id),
         getNetwork: (name) => dockerode.getNetwork(name),
@@ -303,15 +318,6 @@ export function createDockerClient(): EveryDockerClientShape {
                 name,
             });
             return container.id;
-        },
-        volumeExists: async (name) => {
-            try {
-                await dockerode.getVolume(name).inspect();
-                return true;
-            } catch (error) {
-                if ((error as { statusCode?: number } | null)?.statusCode === 404) return false;
-                throw error;
-            }
         },
     };
     return client;

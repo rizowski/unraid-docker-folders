@@ -1,8 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomInt } from 'node:crypto';
+
 import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
-import { errorMessage, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
+import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
 
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
@@ -180,12 +182,27 @@ const isOwnedPin = (mount: RawConfig): boolean =>
 const isLegacyPin = (mount: RawConfig): boolean =>
     isHexVolumeMount(mount) && Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key));
 
+/** The probe's name is `<container>-dfm-probe-<run id>`, the run id being 12 random digits. */
+const PROBE_NAME_INFIX = '-dfm-probe-';
+
+/** A fresh id for one recreate run: digits only, so it can end a container name. */
+export const newProbeRunId = (): string => String(randomInt(0, 1_000_000_000_000)).padStart(12, '0');
+
+/** A probe younger than this may belong to a recreate in flight, so the sweep leaves it. */
+const PROBE_SWEEP_MIN_AGE_SECONDS = 600;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * The body of the probe, ported from `DockerClient::buildProbeBody`: a container
  * that is created and never started, only to ask the daemon which paths the NEW
  * image gives this container a fresh volume of its own. It carries the image,
  * the user's Config.Volumes, Binds, VolumesFrom and HostConfig.Mounts without
- * the hex pins, and no network, labels, ports or env.
+ * the hex pins, and no network, ports or env. `PROBE_LABEL` marks it, so a probe
+ * left behind can be found and kept out of the lists. A placeholder `Cmd` keeps
+ * the create from failing with "no command specified" for an image that sets
+ * neither a command nor an entrypoint (the user supplied one); the probe never
+ * starts, so it never runs.
  */
 export function buildProbeBody(inspect: RawConfig, oldImageConfig: RawConfig | null, image: string): RawConfig {
     const hostConfig = asMap(inspect.HostConfig);
@@ -196,20 +213,63 @@ export function buildProbeBody(inspect: RawConfig, oldImageConfig: RawConfig | n
     }
     const mounts = ((hostConfig.Mounts as RawConfig[] | undefined) ?? []).filter((mount) => !isHexVolumeMount(mount));
     if (mounts.length > 0) probeHost.Mounts = mounts;
-    const body: RawConfig = { Image: image, HostConfig: probeHost };
+    const body: RawConfig = { Image: image, Cmd: ['true'], Labels: { [PROBE_LABEL]: '1' }, HostConfig: probeHost };
     if (Object.keys(asMap(config.Volumes)).length > 0) body.Volumes = config.Volumes;
     return body;
 }
 
 /**
- * The paths where the probe got a fresh anonymous volume of its own: a volume
- * in the probe's Mounts that `rm -v` removed. A volume a source container
- * supplies, a named volume and a bind mount survive `rm -v`.
+ * Whether the probe can tell anything, ported from `DockerClient::probeNeeded`.
+ * Own paths come from a volume the daemon makes for the probe, and that needs a
+ * VOLUME of the new image (or an unknown image config), a user Config.Volumes
+ * entry, a bind with no host side, a mount with no source, or VolumesFrom.
+ * Without those the probe has no volume at all, so the answer is no paths.
  */
-export function probeOwnPaths(probeMounts: RawConfig[], removed: string[]): string[] {
+export function probeNeeded(probeBody: RawConfig, newImageConfig: RawConfig | null): boolean {
+    if (newImageConfig === null || Object.keys(asMap(newImageConfig.Volumes)).length > 0) return true;
+    if (Object.keys(asMap(probeBody.Volumes)).length > 0) return true;
+    const host = asMap(probeBody.HostConfig);
+    if (Array.isArray(host.VolumesFrom) && host.VolumesFrom.length > 0) return true;
+    if (((host.Binds as unknown[] | undefined) ?? []).some((bind) => !String(bind).includes(':'))) return true;
+    return ((host.Mounts as RawConfig[] | undefined) ?? []).some((mount) => mount.Type === 'volume' && !mount.Source);
+}
+
+/**
+ * The paths where the probe got a fresh anonymous volume of its own, ported
+ * from `DockerClient::probeOwnPaths`. The probe is never started, and the
+ * daemon makes a volume for each of its VOLUME / Config.Volumes / no-source
+ * mounts, then lists them in the probe's Mounts. A volume there is the
+ * container's OWN when it is not one a VolumesFrom source supplies (its name is
+ * in `sourceNames`) and not a named volume the plugin passed itself (its name is
+ * in `explicitNames`). Nothing here depends on removing the probe.
+ *
+ * `sourceNames` is null when a VolumesFrom source could not be inspected. Then
+ * no mount of the probe can be told from a source's, so this throws: an empty
+ * answer would make the reuse step drop the container's existing pins and bring
+ * it back with empty volumes. The recreate fails before anything is stopped.
+ */
+export function probeOwnPaths(probeMounts: RawConfig[], sourceNames: string[] | null, explicitNames: string[] = []): string[] {
+    if (sourceNames === null) throw new Error("A volumes-from source could not be inspected, so the probe cannot tell its own volumes from the source's");
     return probeMounts
-        .filter((mount) => mount.Type === 'volume' && removed.includes(String(mount.Name ?? '')))
+        .filter((mount) => {
+            const name = String(mount.Name ?? '');
+            return mount.Type === 'volume' && !sourceNames.includes(name) && !explicitNames.includes(name);
+        })
         .map((mount) => String(mount.Destination));
+}
+
+/** The named volumes a probe body asks for itself: `name:/path` binds and `Mounts` volumes with a source. They are not the container's anonymous volumes. */
+export function explicitVolumeNames(probeBody: RawConfig): string[] {
+    const host = asMap(probeBody.HostConfig);
+    const names: string[] = [];
+    for (const bind of (host.Binds as unknown[] | undefined) ?? []) {
+        const source = String(bind).split(':')[0];
+        if (source !== '' && !source.startsWith('/')) names.push(source);
+    }
+    for (const mount of (host.Mounts as RawConfig[] | undefined) ?? []) {
+        if (mount.Type === 'volume' && mount.Source) names.push(String(mount.Source));
+    }
+    return names;
 }
 
 /**
@@ -315,11 +375,12 @@ export function reuseAnonymousVolumes(
 export function buildCreateBody(
     inspect: Dockerode.ContainerInspectInfo,
     containerName: string,
-    oldImageConfig: RawConfig | null = null,
-    newImageConfig: RawConfig | null = null,
+    oldImageConfig: RawConfig | null,
+    newImageConfig: RawConfig | null,
+    // Required: a default of [] would drop every anonymous volume for a caller that forgot it.
+    ownPaths: string[],
     derivedMacs = false,
     endpointMacs = false,
-    ownPaths: string[] = [],
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -408,6 +469,9 @@ export function buildCreateBody(
 export class RecreateService {
     private readonly logger = new Logger(RecreateService.name);
 
+    /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
+    probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
+
     constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
 
     async recreateContainer(id: string): Promise<RecreateResult> {
@@ -437,12 +501,19 @@ export class RecreateService {
         }
         // Ask the daemon where the new image gives this container a volume of its
         // own. Before anything is stopped: a failure here changes nothing.
-        let ownPaths: string[];
+        let ownPaths: string[] = [];
+        // On every update, one attempt per probe, never fails it.
+        await this.sweepProbes();
         try {
-            ownPaths = await this.ownVolumePaths(
-                buildProbeBody(inspect as unknown as RawConfig, oldImageConfig, resolveImageTag(String(inspect.Config?.Image ?? ''), containerName)),
-                `${containerName}-dfm-probe-${Math.floor(Date.now() / 1000)}`,
+            const probeBody = buildProbeBody(
+                inspect as unknown as RawConfig,
+                oldImageConfig,
+                resolveImageTag(String(inspect.Config?.Image ?? ''), containerName),
             );
+            if (probeNeeded(probeBody, newImageConfig)) {
+                const runId = newProbeRunId();
+                ownPaths = await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${runId}`, runId);
+            }
         } catch (error) {
             return { success: false, newId: null, error: `Recreate of ${containerName} not started: ${errorMessage(error)}` };
         }
@@ -453,9 +524,9 @@ export class RecreateService {
             containerName,
             oldImageConfig,
             newImageConfig,
+            ownPaths,
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),
-            ownPaths,
         );
 
         let newId: string | null = null;
@@ -549,52 +620,125 @@ export class RecreateService {
     /**
      * Ask the daemon where the new container would get a fresh volume of its
      * own, ported from `DockerClient::probeOwnVolumePaths`: create the probe
-     * (never start it), read its Mounts, remove it with its volumes, then see
-     * which of its volumes are gone. The probe is removed on every path. Nothing
-     * has been stopped yet, so a failure here, a probe that cannot be removed
-     * included, fails the recreate cleanly. Throws with the reason.
+     * (never start it), inspect it, and read its Mounts against the volumes the
+     * VolumesFrom sources show (`probeOwnPaths`). The answer does not depend on
+     * removing the probe, which is best-effort cleanup (`removeProbeBestEffort`).
+     * Nothing has been stopped yet, so a failed create or inspect fails the
+     * recreate cleanly. Throws with the reason.
      */
-    async ownVolumePaths(probeBody: RawConfig, probeName: string): Promise<string[]> {
+    async ownVolumePaths(probeBody: RawConfig, probeName: string, runId: string = newProbeRunId()): Promise<string[]> {
+        const labeled: RawConfig = { ...probeBody, Labels: { ...(asMap(probeBody.Labels) as Record<string, string>), [PROBE_RUN_LABEL]: runId } };
         let probeId: string;
         try {
-            probeId = await this.docker.createContainer(probeName, probeBody);
+            probeId = await this.docker.createContainer(probeName, labeled);
         } catch (error) {
+            // Only a transport error (no HTTP status) leaves the outcome unknown:
+            // the daemon may still have finished the create. A 4xx means it refused.
+            if ((error as { statusCode?: number } | null)?.statusCode === undefined) await this.removeProbesNamed(probeName);
             throw new Error(`Could not create the volume probe container ${probeName}: ${errorMessage(error)}`);
         }
-        let mounts: RawConfig[] = [];
-        let failure: string | null = null;
         try {
-            mounts = ((await this.docker.inspectContainerRaw(probeId)).Mounts ?? []) as unknown as RawConfig[];
+            const mounts = ((await this.docker.inspectContainerRaw(probeId)).Mounts ?? []) as unknown as RawConfig[];
+            return probeOwnPaths(mounts, await this.sourceVolumeNames(probeBody), explicitVolumeNames(probeBody));
         } catch (error) {
-            failure = `Volume probe ${probeName} failed: ${errorMessage(error)}`;
+            throw new Error(`Volume probe ${probeName} failed: ${errorMessage(error)}`);
         } finally {
-            // v removes only the volumes the probe made itself.
-            const removeError = await this.removeProbe(probeId);
-            if (removeError !== null) {
-                failure = `Could not remove the volume probe container ${probeName}, remove it by hand: ${removeError}`;
-            }
+            await this.removeProbeBestEffort(probeId, probeName);
         }
-        if (failure !== null) throw new Error(failure);
-        const gone: string[] = [];
-        for (const mount of mounts) {
-            const name = String(mount.Name ?? '');
-            if (mount.Type === 'volume' && isHexName(name) && !(await this.docker.volumeExists(name))) gone.push(name);
-        }
-        return probeOwnPaths(mounts, gone);
     }
 
-    /** Remove the probe with its volumes, once more on failure. Resolves to the error text, or null when it is gone. */
-    private async removeProbe(id: string): Promise<string | null> {
-        let last = '';
-        for (let attempt = 0; attempt < 2; attempt++) {
+    /**
+     * The volume names in the Mounts of the VolumesFrom sources (`name` or
+     * `name:ro`). Throws, naming the source, when one cannot be inspected: the
+     * probe's volumes could not then be told from a source's (see `probeOwnPaths`).
+     */
+    private async sourceVolumeNames(probeBody: RawConfig): Promise<string[]> {
+        const names: string[] = [];
+        for (const entry of (asMap(probeBody.HostConfig).VolumesFrom as unknown[] | undefined) ?? []) {
+            const source = String(entry).split(':')[0];
             try {
-                await this.docker.getContainer(id).remove({ force: true, v: true });
-                return null;
+                for (const mount of (await this.docker.inspectContainerRaw(source)).Mounts ?? []) {
+                    if (mount.Type === 'volume' && mount.Name) names.push(String(mount.Name));
+                }
             } catch (error) {
-                last = errorMessage(error);
+                throw new Error(`Could not inspect the volumes-from source ${source}: ${errorMessage(error)}`);
             }
         }
-        return last;
+        return names;
+    }
+
+    /**
+     * Remove the probe with its own volumes (`v` leaves a source container's
+     * volumes alone): one request with a short timeout, no wait, no retry. The
+     * answer to the recreate does not depend on it, so a failure (a timeout
+     * while the daemon is still deleting, a 409) is only logged with its real
+     * text. A 404 means it is gone. A probe that stays is swept by a later
+     * recreate.
+     */
+    private async removeProbeBestEffort(id: string, name: string, timeoutMs: number = this.probeWait.removeTimeoutMs): Promise<void> {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            const timeout = new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`Operation timed out after ${timeoutMs} milliseconds`)), timeoutMs);
+            });
+            await Promise.race([this.docker.getContainer(id).remove({ force: true, v: true }), timeout]);
+        } catch (error) {
+            if ((error as { statusCode?: number } | null)?.statusCode === 404) return;
+            this.logger.warn(`Could not remove the volume probe container ${name}, a later recreate sweeps it: ${errorMessage(error)}`);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /** The probes Docker lists (a probe's name and a probe's state), as id, name and creation time. Throws when the list fails. */
+    private async listProbes(): Promise<{ id: string; name: string; created: number; state: string }[]> {
+        const listed = await this.docker.listContainers({ all: true, filters: { name: [PROBE_NAME_FILTER] } });
+        return listed.filter(isProbeContainer).map((container) => ({
+            id: container.Id,
+            name: stripLeadingSlash(container.Names?.[0] ?? ''),
+            created: Number(container.Created ?? 0),
+            state: container.State ?? '',
+        }));
+    }
+
+    /**
+     * Remove the probe with this exact name, if one exists. The daemon may
+     * finish a create that failed on the transport a moment later, so the lookup
+     * is tried twice. One removal attempt each. Best effort: a later recreate
+     * sweeps what is left.
+     */
+    private async removeProbesNamed(probeName: string): Promise<void> {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) await sleep(this.probeWait.lookupRetryMs);
+            try {
+                const mine = (await this.listProbes()).filter((p) => p.name === probeName);
+                for (const probe of mine) await this.removeProbeBestEffort(probe.id, probeName);
+                if (mine.length > 0) return;
+            } catch (error) {
+                this.logger.warn(`Could not look up the volume probe container ${probeName}: ${errorMessage(error)}`);
+            }
+        }
+    }
+
+    /**
+     * Remove the probes an earlier recreate left behind (a create that
+     * finished after the client gave up, a process that died): the probes
+     * `isProbeContainer` accepts that are older than ten minutes, except one in
+     * state `removing`, which the daemon is already deleting. A younger one may
+     * belong to a recreate running right now. One attempt per probe per call,
+     * each limited to `sweepRemoveTimeoutMs`. It never throws, so a failure
+     * never fails the update, and the next update tries again.
+     */
+    async sweepProbes(nowSeconds: number = Math.floor(Date.now() / 1000)): Promise<void> {
+        try {
+            for (const probe of await this.listProbes()) {
+                if (probe.state === 'removing') continue;
+                if (probe.created <= 0 || nowSeconds - probe.created < PROBE_SWEEP_MIN_AGE_SECONDS) continue;
+                await this.removeProbeBestEffort(probe.id, probe.name, this.probeWait.sweepRemoveTimeoutMs);
+            }
+        } catch (error) {
+            this.logger.warn(`Could not look for old volume probe containers: ${errorMessage(error)}`);
+        }
     }
 
     /** The daemon's API version, or null when it cannot be read (treated as an old daemon). */

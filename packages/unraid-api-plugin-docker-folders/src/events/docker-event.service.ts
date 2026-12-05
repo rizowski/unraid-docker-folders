@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 
 import { DOCKER_CLIENT_TOKEN, type DockerClient } from '../containers/docker-client.js';
+import { isProbeShaped } from '../updates/docker-refs.js';
 import { EventBusService } from './event-bus.service.js';
 
 /**
@@ -129,9 +130,15 @@ export class DockerEventService implements OnModuleInit, OnModuleDestroy {
         for (const line of lines) {
             if (line.trim() === '') continue;
             try {
-                const event = JSON.parse(line) as { Action?: string };
+                const event = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
                 // The prefix, because Docker writes `health_status: healthy`.
                 const action = (event.Action ?? 'event').split(':')[0].trim();
+                // A volume probe of a recreate is no container of the user's.
+                // An event carries no state, so only its `create` is dropped.
+                // A destroy passes (the refetch absorbs it), and so does any
+                // other action of a container with such a name.
+                const attributes = event.Actor?.Attributes;
+                if (action === 'create' && attributes && isProbeShaped({ Names: [attributes.name ?? ''], Labels: attributes })) continue;
                 this.schedule(action);
             } catch {
                 // A line we cannot read is not worth failing the stream over.

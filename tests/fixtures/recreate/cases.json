@@ -143,10 +143,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -330,11 +326,6 @@
         "Destination": "/gone",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -528,11 +519,6 @@
         "Destination": "/gone",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -770,11 +756,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -979,10 +960,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1183,10 +1160,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1382,10 +1355,6 @@
         "Destination": "/mine",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -1584,10 +1553,6 @@
         "Destination": "/mine",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -1789,10 +1754,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -1992,10 +1953,6 @@
         "Destination": "/mine",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -2203,10 +2160,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -2315,9 +2268,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-    ],
     "expected": {
       "Image": "app:latest",
       "Volumes": {
@@ -2341,7 +2291,10 @@
           }
         ]
       }
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "no --volumes-from: both anonymous volumes are kept",
@@ -2392,10 +2345,6 @@
         "Destination": "/own",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     ],
     "expected": {
       "Image": "app:latest",
@@ -2849,10 +2798,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -3062,10 +3007,6 @@
         "Destination": "/gone",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     ],
     "expected": {
       "Image": "app:latest",
@@ -3281,11 +3222,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    ],
     "expected": {
       "Image": "app:latest",
       "Tty": false,
@@ -3394,7 +3330,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3404,7 +3339,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "regression: volumes-from source volume matched by name is skipped at an image-declared path",
@@ -3453,7 +3391,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3463,7 +3400,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
   },
   {
     "name": "volumes-from: an anonymous -v at a path the sources mount is the source's, the daemon skips it",
@@ -3504,7 +3444,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "Volumes": {
@@ -3516,7 +3455,10 @@
           "a"
         ]
       }
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "regression: volumes-from source replaced, the container's image does not declare the path",
@@ -3555,7 +3497,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3565,7 +3506,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "regression: volumes-from: an own --mount with no source at a path the sources mount keeps its own volume",
@@ -3620,9 +3564,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-    ],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3639,7 +3580,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "probe: the container own anonymous volume is kept and marked",
@@ -3682,9 +3626,6 @@
         "Destination": "/data",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     ],
     "expected": {
       "Image": "b:latest",
@@ -3742,7 +3683,6 @@
     },
     "image": "b:latest",
     "probeMounts": [],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3798,7 +3738,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3808,7 +3747,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "volumes-from: the container's image does not declare the path, the source's volume is not pinned",
@@ -3847,7 +3789,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3857,7 +3798,10 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
     "name": "regression: a source starts mounting a path the container had its own volume at",
@@ -3906,7 +3850,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -3916,10 +3859,13 @@
         ]
       },
       "Volumes": {}
-    }
+    },
+    "sourceMounts": [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
   },
   {
-    "name": "regression: a volumes-from source that cannot be inspected still gives the right answer",
+    "name": "regression: a volumes-from source that cannot be inspected fails the probe before anything is stopped",
     "inspect": {
       "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
       "Name": "/b",
@@ -3965,17 +3911,8 @@
         "RW": true
       }
     ],
-    "probeRemoved": [],
-    "expected": {
-      "Image": "b:latest",
-      "HostConfig": {
-        "NetworkMode": "bridge",
-        "VolumesFrom": [
-          "a"
-        ]
-      },
-      "Volumes": {}
-    }
+    "sourceMounts": null,
+    "expectedProbeError": true
   },
   {
     "name": "precedence: --mount with no source and an image VOLUME at the same path give one mount with the old volume",
@@ -4027,9 +3964,6 @@
         "Destination": "/data",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     ],
     "expected": {
       "Image": "b:latest",
@@ -4084,7 +4018,6 @@
     "newImageConfig": null,
     "image": "b:latest",
     "probeMounts": [],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -4146,9 +4079,6 @@
         "Destination": "/data",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     ],
     "expected": {
       "Image": "b:latest",
@@ -4220,9 +4150,6 @@
         "RW": true
       }
     ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-    ],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -4282,7 +4209,6 @@
     },
     "image": "b:latest",
     "probeMounts": [],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -4328,7 +4254,6 @@
     },
     "image": "b:latest",
     "probeMounts": [],
-    "probeRemoved": [],
     "expected": {
       "Image": "b:latest",
       "HostConfig": {
@@ -4386,9 +4311,6 @@
         "Destination": "/data",
         "RW": true
       }
-    ],
-    "probeRemoved": [
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     ],
     "expected": {
       "Image": "b:latest",
