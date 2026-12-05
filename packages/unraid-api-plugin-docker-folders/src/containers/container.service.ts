@@ -21,7 +21,7 @@ const STOP_TIMEOUT_SECONDS = 10;
  * error instead, so without this, stopping a container that is already stopped
  * succeeds in PHP mode and fails in GraphQL mode. Schedules fire actions
  * without checking state first, so that difference would show up as a failed
- * scheduled stop rather than as a no-op. Seen on tower, stopping a container
+ * scheduled stop rather than as a no-op. Seen on a test Unraid server, stopping a container
  * that had been exited for two weeks:
  * "(HTTP code 304) container already stopped".
  */

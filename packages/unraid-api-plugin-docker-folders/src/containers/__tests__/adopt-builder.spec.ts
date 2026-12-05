@@ -156,7 +156,7 @@ describe('environment diffing', () => {
 
     it('drops variables Unraid injects itself', () => {
         const inspect = baseInspect();
-        inspect.Config!.Env!.push('HOST_OS=Unraid', 'HOST_HOSTNAME=Tower', 'HOST_CONTAINERNAME=Adopt2');
+        inspect.Config!.Env!.push('HOST_OS=Unraid', 'HOST_HOSTNAME=unraid-test', 'HOST_CONTAINERNAME=Adopt2');
 
         const names = ofType(build(inspect, baseImage()), 'Variable').map((v) => v.Target);
 
@@ -393,12 +393,12 @@ describe('networking', () => {
     it('carries a pinned IP on a custom network', () => {
         const inspect = baseInspect();
         inspect.HostConfig!.NetworkMode = 'br0';
-        inspect.NetworkSettings = { Networks: { br0: { IPAMConfig: { IPv4Address: '10.1.1.50' } } } };
+        inspect.NetworkSettings = { Networks: { br0: { IPAMConfig: { IPv4Address: '192.0.2.50' } } } };
 
         const { fields } = build(inspect, baseImage());
 
         expect(fields.contNetwork).toBe('br0');
-        expect(fields.contMyIP).toBe('10.1.1.50');
+        expect(fields.contMyIP).toBe('192.0.2.50');
     });
 
     it('marks a privileged container', () => {

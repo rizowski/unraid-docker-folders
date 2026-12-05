@@ -9,7 +9,7 @@
  * What it looks for, on each running container:
  *
  * - The process exited while Docker still lists the container as running.
- *   On tower a database showed "Up 19 hours" for 12 hours after its process
+ *   On a test Unraid server a database showed "Up 19 hours" for 12 hours after its process
  *   exited with 1, and no status rule could see it. Inspect still said
  *   Running, but its FinishedAt was after its StartedAt. A FinishedAt from
  *   before the host booted does not count: a clock that was behind at boot
@@ -22,7 +22,7 @@
  *   behind it is dead. Only a port seen listening during this run counts,
  *   so a port the app never opens does not raise a flag that never clears.
  * - A host port the container asks for that Docker has not published. After
- *   the tower fix the database ran with no network, and 5432 was gone. Only
+ *   the fix the database ran with no network, and 5432 was gone. Only
  *   on a network that publishes ports at all: macvlan, ipvlan, host and none
  *   keep the bindings but never publish them (AdoptBuilder::UNPUBLISHED_PORT_DRIVERS).
  *

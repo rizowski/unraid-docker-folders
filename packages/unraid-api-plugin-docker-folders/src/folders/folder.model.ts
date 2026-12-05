@@ -116,7 +116,7 @@ export const SORT_MODES = [
  * keeps only the properties that carry a validation decorator, and forbidding
  * the rest turns anything else into a 400. A `@Field` alone is invisible to
  * it, so an input declared only for GraphQL is rejected property by property:
- * "property name should not exist". Seen on tower, where every folder write
+ * "property name should not exist". Seen on a test Unraid server, where every folder write
  * in GraphQL mode failed this way.
  */
 @InputType()

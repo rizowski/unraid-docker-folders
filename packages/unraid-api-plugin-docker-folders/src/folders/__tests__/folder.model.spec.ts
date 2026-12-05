@@ -10,7 +10,7 @@ import { DockerFolderCreateInput, DockerFolderUpdateInput } from '../folder.mode
  * `forbidNonWhitelisted: true`. Whitelisting keeps only the properties that
  * carry a class-validator decorator; forbidding the rest turns anything else
  * into a 400. An input declared with `@Field` alone therefore has every
- * property rejected, which is what tower did to every folder write in GraphQL
+ * property rejected, which is what a test Unraid server did to every folder write in GraphQL
  * mode: "property name should not exist".
  *
  * Building the pipe here rather than trusting the decorators by eye is the
@@ -67,7 +67,7 @@ describe('folder inputs, against the API validation pipe', () => {
     /**
      * The reasons sit on the exception's response body, not its message, which
      * is the flat string "Bad Request Exception". That is why the GraphQL
-     * error on tower carried the real detail under `originalError.message`.
+     * error on a test Unraid server carried the real detail under `originalError.message`.
      */
     async function reasons(input: unknown, metatype: unknown): Promise<string[]> {
         try {

@@ -26,7 +26,7 @@ describe('DatabaseService', () => {
      * SQLite checkpoints on its own once the WAL passes a thousand pages, and
      * a burst of PHP writes reaches that. A reader that does not wait answers
      * "database is locked" and the page shows no folders at all, which is what
-     * tower did on the first load in GraphQL mode.
+     * a test Unraid server did on the first load in GraphQL mode.
      */
     it('waits for a lock on the read path, not only the write path', () => {
         const onRead = db.read((handle) => handle.prepare('PRAGMA busy_timeout').get());
