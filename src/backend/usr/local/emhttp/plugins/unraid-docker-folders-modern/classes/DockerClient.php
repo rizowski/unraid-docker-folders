@@ -2251,10 +2251,16 @@ class DockerClient
    * Docker resolves them from the source again on every create, so pinning
    * them would freeze the share on the source's volume of today. When
    * VolumesFrom is set, a volume that belongs to a source container is skipped,
-   * whatever its path: $sharedVolumeNames holds the volume names of the
-   * sources' Mounts. Two images can declare the same VOLUME path, so the path
-   * does not tell. When the sources could not be read ($sharedVolumeNames
-   * null), a volume at a path that is not in Config.Volumes is skipped instead.
+   * whatever its path: $sourceMounts is the sources' Mounts. A volume is the
+   * source's when its name is in them, or, after the source was replaced (its
+   * volume has a new name, and this container still lists the old one), when
+   * its path is one the sources mount and the old image declares as a VOLUME
+   * (Docker gives volumes-from precedence over an image's VOLUME, and an
+   * explicit `-v` at that path is the user's own). With the old image unknown,
+   * the path alone counts. Two images can declare the same VOLUME path, so
+   * Config.Volumes cannot tell. When the sources could not be read
+   * ($sourceMounts null), a volume at a path that is not in Config.Volumes is
+   * skipped instead.
    *
    * An anonymous volume at a path the OLD image declared with VOLUME, and the
    * NEW image no longer declares, is dropped: the new image does not want
@@ -2282,7 +2288,7 @@ class DockerClient
    * @param array|null $oldImageConfig inspect Config of the old image
    * @param array|null $newImageConfig inspect Config of the image the new container uses
    */
-  public static function reuseAnonymousVolumes(array $inspect, ?array $oldImageConfig = null, ?array $newImageConfig = null, ?array $sharedVolumeNames = null): array
+  public static function reuseAnonymousVolumes(array $inspect, ?array $oldImageConfig = null, ?array $newImageConfig = null, ?array $sourceMounts = null): array
   {
     $removedByImage = [];
     if ($oldImageConfig !== null && $newImageConfig !== null) {
@@ -2322,9 +2328,13 @@ class DockerClient
         continue;
       }
       if ($sharedFrom) {
-        $fromSource = $sharedVolumeNames !== null
-          ? in_array($name, $sharedVolumeNames, true)
-          : !array_key_exists($target, $ownVolumes);
+        if ($sourceMounts !== null) {
+          $fromSource = in_array($name, array_column($sourceMounts, 'Name'), true)
+            || (in_array($target, array_column($sourceMounts, 'Destination'), true)
+              && ($oldImageConfig === null || array_key_exists($target, (array) ($oldImageConfig['Volumes'] ?? []))));
+        } else {
+          $fromSource = !array_key_exists($target, $ownVolumes);
+        }
         if ($fromSource) {
           continue;
         }
@@ -2360,10 +2370,9 @@ class DockerClient
    * @param bool $endpointMacs true when the endpoints carry the MACs (the
    *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
    *   dropped then, because the primary endpoint has it
-   * @param string[]|null $sharedVolumeNames volume names in the Mounts of the
-   *   VolumesFrom sources, null when unknown (see reuseAnonymousVolumes)
+   * @param array[]|null $sourceMounts the Mounts of the VolumesFrom sources, null when unknown (see reuseAnonymousVolumes)
    */
-  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, ?array $sharedVolumeNames = null): array
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, ?array $sourceMounts = null): array
   {
     $config = self::userSettingsConfig(
       $inspect['Config'] ?? [],
@@ -2386,7 +2395,7 @@ class DockerClient
     unset($createBody['HostConfig']['ContainerIDFile']);
 
     // Keep anonymous volumes (and their data) across the recreate.
-    $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig, $sharedVolumeNames);
+    $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig, $sourceMounts);
     // Empty means every mount was dropped: the copy of the inspect's own
     // Mounts must go too, or the dropped volume comes back.
     if ($mounts !== []) {
@@ -2414,11 +2423,10 @@ class DockerClient
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
   /**
-   * The volume names in the Mounts of the containers this one takes volumes
-   * from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
+   * The Mounts of the containers this one takes volumes from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
    * one inspect fails: the caller then falls back to the path rule.
    */
-  private function volumesFromVolumeNames(array $inspect): ?array
+  private function volumesFromMounts(array $inspect): ?array
   {
     $sources = (array) ($inspect['HostConfig']['VolumesFrom'] ?? []);
     if ($sources === []) {
@@ -2432,9 +2440,7 @@ class DockerClient
         return null;
       }
       foreach ((array) ($info['Mounts'] ?? []) as $mount) {
-        if (!empty($mount['Name'])) {
-          $names[] = (string) $mount['Name'];
-        }
+        $names[] = ['Name' => (string) ($mount['Name'] ?? ''), 'Destination' => (string) ($mount['Destination'] ?? '')];
       }
     }
     return $names;
@@ -2483,7 +2489,7 @@ class DockerClient
     $daemonApi = $this->getDaemonApiVersion();
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
-    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $this->volumesFromVolumeNames($inspect));
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $this->volumesFromMounts($inspect));
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.

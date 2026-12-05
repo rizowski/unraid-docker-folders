@@ -2861,11 +2861,124 @@
         }
       ]
     },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "sourceMounts": [
+      {
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Destination": "/data"
+      }
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "regression: volumes-from source volume matched by name is skipped at an image-declared path",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "newImageConfig": {
+      "Volumes": {
+        "/data": {}
+      }
+    },
+    "image": "b:latest",
+    "sourceMounts": [
+      {
+        "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "Destination": "/data"
+      }
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Volumes": {}
+    }
+  },
+  {
+    "name": "volumes-from: an own -v at a path the sources mount but the image does not declare is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
     "oldImageConfig": {},
     "newImageConfig": {},
     "image": "b:latest",
-    "sharedVolumeNames": [
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "sourceMounts": [
+      {
+        "Name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "Destination": "/data"
+      }
     ],
     "expected": {
       "Image": "b:latest",
@@ -2876,6 +2989,13 @@
         "NetworkMode": "bridge",
         "VolumesFrom": [
           "a"
+        ],
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Target": "/data"
+          }
         ]
       }
     }

@@ -162,6 +162,12 @@ export function userSettingsConfig(
     return out;
 }
 
+/** One of a `--volumes-from` source's Mounts: what `reuseAnonymousVolumes` needs. */
+export interface SourceMount {
+    Name: string;
+    Destination: string;
+}
+
 /** A HostConfig.Mounts entry shaped like the one `reuseAnonymousVolumes` pins. */
 function isPinnedAnonymousMount(mount: RawConfig): boolean {
     return (
@@ -185,10 +191,15 @@ function isPinnedAnonymousMount(mount: RawConfig): boolean {
  * With `--volumes-from`, inspect lists the source's volumes in Mounts too. Those
  * are not this container's own: Docker resolves them from the source on every
  * create, so a volume that belongs to a source is skipped when VolumesFrom is
- * set, whatever its path (`sharedVolumeNames`: the volume names in the sources'
- * Mounts; two images can declare the same VOLUME path). Pinning it would freeze
- * the share on the source's volume of today. With `sharedVolumeNames` null (a
- * source could not be read), a volume at a path not in Config.Volumes is skipped.
+ * set, whatever its path (`sourceMounts`: the sources' Mounts). It is the
+ * source's when its name is among them, or, after the source was replaced (new
+ * volume name, this container still lists the old one), when its path is one
+ * the sources mount and the old image declares as a VOLUME. Docker gives
+ * volumes-from precedence over an image's VOLUME, and an explicit `-v` at that
+ * path is the user's own. With the old image unknown the path alone counts.
+ * Pinning it would freeze the share on the source's volume of today. With
+ * `sourceMounts` null (a source could not be read), a volume at a path not in
+ * Config.Volumes is skipped.
  *
  * The first recreate pins each kept volume into HostConfig.Mounts as
  * `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next recreate
@@ -205,7 +216,7 @@ export function reuseAnonymousVolumes(
     inspect: RawConfig,
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
-    sharedVolumeNames: ReadonlySet<string> | null = null,
+    sourceMounts: SourceMount[] | null = null,
 ): RawConfig[] {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const removedByImage =
@@ -236,7 +247,14 @@ export function reuseAnonymousVolumes(
         const name = String(mount.Name ?? '');
         const target = String(mount.Destination ?? '');
         if (mount.Type !== 'volume' || target === '' || !/^[0-9a-f]{64}$/.test(name) || named.has(name)) continue;
-        if (sharedFrom && (sharedVolumeNames ? sharedVolumeNames.has(name) : !(target in ownVolumes))) continue;
+        if (sharedFrom) {
+            const fromSource = sourceMounts
+                ? sourceMounts.some((m) => m.Name === name) ||
+                  (sourceMounts.some((m) => m.Destination === target) &&
+                      (oldImageConfig === null || target in asMap(oldImageConfig.Volumes)))
+                : !(target in ownVolumes);
+            if (fromSource) continue;
+        }
         // A declared mount with an empty Source: fill in the old volume.
         const declared = mounts.find((m) => m.Type === 'volume' && m.Target === target && !m.Source);
         if (declared) {
@@ -273,7 +291,7 @@ export function buildCreateBody(
     newImageConfig: RawConfig | null = null,
     derivedMacs = false,
     endpointMacs = false,
-    sharedVolumeNames: ReadonlySet<string> | null = null,
+    sourceMounts: SourceMount[] | null = null,
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -289,7 +307,7 @@ export function buildCreateBody(
     const { ContainerIDFile: _containerIdFile, Mounts: _inspectMounts, ...hostConfigRest } = hostConfig;
 
     // Keep anonymous volumes (and their data) across the recreate.
-    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig, sharedVolumeNames);
+    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig, sourceMounts);
     const createBody: RawConfig = {
         ...config,
         HostConfig: mounts.length > 0 ? { ...hostConfigRest, Mounts: mounts } : hostConfigRest,
@@ -398,7 +416,7 @@ export class RecreateService {
             newImageConfig,
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),
-            await this.volumesFromVolumeNames(inspect),
+            await this.volumesFromMounts(inspect),
         );
 
         let newId: string | null = null;
@@ -490,23 +508,22 @@ export class RecreateService {
     }
 
     /**
-     * The volume names in the Mounts of the containers this one takes volumes
-     * from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
+     * The Mounts of the containers this one takes volumes from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
      * an inspect fails: `reuseAnonymousVolumes` then falls back to the path rule.
      */
-    private async volumesFromVolumeNames(inspect: Dockerode.ContainerInspectInfo): Promise<Set<string> | null> {
+    private async volumesFromMounts(inspect: Dockerode.ContainerInspectInfo): Promise<SourceMount[] | null> {
         const sources = ((inspect.HostConfig as RawConfig | undefined)?.VolumesFrom as string[] | undefined) ?? [];
         if (sources.length === 0) return null;
-        const names = new Set<string>();
+        const mounts: SourceMount[] = [];
         try {
             for (const source of sources) {
                 const info = await this.docker.inspectContainerRaw(source.replace(/:(ro|rw)$/, ''));
-                for (const mount of info.Mounts ?? []) if (mount.Name) names.add(mount.Name);
+                for (const mount of info.Mounts ?? []) mounts.push({ Name: mount.Name ?? '', Destination: mount.Destination });
             }
         } catch {
             return null;
         }
-        return names;
+        return mounts;
     }
 
     /** The daemon's API version, or null when it cannot be read (treated as an old daemon). */

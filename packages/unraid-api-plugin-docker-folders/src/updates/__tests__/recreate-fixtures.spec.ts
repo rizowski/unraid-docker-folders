@@ -20,7 +20,7 @@ interface Case {
     oldImageConfig: Record<string, unknown> | null;
     newImageConfig: Record<string, unknown> | null;
     image: string;
-    sharedVolumeNames?: string[];
+    sourceMounts?: { Name: string; Destination: string }[];
     expected: Record<string, unknown>;
 }
 
@@ -33,7 +33,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
     });
 
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, false, false, c.sharedVolumeNames ? new Set(c.sharedVolumeNames) : null);
+        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, false, false, c.sourceMounts ?? null);
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
     });
