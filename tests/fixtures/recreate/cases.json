@@ -2011,5 +2011,263 @@
         ]
       }
     }
+  },
+  {
+    "name": "healthcheck: only --health-interval is kept, Test follows the new image",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 5000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v2"
+        ],
+        "Interval": 30000000000
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Interval": 5000000000
+      }
+    }
+  },
+  {
+    "name": "healthcheck: a custom Test is kept with the fields equal to the image's dropped",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "mine"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "CMD",
+          "mine"
+        ]
+      }
+    }
+  },
+  {
+    "name": "healthcheck: equal to the image's is dropped, 0 and unset count as equal",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3,
+          "StartPeriod": 0
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    }
+  },
+  {
+    "name": "healthcheck: user --no-healthcheck is kept",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "newImageConfig": {
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    },
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "NONE"
+        ]
+      }
+    }
+  },
+  {
+    "name": "healthcheck: the image has none, the user's is kept whole",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/app",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "app:latest",
+        "Healthcheck": {
+          "Test": [
+            "CMD-SHELL",
+            "echo v1"
+          ],
+          "Interval": 30000000000,
+          "Timeout": 3000000000,
+          "Retries": 3
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      }
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "app:latest",
+    "expected": {
+      "Image": "app:latest",
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "echo v1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 3000000000,
+        "Retries": 3
+      }
+    }
   }
 ]

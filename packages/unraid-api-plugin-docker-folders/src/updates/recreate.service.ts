@@ -124,7 +124,21 @@ export function userSettingsConfig(
     // Docker does not refill Cmd from the image when an Entrypoint is set, so a
     // kept Entrypoint keeps the Cmd with it, even a Cmd equal to the image's.
     const keepEntrypoint = 'Entrypoint' in out && !sameJson(out.Entrypoint, imageConfig.Entrypoint);
-    for (const field of ['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Healthcheck', 'Shell', 'OnBuild']) {
+    // A healthcheck is merged field by field: `--health-interval` alone gives
+    // {Interval}, and Docker fills Test and the rest from the image. Keep only
+    // the fields that differ from the image's. 0 means unset for the durations.
+    if (isMap(out.Healthcheck)) {
+        const imageHealth = asMap(imageConfig.Healthcheck);
+        const zeroIsUnset = (value: unknown) => (value === 0 ? null : value);
+        const kept = Object.fromEntries(
+            Object.entries(out.Healthcheck).filter(
+                ([key, value]) => !sameJson(zeroIsUnset(value), zeroIsUnset(imageHealth[key])),
+            ),
+        );
+        if (Object.keys(kept).length > 0) out.Healthcheck = kept;
+        else delete out.Healthcheck;
+    }
+    for (const field of ['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Shell', 'OnBuild']) {
         if (field === 'Cmd' && keepEntrypoint) continue;
         if (field in out && sameJson(out[field], imageConfig[field])) delete out[field];
     }

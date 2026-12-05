@@ -2192,7 +2192,22 @@ class DockerClient
     // Docker does not refill Cmd from the image when an Entrypoint is set. So a
     // kept Entrypoint keeps the Cmd with it, even a Cmd equal to the image's.
     $keepEntrypoint = array_key_exists('Entrypoint', $config) && !$same($config['Entrypoint'], $imageConfig['Entrypoint'] ?? null);
-    foreach (['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Healthcheck', 'Shell', 'OnBuild'] as $field) {
+    // A healthcheck is merged field by field: `--health-interval` alone gives
+    // {Interval}, and Docker fills Test and the rest from the image. Keep only
+    // the fields that differ from the image's. 0 means unset for the durations.
+    if (isset($config['Healthcheck']) && is_array($config['Healthcheck'])) {
+      $imageHealth = (array) ($imageConfig['Healthcheck'] ?? []);
+      foreach ($config['Healthcheck'] as $key => $value) {
+        $theirs = $imageHealth[$key] ?? null;
+        if ($same($value === 0 ? null : $value, $theirs === 0 ? null : $theirs)) {
+          unset($config['Healthcheck'][$key]);
+        }
+      }
+      if ($config['Healthcheck'] === []) {
+        unset($config['Healthcheck']);
+      }
+    }
+    foreach (['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Shell', 'OnBuild'] as $field) {
       if ($field === 'Cmd' && $keepEntrypoint) {
         continue;
       }
