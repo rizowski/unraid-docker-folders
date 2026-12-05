@@ -2833,5 +2833,51 @@
       },
       "MacAddress": "02:42:ac:11:00:09"
     }
+  },
+  {
+    "name": "regression: volumes-from source volume at an image-declared path follows the source after it is replaced",
+    "inspect": {
+      "Id": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "Name": "/b",
+      "Config": {
+        "Hostname": "abcdef012345",
+        "Image": "b:latest",
+        "Volumes": {
+          "/data": {}
+        }
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      },
+      "Mounts": [
+        {
+          "Type": "volume",
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/data",
+          "RW": true
+        }
+      ]
+    },
+    "oldImageConfig": {},
+    "newImageConfig": {},
+    "image": "b:latest",
+    "sharedVolumeNames": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "expected": {
+      "Image": "b:latest",
+      "Volumes": {
+        "/data": {}
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge",
+        "VolumesFrom": [
+          "a"
+        ]
+      }
+    }
   }
 ]

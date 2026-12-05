@@ -167,5 +167,31 @@
     "macs": {
       "net_a": "02:42:ac:11:00:03"
     }
+  },
+  {
+    "name": "regression: IPv6-only fixed IP drops an IPv4-derived MAC on Docker < 28",
+    "derivedMacs": true,
+    "inspect": {
+      "Config": {
+        "Image": "app:latest"
+      },
+      "HostConfig": {
+        "NetworkMode": "net_a"
+      },
+      "NetworkSettings": {
+        "Networks": {
+          "net_a": {
+            "IPAMConfig": {
+              "IPv6Address": "fd00::5"
+            },
+            "IPAddress": "172.17.0.4",
+            "MacAddress": "02:42:ac:11:00:04"
+          }
+        }
+      }
+    },
+    "macs": {
+      "net_a": null
+    }
   }
 ]

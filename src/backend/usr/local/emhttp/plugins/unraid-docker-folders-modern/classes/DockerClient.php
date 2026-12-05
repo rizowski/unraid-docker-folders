@@ -2030,7 +2030,9 @@ class DockerClient
         }
       }
       if ($keepMacs && !empty($net['MacAddress'])) {
-        $fixedIp = !empty($net['IPAMConfig']['IPv4Address']) || !empty($net['IPAMConfig']['IPv6Address']);
+        // Only a fixed IPv4 keeps the IPv4-derived MAC valid: with --ip6 alone the
+        // IPv4 still changes on recreate, and the old MAC would follow the old IPv4.
+        $fixedIp = !empty($net['IPAMConfig']['IPv4Address']);
         $derived = $derivedMacs && strtolower((string) $net['MacAddress']) === self::ipDerivedMac((string) ($net['IPAddress'] ?? ''));
         if (!$derived || $fixedIp) {
           $endpoint['MacAddress'] = $net['MacAddress'];
@@ -2248,9 +2250,11 @@ class DockerClient
    * under 64-hex names and nowhere else. Those are not this container's own:
    * Docker resolves them from the source again on every create, so pinning
    * them would freeze the share on the source's volume of today. When
-   * VolumesFrom is set, a volume at a path that is not in Config.Volumes is
-   * skipped. Every volume the container declared itself (`-v /x`, the image's
-   * VOLUME) is in Config.Volumes.
+   * VolumesFrom is set, a volume that belongs to a source container is skipped,
+   * whatever its path: $sharedVolumeNames holds the volume names of the
+   * sources' Mounts. Two images can declare the same VOLUME path, so the path
+   * does not tell. When the sources could not be read ($sharedVolumeNames
+   * null), a volume at a path that is not in Config.Volumes is skipped instead.
    *
    * An anonymous volume at a path the OLD image declared with VOLUME, and the
    * NEW image no longer declares, is dropped: the new image does not want
@@ -2278,7 +2282,7 @@ class DockerClient
    * @param array|null $oldImageConfig inspect Config of the old image
    * @param array|null $newImageConfig inspect Config of the image the new container uses
    */
-  public static function reuseAnonymousVolumes(array $inspect, ?array $oldImageConfig = null, ?array $newImageConfig = null): array
+  public static function reuseAnonymousVolumes(array $inspect, ?array $oldImageConfig = null, ?array $newImageConfig = null, ?array $sharedVolumeNames = null): array
   {
     $removedByImage = [];
     if ($oldImageConfig !== null && $newImageConfig !== null) {
@@ -2317,8 +2321,13 @@ class DockerClient
       if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !preg_match('/^[0-9a-f]{64}$/', $name) || isset($named[$name])) {
         continue;
       }
-      if ($sharedFrom && !array_key_exists($target, $ownVolumes)) {
-        continue;
+      if ($sharedFrom) {
+        $fromSource = $sharedVolumeNames !== null
+          ? in_array($name, $sharedVolumeNames, true)
+          : !array_key_exists($target, $ownVolumes);
+        if ($fromSource) {
+          continue;
+        }
       }
       // A declared mount with an empty Source: fill in the old volume.
       foreach ($mounts as $i => $declared) {
@@ -2351,8 +2360,10 @@ class DockerClient
    * @param bool $endpointMacs true when the endpoints carry the MACs (the
    *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
    *   dropped then, because the primary endpoint has it
+   * @param string[]|null $sharedVolumeNames volume names in the Mounts of the
+   *   VolumesFrom sources, null when unknown (see reuseAnonymousVolumes)
    */
-  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false): array
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, bool $endpointMacs = false, ?array $sharedVolumeNames = null): array
   {
     $config = self::userSettingsConfig(
       $inspect['Config'] ?? [],
@@ -2375,7 +2386,7 @@ class DockerClient
     unset($createBody['HostConfig']['ContainerIDFile']);
 
     // Keep anonymous volumes (and their data) across the recreate.
-    $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig);
+    $mounts = self::reuseAnonymousVolumes($inspect, $oldImageConfig, $newImageConfig, $sharedVolumeNames);
     // Empty means every mount was dropped: the copy of the inspect's own
     // Mounts must go too, or the dropped volume comes back.
     if ($mounts !== []) {
@@ -2402,6 +2413,33 @@ class DockerClient
    * @param string $id Container ID or name
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
+  /**
+   * The volume names in the Mounts of the containers this one takes volumes
+   * from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
+   * one inspect fails: the caller then falls back to the path rule.
+   */
+  private function volumesFromVolumeNames(array $inspect): ?array
+  {
+    $sources = (array) ($inspect['HostConfig']['VolumesFrom'] ?? []);
+    if ($sources === []) {
+      return null;
+    }
+    $names = [];
+    foreach ($sources as $source) {
+      $ref = preg_replace('/:(ro|rw)$/', '', (string) $source);
+      $info = $this->inspectContainerRaw($ref);
+      if (!$info) {
+        return null;
+      }
+      foreach ((array) ($info['Mounts'] ?? []) as $mount) {
+        if (!empty($mount['Name'])) {
+          $names[] = (string) $mount['Name'];
+        }
+      }
+    }
+    return $names;
+  }
+
   public function recreateContainer($id)
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
@@ -2445,7 +2483,7 @@ class DockerClient
     $daemonApi = $this->getDaemonApiVersion();
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
-    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs);
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $keepMacs, $this->volumesFromVolumeNames($inspect));
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.

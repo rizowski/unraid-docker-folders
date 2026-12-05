@@ -41,7 +41,8 @@ final class DockerClientRecreateBodyTest extends TestCase
             $case['oldImageConfig'],
             $case['newImageConfig'],
             $case['image'],
-            false
+            false,
+            $case['sharedVolumeNames'] ?? null
         );
         // PHP cannot tell {} from []: compare the JSON round trip of both.
         $this->assertEquals($case['expected'], json_decode((string) json_encode($body), true));

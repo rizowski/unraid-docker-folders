@@ -82,7 +82,8 @@ export function endpointMacsSupported(apiVersion: string | null | undefined): bo
 function dropsDerivedMac(endpoint: RawConfig, derivedMacs: boolean): boolean {
     if (!derivedMacs) return false;
     const ipam = (endpoint.IPAMConfig ?? {}) as RawConfig;
-    if (ipam.IPv4Address || ipam.IPv6Address) return false;
+    // Only a fixed IPv4 keeps the IPv4-derived MAC valid: with --ip6 alone the IPv4 still changes.
+    if (ipam.IPv4Address) return false;
     return String(endpoint.MacAddress).toLowerCase() === ipDerivedMac(endpoint.IPAddress);
 }
 
@@ -183,9 +184,11 @@ function isPinnedAnonymousMount(mount: RawConfig): boolean {
  *
  * With `--volumes-from`, inspect lists the source's volumes in Mounts too. Those
  * are not this container's own: Docker resolves them from the source on every
- * create, so a volume at a path not in Config.Volumes is skipped when
- * VolumesFrom is set. Pinning it would freeze the share on the source's volume
- * of today.
+ * create, so a volume that belongs to a source is skipped when VolumesFrom is
+ * set, whatever its path (`sharedVolumeNames`: the volume names in the sources'
+ * Mounts; two images can declare the same VOLUME path). Pinning it would freeze
+ * the share on the source's volume of today. With `sharedVolumeNames` null (a
+ * source could not be read), a volume at a path not in Config.Volumes is skipped.
  *
  * The first recreate pins each kept volume into HostConfig.Mounts as
  * `{Type: volume, Source: <64-hex>, Target, ReadOnly?}`. On the next recreate
@@ -202,6 +205,7 @@ export function reuseAnonymousVolumes(
     inspect: RawConfig,
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
+    sharedVolumeNames: ReadonlySet<string> | null = null,
 ): RawConfig[] {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const removedByImage =
@@ -232,7 +236,7 @@ export function reuseAnonymousVolumes(
         const name = String(mount.Name ?? '');
         const target = String(mount.Destination ?? '');
         if (mount.Type !== 'volume' || target === '' || !/^[0-9a-f]{64}$/.test(name) || named.has(name)) continue;
-        if (sharedFrom && !(target in ownVolumes)) continue;
+        if (sharedFrom && (sharedVolumeNames ? sharedVolumeNames.has(name) : !(target in ownVolumes))) continue;
         // A declared mount with an empty Source: fill in the old volume.
         const declared = mounts.find((m) => m.Type === 'volume' && m.Target === target && !m.Source);
         if (declared) {
@@ -269,6 +273,7 @@ export function buildCreateBody(
     newImageConfig: RawConfig | null = null,
     derivedMacs = false,
     endpointMacs = false,
+    sharedVolumeNames: ReadonlySet<string> | null = null,
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -284,7 +289,7 @@ export function buildCreateBody(
     const { ContainerIDFile: _containerIdFile, Mounts: _inspectMounts, ...hostConfigRest } = hostConfig;
 
     // Keep anonymous volumes (and their data) across the recreate.
-    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig);
+    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, oldImageConfig, newImageConfig, sharedVolumeNames);
     const createBody: RawConfig = {
         ...config,
         HostConfig: mounts.length > 0 ? { ...hostConfigRest, Mounts: mounts } : hostConfigRest,
@@ -393,6 +398,7 @@ export class RecreateService {
             newImageConfig,
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),
+            await this.volumesFromVolumeNames(inspect),
         );
 
         let newId: string | null = null;
@@ -481,6 +487,26 @@ export class RecreateService {
         } catch (error) {
             this.logger.warn(`recreate ${stripLeadingSlash(inspect.Name ?? '')}: v1.41 MAC lookup failed: ${String(error)}`);
         }
+    }
+
+    /**
+     * The volume names in the Mounts of the containers this one takes volumes
+     * from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
+     * an inspect fails: `reuseAnonymousVolumes` then falls back to the path rule.
+     */
+    private async volumesFromVolumeNames(inspect: Dockerode.ContainerInspectInfo): Promise<Set<string> | null> {
+        const sources = ((inspect.HostConfig as RawConfig | undefined)?.VolumesFrom as string[] | undefined) ?? [];
+        if (sources.length === 0) return null;
+        const names = new Set<string>();
+        try {
+            for (const source of sources) {
+                const info = await this.docker.inspectContainerRaw(source.replace(/:(ro|rw)$/, ''));
+                for (const mount of info.Mounts ?? []) if (mount.Name) names.add(mount.Name);
+            }
+        } catch {
+            return null;
+        }
+        return names;
     }
 
     /** The daemon's API version, or null when it cannot be read (treated as an old daemon). */
