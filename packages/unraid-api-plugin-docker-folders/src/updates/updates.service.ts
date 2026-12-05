@@ -26,7 +26,8 @@ import {
 import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
-import { orderParentsFirst, type Dependent } from './shared-namespaces.js';
+import { recreateWithDependents, type RecreateOutcome } from './recreate-dependents.js';
+import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
 import { ReleaseNotesService } from './release-notes.service.js';
 import { UpdateLogService } from './update-log.service.js';
@@ -100,18 +101,6 @@ interface ExistingCheck {
     updateAvailable: boolean;
     remoteDigest: string | null;
 }
-
-/** One container recreated, or not, because it joins a recreated parent. */
-export interface DependentResult {
-    /** The id it had before, so a batch that also targets it can skip it. */
-    id: string;
-    name: string;
-    parent: string;
-    success: boolean;
-    error: string | null;
-}
-
-export type RecreateOutcome = RecreateResult & { dependents: DependentResult[] };
 
 export interface PullOptions {
     /** Restrict auto-recreate to these container ids. Omitted matches by image, like PHP's default. */
@@ -1261,87 +1250,13 @@ export class UpdatesService {
     }
 
     /**
-     * Recreate one container, with the update log lines `autoRecreate()` and
-     * `updateContainer()` share — `recreateOneContainer()` in `config.php`.
-     * `error` is never null on failure: it defaults to 'Unknown error' the
-     * same way PHP's caller-side `$result['error'] ?? 'Unknown error'` did,
-     * so every caller can use it directly in a message.
-     *
-     * Containers that join this one's namespaces hold its old id, so once this
-     * recreate succeeds each is recreated too, running or stopped, and joins
-     * the new one by name. A stopped one is recreated and left stopped. A
-     * dependent that fails rolls back on its own and does not change this
-     * result: the parent is updated either way, and the failure is listed in
-     * `dependents`, with the id the dependent had, so a batch that also
-     * targets it can skip it.
-     *
-     * `parentRenames` is old id => name of the parents recreated above this one.
+     * Recreate one container and the ones that join its namespaces
+     * (`recreateOneContainer()` in `config.php`), with the update log lines
+     * `autoRecreate()` and `updateContainer()` share. See
+     * `recreateWithDependents()`.
      */
-    private async runRecreate(
-        name: string,
-        id: string,
-        parentRenames: Record<string, string> = {}
-    ): Promise<RecreateOutcome> {
-        // Look before the recreate: a container that shares this one's PID
-        // namespace dies when this one stops, so its running state is only
-        // true beforehand.
-        const old = await this.recreate.inspectOrNull(id);
-        let found: Dependent[] = [];
-        let lookupError: string | null = null;
-        if (old?.Id) {
-            try {
-                found = (await this.recreate.findDependents([{ id: old.Id, name }]))[old.Id] ?? [];
-            } catch (error) {
-                lookupError = errorMessage(error);
-            }
-        }
-
-        this.updateLog.log(`RECREATE Starting recreate for ${name} (${id})`);
-        const result = await this.recreate.recreateContainer(id, parentRenames);
-        if (!result.success) {
-            const error = result.error ?? 'Unknown error';
-            this.updateLog.log(`RECREATE FAIL ${name}: ${error}`);
-            return { ...result, error, dependents: [] };
-        }
-        this.updateLog.log(`RECREATE OK ${name} -> new ID ${result.newId}`);
-
-        const dependents: DependentResult[] = [];
-        if (lookupError !== null) {
-            // The parent is done. Say why its dependents were not looked at.
-            this.updateLog.log(`RECREATE WARN ${name}: dependents lookup failed: ${lookupError}`);
-            dependents.push({
-                id: '',
-                name: '',
-                parent: name,
-                success: false,
-                error: `Could not look for containers that depend on it: ${lookupError}`,
-            });
-        }
-        for (const child of found) {
-            this.updateLog.log(
-                `RECREATE Dependent ${child.name} of ${name} (${child.running ? 'running' : 'stopped'})`
-            );
-            const sub = await this.runRecreate(child.name, child.id, { [old!.Id]: name, ...parentRenames });
-            let success = sub.success;
-            let error = sub.error;
-            if (success && child.running) {
-                // It was running, but a PID-namespace child died with its
-                // parent, so the recreate saw it stopped and left the new one
-                // stopped.
-                const now = await this.recreate.inspectOrNull(sub.newId ?? '');
-                if (now?.State?.Running !== true) {
-                    try {
-                        await this.recreate.startContainer(sub.newId ?? '');
-                    } catch (startError) {
-                        success = false;
-                        error = `Recreated ${child.name}, but it did not start: ${errorMessage(startError)}`;
-                    }
-                }
-            }
-            dependents.push({ id: child.id, name: child.name, parent: name, success, error });
-            dependents.push(...sub.dependents);
-        }
-        return { ...result, dependents };
+    private runRecreate(name: string, id: string): Promise<RecreateOutcome> {
+        return recreateWithDependents(this.recreate, (line) => this.updateLog.log(line), name, id);
     }
 
     /**

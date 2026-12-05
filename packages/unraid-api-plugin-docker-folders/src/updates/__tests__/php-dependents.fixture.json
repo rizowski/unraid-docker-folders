@@ -1,0 +1,1444 @@
+{
+    "parseSharedModes": [
+        {
+            "extraParams": "--net=container:vpn",
+            "modes": {
+                "NetworkMode": "vpn"
+            }
+        },
+        {
+            "extraParams": "--network container:vpn --ipc=container:db",
+            "modes": {
+                "NetworkMode": "vpn",
+                "IpcMode": "db"
+            }
+        },
+        {
+            "extraParams": "--pid=container:app.1 --cpus=2",
+            "modes": {
+                "PidMode": "app.1"
+            }
+        },
+        {
+            "extraParams": "--net=host",
+            "modes": {}
+        },
+        {
+            "extraParams": "--net=container:a --net=container:b",
+            "modes": {
+                "NetworkMode": "b"
+            }
+        },
+        {
+            "extraParams": "--restart=always --network=container:gluetun-1 --pid container:x_y",
+            "modes": {
+                "NetworkMode": "gluetun-1",
+                "PidMode": "x_y"
+            }
+        },
+        {
+            "extraParams": "",
+            "modes": {}
+        }
+    ],
+    "plan": [
+        {
+            "name": "no shared modes",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "bridge"
+                }
+            },
+            "known": {},
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": null
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "parent still there by id",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                }
+            },
+            "known": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/vpn"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:vpn"
+                },
+                "error": null
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "parent still there by name",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "PidMode": "container:vpn"
+                }
+            },
+            "known": {
+                "vpn": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/vpn"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {
+                    "PidMode": "container:vpn"
+                },
+                "error": null
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "all three fields",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "IpcMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "PidMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                }
+            },
+            "known": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/vpn"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:vpn",
+                    "IpcMode": "container:vpn",
+                    "PidMode": "container:vpn"
+                },
+                "error": null
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "empty ref",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:"
+                }
+            },
+            "known": {},
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container , which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "ref resolves to the child itself",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:self"
+                }
+            },
+            "known": {
+                "self": {
+                    "Id": "cccc",
+                    "Name": "/me"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container self, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "stale id, template names the parent",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {
+                "vpn": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/vpn"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {
+                "NetworkMode": "vpn"
+            },
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:vpn"
+                },
+                "error": null
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "stale id, template parent is gone too",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [],
+            "templateModes": {
+                "NetworkMode": "vpn"
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "stale id, compose depends_on finds one",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:stack-vpn-1"
+                },
+                "error": null
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ]
+        },
+        {
+            "name": "stale id, compose finds two",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "a"
+                },
+                {
+                    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "name": "b"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ]
+        },
+        {
+            "name": "stale id, compose finds only itself",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "cccc",
+                    "name": "me"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ]
+        },
+        {
+            "name": "stale id, depends_on names two services",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true,db:service_healthy:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "x"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "stale id, no labels, no template",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "IpcMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "IpcMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "one field fine, another stale",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "PidMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/vpn"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "PidMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "parent inspect without a name",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": []
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                }
+            },
+            "known": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": ""
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container pppppppppppp, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        }
+    ],
+    "dependentsByParent": [
+        {
+            "name": "by id, by name, ipc, unrelated",
+            "parents": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/by-id",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/by-name",
+                    "HostConfig": {
+                        "NetworkMode": "bridge",
+                        "PidMode": "container:parent"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cc",
+                    "Name": "/ipc",
+                    "HostConfig": {
+                        "IpcMode": "container:parent"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "dd",
+                    "Name": "/other",
+                    "HostConfig": {
+                        "NetworkMode": "container:someone-else"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "ee",
+                    "Name": "/plain",
+                    "HostConfig": {
+                        "NetworkMode": "bridge"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "by-id",
+                        "running": true
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "by-name",
+                        "running": true
+                    },
+                    {
+                        "id": "cc",
+                        "name": "ipc",
+                        "running": true
+                    }
+                ]
+            }
+        },
+        {
+            "name": "running and stopped",
+            "parents": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/up",
+                    "HostConfig": {
+                        "NetworkMode": "container:parent"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/down",
+                    "HostConfig": {
+                        "NetworkMode": "container:parent"
+                    },
+                    "State": {
+                        "Running": false
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "up",
+                        "running": true
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "down",
+                        "running": false
+                    }
+                ]
+            }
+        },
+        {
+            "name": "two parents, child of each, one joins both",
+            "parents": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "p1"
+                },
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "p2"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/p1",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/p2",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/c1",
+                    "HostConfig": {
+                        "NetworkMode": "container:p1"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/c2",
+                    "HostConfig": {
+                        "NetworkMode": "container:p1",
+                        "PidMode": "container:p2"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "c1",
+                        "running": true
+                    },
+                    {
+                        "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                        "name": "c2",
+                        "running": true
+                    }
+                ],
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+                    {
+                        "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                        "name": "c2",
+                        "running": true
+                    }
+                ]
+            }
+        },
+        {
+            "name": "a parent that joins another parent",
+            "parents": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "p1"
+                },
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "p2"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/p1",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/p2",
+                    "HostConfig": {
+                        "NetworkMode": "container:p1"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "p2",
+                        "running": true
+                    }
+                ],
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": []
+            }
+        },
+        {
+            "name": "nothing joins",
+            "parents": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/plain",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": []
+            }
+        }
+    ],
+    "orderParentsFirst": [
+        {
+            "name": "child listed before its parent",
+            "targets": [
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "child"
+                },
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                },
+                {
+                    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "name": "other"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/child",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/other",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/grandchild",
+                    "HostConfig": {
+                        "PidMode": "container:child"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": [
+                "parent",
+                "other",
+                "child"
+            ]
+        },
+        {
+            "name": "parent already first",
+            "targets": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                },
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "child"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/child",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/other",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/grandchild",
+                    "HostConfig": {
+                        "PidMode": "container:child"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": [
+                "parent",
+                "child"
+            ]
+        },
+        {
+            "name": "chain of three, reversed",
+            "targets": [
+                {
+                    "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "name": "grandchild"
+                },
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "child"
+                },
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/child",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/other",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/grandchild",
+                    "HostConfig": {
+                        "PidMode": "container:child"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": [
+                "parent",
+                "grandchild",
+                "child"
+            ]
+        },
+        {
+            "name": "unrelated keep their order",
+            "targets": [
+                {
+                    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "name": "other"
+                },
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "parent"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/child",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/other",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/grandchild",
+                    "HostConfig": {
+                        "PidMode": "container:child"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": [
+                "other",
+                "parent"
+            ]
+        },
+        {
+            "name": "one target",
+            "targets": [
+                {
+                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "child"
+                }
+            ],
+            "inspects": [
+                {
+                    "Id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "Name": "/parent",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Name": "/child",
+                    "HostConfig": {
+                        "NetworkMode": "container:pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/other",
+                    "HostConfig": [],
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                },
+                {
+                    "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "Name": "/grandchild",
+                    "HostConfig": {
+                        "PidMode": "container:child"
+                    },
+                    "State": {
+                        "Running": true
+                    },
+                    "Config": {
+                        "Labels": []
+                    }
+                }
+            ],
+            "expected": [
+                "child"
+            ]
+        }
+    ],
+    "recreateOne": [
+        {
+            "name": "running and stopped dependents",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "a",
+                        "running": true
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "b",
+                        "running": false
+                    }
+                ]
+            },
+            "fail": [],
+            "dead": [],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "a",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "b",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    }
+                ],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "started": [],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {},
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    },
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    }
+                }
+            }
+        },
+        {
+            "name": "a failed dependent does not fail the parent or stop the next",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "a",
+                        "running": true
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "b",
+                        "running": true
+                    }
+                ]
+            },
+            "fail": [
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "dead": [],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "a",
+                        "parent": "parent",
+                        "success": false,
+                        "error": "boom aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "b",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    }
+                ],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "started": [],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {},
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    },
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    }
+                }
+            }
+        },
+        {
+            "name": "a failed parent leaves its dependents alone",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "a",
+                        "running": true
+                    }
+                ]
+            },
+            "fail": [
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+            ],
+            "dead": [],
+            "expected": {
+                "success": false,
+                "error": "boom pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "newId": null,
+                "dependents": [],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                ],
+                "started": [],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {}
+                }
+            }
+        },
+        {
+            "name": "a dependent that died with its parent is started again",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "pidchild",
+                        "running": true
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "quiet",
+                        "running": false
+                    }
+                ]
+            },
+            "fail": [],
+            "dead": [
+                "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "new-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "pidchild",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "quiet",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    }
+                ],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "started": [
+                    "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {},
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    },
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    }
+                }
+            }
+        },
+        {
+            "name": "a dependent that recreated but did not start",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "pidchild",
+                        "running": true
+                    }
+                ]
+            },
+            "fail": [
+                "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "dead": [
+                "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "pidchild",
+                        "parent": "parent",
+                        "success": false,
+                        "error": "Recreated pidchild, but it did not start: cannot start"
+                    }
+                ],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ],
+                "started": [
+                    "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {},
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    }
+                }
+            }
+        },
+        {
+            "name": "a grandchild is recreated on the new child",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {
+                "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "child",
+                        "running": true
+                    }
+                ],
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "grandchild",
+                        "running": true
+                    }
+                ]
+            },
+            "fail": [],
+            "dead": [],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [
+                    {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "child",
+                        "parent": "parent",
+                        "success": true,
+                        "error": null
+                    },
+                    {
+                        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "name": "grandchild",
+                        "parent": "child",
+                        "success": true,
+                        "error": null
+                    }
+                ],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "started": [],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {},
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    },
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "child",
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                    }
+                }
+            }
+        },
+        {
+            "name": "no dependents",
+            "parentId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "dependents": {},
+            "fail": [],
+            "dead": [],
+            "expected": {
+                "success": true,
+                "error": null,
+                "newId": "new-pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "dependents": [],
+                "recreated": [
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+                ],
+                "started": [],
+                "renames": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {}
+                }
+            }
+        }
+    ]
+}
