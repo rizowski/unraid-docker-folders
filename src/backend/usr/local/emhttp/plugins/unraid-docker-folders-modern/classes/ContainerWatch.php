@@ -22,7 +22,7 @@
  *   behind it is dead. Only a port seen listening during this run counts,
  *   so a port the app never opens does not raise a flag that never clears.
  * - A host port the container asks for that Docker has not published. After
- *   the fix the database ran with no network, and 5432 was gone. Only
+ *   the repair on that server the database ran with no network, and 5432 was gone. Only
  *   on a network that publishes ports at all: macvlan, ipvlan, host and none
  *   keep the bindings but never publish them (AdoptBuilder::UNPUBLISHED_PORT_DRIVERS).
  *
