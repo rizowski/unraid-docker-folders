@@ -2083,12 +2083,12 @@ class DockerClient
     return is_array($info) && isset($info['Config']) && is_array($info['Config']) ? $info['Config'] : null;
   }
 
-  /** First API version that honors EndpointSettings.MacAddress on create and connect. */
+  /** First API version that honors EndpointSettings.MacAddress on create (`network connect` ignores it at any version). */
   const ENDPOINT_MAC_API_VERSION = '1.44';
 
   /**
    * Whether a daemon reporting $apiVersion (the bare number from GET /version,
-   * e.g. "1.52") keeps an endpoint's MacAddress on create and connect.
+   * e.g. "1.52") keeps an endpoint's MacAddress on create. `network connect` ignores it at any version.
    */
   public static function endpointMacsSupported(?string $apiVersion): bool
   {
