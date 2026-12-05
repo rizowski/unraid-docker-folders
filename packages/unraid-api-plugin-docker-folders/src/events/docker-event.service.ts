@@ -18,9 +18,6 @@ import { EventBusService } from './event-bus.service.js';
  * change a user wants to see. Docker reports it as `health_status: healthy`,
  * so the match is on the prefix.
  */
-/** The only actions a never-started volume probe produces. */
-const PROBE_ACTIONS = ['create', 'destroy'];
-
 const WATCHED_ACTIONS = [
     'create',
     'destroy',
@@ -134,15 +131,14 @@ export class DockerEventService implements OnModuleInit, OnModuleDestroy {
             if (line.trim() === '') continue;
             try {
                 const event = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
-                // A volume probe of a recreate is no container of the user's.
-                // An event carries no state, so only the actions a never-started
-                // probe produces (create, destroy) are dropped; a start, die or
-                // health event of a running container with such a name is real.
-                const attributes = event.Actor?.Attributes;
-                const name = (event.Action ?? '').split(':')[0].trim();
-                if (attributes && PROBE_ACTIONS.includes(name) && isProbeShaped({ Names: [attributes.name ?? ''], Labels: attributes })) continue;
                 // The prefix, because Docker writes `health_status: healthy`.
                 const action = (event.Action ?? 'event').split(':')[0].trim();
+                // A volume probe of a recreate is no container of the user's.
+                // An event carries no state, so only its `create` is dropped.
+                // A destroy passes (the refetch absorbs it), and so does any
+                // other action of a container with such a name.
+                const attributes = event.Actor?.Attributes;
+                if (action === 'create' && attributes && isProbeShaped({ Names: [attributes.name ?? ''], Labels: attributes })) continue;
                 this.schedule(action);
             } catch {
                 // A line we cannot read is not worth failing the stream over.

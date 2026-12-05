@@ -18,12 +18,14 @@ const all = [
     listed('labelled-created', 'real-created', { 'net.dfm.probe': '1' }, 'created'),
     listed('started', 'app-dfm-probe-000000000009', RUN, 'running'),
     listed('no-run-label', 'app-dfm-probe-000000000008', {}, 'created'),
+    listed('exited-probe', 'app-dfm-probe-000000000010', RUN, 'exited'),
+    listed('exited-old-form', 'app-dfm-probe-1700000001', {}, 'exited'),
 ];
 
 describe('listWithoutProbes', () => {
-    it('hides a volume probe, and only by the strict rule, from every ordinary list', async () => {
+    it('hides a volume probe, and only by the rule, from every ordinary list', async () => {
         const list = await listWithoutProbes(async () => all, { all: true });
-        expect(list.map((c) => c.Id)).toEqual(['a', 'labelled', 'labelled-created', 'started', 'no-run-label']);
+        expect(list.map((c) => c.Id)).toEqual(['a', 'labelled', 'labelled-created', 'started', 'no-run-label', 'exited-old-form']);
     });
 
     it('hides a probe from a list that filters on a label', async () => {

@@ -2241,6 +2241,9 @@ class DockerClient
   /** Seconds the one best-effort probe removal may take. A removal that is still running past it finishes in the daemon on its own. */
   const PROBE_REMOVE_TIMEOUT = 10;
 
+  /** Seconds the sweep gives each removal: one attempt, so a stuck probe never holds up an update for long. */
+  const PROBE_SWEEP_REMOVE_TIMEOUT = 2;
+
   /** Seconds to wait before the by-name lookup is tried once more. */
   protected float $probeLookupRetryDelay = 1.0;
 
@@ -2392,24 +2395,23 @@ class DockerClient
   }
 
   /**
-   * Whether a Docker list entry is a volume probe: a container in a state a
-   * never-started probe can be in (`created`, or `removing` / `dead` after a
-   * failed delete; an `exited` container of the user's is no probe) AND either this release's probe (name ends in
-   * `-dfm-probe-<12 digits>` and it carries PROBE_RUN_LABEL) or one the earlier
-   * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
+   * Whether a Docker list entry is a volume probe. Two forms:
+   * A. this release's probe: name ends in `-dfm-probe-<12 digits>`, it carries
+   *    PROBE_RUN_LABEL (ours), and its state is anything but running, paused or
+   *    restarting. A probe that was started and exited stays a probe.
+   * B. the earlier release's probe: name ends in `-dfm-probe-<10 digits>`, no
+   *    probe label at all, and state `created` only (it was never started).
    * A real container that merely carries a label is no probe.
    */
   public static function isProbeContainer(array $c): bool
   {
-    if (!in_array($c['State'] ?? '', ['created', 'removing', 'dead'], true)) {
-      return false;
-    }
+    $state = (string) ($c['State'] ?? '');
     $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
     $labels = (array) ($c['Labels'] ?? []);
     if (preg_match('/-dfm-probe-\d{12}$/', $name) === 1) {
-      return array_key_exists(self::PROBE_RUN_LABEL, $labels);
+      return array_key_exists(self::PROBE_RUN_LABEL, $labels) && !in_array($state, ['running', 'paused', 'restarting'], true);
     }
-    return preg_match('/-dfm-probe-\d{10}$/', $name) === 1
+    return $state === 'created' && preg_match('/-dfm-probe-\d{10}$/', $name) === 1
       && !array_key_exists(self::PROBE_LABEL, $labels) && !array_key_exists(self::PROBE_RUN_LABEL, $labels);
   }
 
@@ -2658,9 +2660,9 @@ class DockerClient
    * deleting, a 409) is only logged with its real text. A 404 means it is gone.
    * A probe that stays is swept by a later recreate.
    */
-  private function removeProbeBestEffort(string $id, string $name): void
+  private function removeProbeBestEffort(string $id, string $name, int $timeout = self::PROBE_REMOVE_TIMEOUT): void
   {
-    if ($this->removeContainer($id, true, true, self::PROBE_REMOVE_TIMEOUT) || $this->lastErrorCode === 404) {
+    if ($this->removeContainer($id, true, true, $timeout) || $this->lastErrorCode === 404) {
       return;
     }
     error_log("Could not remove the volume probe container {$name}, a later recreate sweeps it: " . $this->lastError);
@@ -2711,43 +2713,24 @@ class DockerClient
     }
   }
 
-  /** Ids of the probes a sweep already tried to remove in this process, so a probe that cannot be deleted costs one attempt, not one per update. */
-  private static array $sweptProbeIds = [];
-
-  /** Forget the probes already attempted (tests). */
-  public static function resetSweptProbes(): void
-  {
-    self::$sweptProbeIds = [];
-  }
-
   /**
    * Remove the probes an earlier recreate left behind (a create that finished
-   * after the client gave up, a process that died): the `created` and `dead`
-   * containers isProbeContainer accepts that are older than
-   * PROBE_SWEEP_MIN_AGE. A `removing` one is already being deleted. A younger
-   * one may belong to a recreate running right now. One attempt per probe in
-   * this process, no waiting: an id that was tried is skipped until it is gone
-   * from the list.
+   * after the client gave up, a process that died): the probes isProbeContainer
+   * accepts that are older than PROBE_SWEEP_MIN_AGE, except one in state
+   * `removing`, which the daemon is already deleting. A younger one may belong
+   * to a recreate running right now. One attempt per probe per call, each with
+   * a PROBE_SWEEP_REMOVE_TIMEOUT limit. It never throws, so a failure never
+   * fails the update, and the next update tries again.
    */
   public function sweepProbes(?int $now = null): void
   {
     $now ??= time();
-    $candidates = $this->listProbeCandidates();
-    if ($candidates === null) {
-      return;
-    }
-    self::$sweptProbeIds = array_intersect_key(self::$sweptProbeIds, array_flip(array_map(fn($c) => (string) ($c['Id'] ?? ''), $candidates)));
-    foreach ($candidates as $found) {
-      $id = (string) ($found['Id'] ?? '');
+    foreach ($this->listProbeCandidates() ?? [] as $found) {
       $created = (int) ($found['Created'] ?? 0);
-      if (!in_array($found['State'] ?? '', ['created', 'dead'], true) || isset(self::$sweptProbeIds[$id])) {
+      if (($found['State'] ?? '') === 'removing' || $created <= 0 || $now - $created < self::PROBE_SWEEP_MIN_AGE) {
         continue;
       }
-      if ($created <= 0 || $now - $created < self::PROBE_SWEEP_MIN_AGE) {
-        continue;
-      }
-      self::$sweptProbeIds[$id] = true;
-      $this->removeProbeBestEffort($id, ltrim((string) ($found['Names'][0] ?? ''), '/'));
+      $this->removeProbeBestEffort((string) ($found['Id'] ?? ''), ltrim((string) ($found['Names'][0] ?? ''), '/'), self::PROBE_SWEEP_REMOVE_TIMEOUT);
     }
   }
 

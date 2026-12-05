@@ -470,7 +470,7 @@ export class RecreateService {
     private readonly logger = new Logger(RecreateService.name);
 
     /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
-    probeWait = { removeTimeoutMs: 10_000, lookupRetryMs: 1_000 };
+    probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
 
     constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
 
@@ -675,11 +675,11 @@ export class RecreateService {
      * text. A 404 means it is gone. A probe that stays is swept by a later
      * recreate.
      */
-    private async removeProbeBestEffort(id: string, name: string): Promise<void> {
+    private async removeProbeBestEffort(id: string, name: string, timeoutMs: number = this.probeWait.removeTimeoutMs): Promise<void> {
         let timer: NodeJS.Timeout | undefined;
         try {
             const timeout = new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error(`Operation timed out after ${this.probeWait.removeTimeoutMs} milliseconds`)), this.probeWait.removeTimeoutMs);
+                timer = setTimeout(() => reject(new Error(`Operation timed out after ${timeoutMs} milliseconds`)), timeoutMs);
             });
             await Promise.race([this.docker.getContainer(id).remove({ force: true, v: true }), timeout]);
         } catch (error) {
@@ -720,28 +720,21 @@ export class RecreateService {
         }
     }
 
-    /** Ids of the probes a sweep already tried to remove, so one that cannot be deleted costs one attempt, not one per update. */
-    private readonly sweptProbeIds = new Set<string>();
-
     /**
      * Remove the probes an earlier recreate left behind (a create that
-     * finished after the client gave up, a process that died): the `created`
-     * and `dead` containers `isProbeContainer` accepts that are older than ten
-     * minutes. A `removing` one is already being deleted. A younger one may
-     * belong to a recreate running right now. One attempt per probe while the
-     * process runs, no waiting: a tried id is skipped until it is gone from the list.
+     * finished after the client gave up, a process that died): the probes
+     * `isProbeContainer` accepts that are older than ten minutes, except one in
+     * state `removing`, which the daemon is already deleting. A younger one may
+     * belong to a recreate running right now. One attempt per probe per call,
+     * each limited to `sweepRemoveTimeoutMs`. It never throws, so a failure
+     * never fails the update, and the next update tries again.
      */
     async sweepProbes(nowSeconds: number = Math.floor(Date.now() / 1000)): Promise<void> {
         try {
-            const probes = await this.listProbes();
-            const listed = new Set(probes.map((p) => p.id));
-            for (const id of this.sweptProbeIds) if (!listed.has(id)) this.sweptProbeIds.delete(id);
-            for (const probe of probes) {
-                if (probe.state !== 'created' && probe.state !== 'dead') continue;
-                if (this.sweptProbeIds.has(probe.id)) continue;
+            for (const probe of await this.listProbes()) {
+                if (probe.state === 'removing') continue;
                 if (probe.created <= 0 || nowSeconds - probe.created < PROBE_SWEEP_MIN_AGE_SECONDS) continue;
-                this.sweptProbeIds.add(probe.id);
-                await this.removeProbeBestEffort(probe.id, probe.name);
+                await this.removeProbeBestEffort(probe.id, probe.name, this.probeWait.sweepRemoveTimeoutMs);
             }
         } catch (error) {
             this.logger.warn(`Could not look for old volume probe containers: ${errorMessage(error)}`);

@@ -94,7 +94,7 @@ describe('DockerEventService', () => {
         service.onModuleDestroy();
     });
 
-    it('ignores the events of a volume probe', async () => {
+    it('skips the create of a volume probe but publishes its destroy', async () => {
         const docker = fakeDocker();
         const events = fakeEvents();
         const service = new DockerEventService(docker.client, events);
@@ -103,15 +103,15 @@ describe('DockerEventService', () => {
 
         const probe = { name: 'app-dfm-probe-000000000001', 'net.dfm.probe': '1', 'net.dfm.probe.run': '000000000001' };
         docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: probe } })}\n`);
-        docker.current().write(`${JSON.stringify({ Action: 'destroy', Actor: { Attributes: probe } })}\n`);
         // The earlier release's probe: a 10 digit name and no label.
         docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: { name: 'app-dfm-probe-1700000000' } } })}\n`);
         await vi.advanceTimersByTimeAsync(1000);
         expect(events.publish).not.toHaveBeenCalled();
 
-        docker.current().write(`${JSON.stringify({ Action: 'start', Actor: { Attributes: { name: 'app' } } })}\n`);
+        docker.current().write(`${JSON.stringify({ Action: 'destroy', Actor: { Attributes: probe } })}\n`);
         await vi.advanceTimersByTimeAsync(1000);
-        expect(events.publish).toHaveBeenCalledWith('container', 'start');
+        expect(events.publish).toHaveBeenCalledTimes(1);
+        expect(events.publish).toHaveBeenCalledWith('container', 'destroy');
 
         service.onModuleDestroy();
     });

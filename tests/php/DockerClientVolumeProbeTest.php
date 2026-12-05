@@ -95,11 +95,6 @@ final class ProbeFakeClient extends DockerClient
 final class DockerClientVolumeProbeTest extends TestCase
 {
     private const HEX_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-    protected function setUp(): void
-    {
-        DockerClient::resetSweptProbes();
-    }
-
     private const HEX_D = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
 
     #[Test]
@@ -385,7 +380,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     }
 
     #[Test]
-    public function theSweepRemovesOnlyOldNeverStartedProbesByTheStrictRule(): void
+    public function theSweepRemovesOnlyOldProbesByTheRule(): void
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
@@ -402,38 +397,58 @@ final class DockerClientVolumeProbeTest extends TestCase
             self::entry('stuck-dead', 'app-dfm-probe-000000000007', 'dead', $run, $now - 601),
             self::entry('paused', 'app-dfm-probe-000000000008', 'paused', $run, $now - 601),
             self::entry('restarting', 'app-dfm-probe-000000000009', 'restarting', $run, $now - 601),
+            self::entry('exited-probe', 'app-dfm-probe-000000000011', 'exited', $run, $now - 601),
+            self::entry('exited-old-form', 'app-dfm-probe-1700000001', 'exited', [], $now - 601),
         ];
         $c->sweepProbes($now);
-        $this->assertSame(['old-a', 'old-release', 'stuck-dead'], $c->removedIds);
-        $this->assertCount(3, $c->removeTimeouts);
+        $this->assertSame(['old-a', 'old-release', 'stuck-dead', 'exited-probe'], $c->removedIds);
+        $this->assertSame([2, 2, 2, 2], $c->removeTimeouts);
     }
 
     #[Test]
-    public function aProbeTheSweepAlreadyTriedIsNotRetriedInThisProcessUntilItIsGone(): void
+    public function aRemovingProbeIsNotSwept(): void
     {
-        DockerClient::resetSweptProbes();
+        $c = new ProbeFakeClient();
+        $now = 1700001000;
+        $c->listing = [self::entry('going', 'app-dfm-probe-000000000001', 'removing', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->sweepProbes($now);
+        $this->assertSame([], $c->removedIds);
+    }
+
+    #[Test]
+    public function aFailedSweepRemovalNeverThrowsAndTheNextSweepTriesAgain(): void
+    {
         $c = new ProbeFakeClient();
         $now = 1700001000;
         $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe.run' => 'x'], $now - 700)];
-        $c->removeScript = [500, 500];
+        $c->removeScript = [500, 'timeout'];
         $this->logOf(function () use ($c, $now) {
             $c->sweepProbes($now);
             $c->sweepProbes($now);
         });
-        $this->assertSame(['stuck'], $c->removedIds);
-        $c->listing = [];
-        $c->sweepProbes($now);
-        $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe.run' => 'x'], $now - 700)];
-        $this->logOf(fn() => $c->sweepProbes($now));
         $this->assertSame(['stuck', 'stuck'], $c->removedIds);
     }
 
     #[Test]
-    public function anExitedContainerOfTheUsersWithAProbeShapedNameIsNoProbe(): void
+    public function theProbeRuleIsSettled(): void
     {
-        $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', 'exited', [])));
-        $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', 'exited', ['net.dfm.probe.run' => '1'])));
+        $run = ['net.dfm.probe.run' => '1'];
+        foreach (['created', 'exited', 'removing', 'dead'] as $state) {
+            $this->assertTrue(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', $state, $run)), $state);
+        }
+        foreach (['running', 'paused', 'restarting'] as $state) {
+            $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', $state, $run)), $state);
+        }
         $this->assertTrue(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', 'created', [])));
+        foreach (['exited', 'running', 'removing', 'dead'] as $state) {
+            $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', $state, [])), $state);
+        }
+        $list = [
+            self::entry('exited-probe', 'app-dfm-probe-000000000001', 'exited', $run),
+            self::entry('exited-old-form', 'app-dfm-probe-1700000001', 'exited', []),
+            self::entry('running-probe', 'app-dfm-probe-000000000002', 'running', $run),
+        ];
+        $this->assertSame(['exited-old-form', 'running-probe'], array_column(DockerClient::withoutProbes($list), 'Id'));
     }
 
     #[Test]

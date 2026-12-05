@@ -50,6 +50,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     let failList: Error | null = null;
     const listCalls: unknown[] = [];
     const sweepRemoved: string[] = [];
+    let failSweepRemove = false;
     let imageConfig: Record<string, unknown> | null = null;
     const probeBodies: Record<string, unknown>[] = [];
 
@@ -68,6 +69,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         remove: async (options: { force: boolean; v?: boolean }) => {
             if (id.startsWith('stale-')) {
                 sweepRemoved.push(id);
+                if (failSweepRemove) throw new Error('HTTP 500');
                 return;
             }
             if (id === PROBE_ID) {
@@ -159,6 +161,9 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         listProbes: (probes: ListedProbe[]) => {
             listedProbes = probes;
         },
+        failSweepRemove: (fail: boolean) => {
+            failSweepRemove = fail;
+        },
         failList: (error: Error) => {
             failList = error;
         },
@@ -212,7 +217,7 @@ describe('RecreateService', () => {
     function build(inspect: Dockerode.ContainerInspectInfo) {
         docker = fakeLifecycleClient(inspect);
         service = new RecreateService(docker.client);
-        service.probeWait = { removeTimeoutMs: 30, lookupRetryMs: 0 };
+        service.probeWait = { removeTimeoutMs: 30, sweepRemoveTimeoutMs: 30, lookupRetryMs: 0 };
     }
 
     beforeEach(() => {
@@ -518,7 +523,7 @@ describe('RecreateService', () => {
             expect((docker.probeBodies[1].Labels as Record<string, string>)['net.dfm.probe.run']).not.toBe(label);
         });
 
-        it('the sweep removes only old, never started probes by the strict rule, one attempt each', async () => {
+        it('the sweep removes old probes by the rule, one attempt each', async () => {
             const now = 1_700_001_000;
             docker.listProbes([
                 entry('stale-mine', 'myapp-dfm-probe-000000000001', 'created', RUN_LABELS, now - 601),
@@ -532,25 +537,21 @@ describe('RecreateService', () => {
                 entry('stale-dead', 'myapp-dfm-probe-000000000007', 'dead', RUN_LABELS, now - 601),
                 entry('stale-paused', 'myapp-dfm-probe-000000000008', 'paused', RUN_LABELS, now - 601),
                 entry('stale-restarting', 'myapp-dfm-probe-000000000009', 'restarting', RUN_LABELS, now - 601),
+                entry('stale-exited', 'myapp-dfm-probe-000000000011', 'exited', RUN_LABELS, now - 601),
+                entry('stale-old-exited', 'myapp-dfm-probe-1700000001', 'exited', {}, now - 601),
             ]);
 
             await service.sweepProbes(now);
 
-            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release', 'stale-dead']);
+            expect(docker.sweepRemoved).toEqual(['stale-mine', 'stale-old-release', 'stale-dead', 'stale-exited']);
         });
 
-        it('a probe the sweep already tried is not retried until it is gone from the list', async () => {
+        it('a sweep removal that fails does not fail the update, and the next update tries again', async () => {
             const warn = warnings();
-            const stuck = entry('stale-stuck', 'myapp-dfm-probe-000000000001', 'dead', RUN_LABELS, 1);
-            docker.listProbes([stuck]);
-            await service.sweepProbes(1_700_001_000);
-            await service.sweepProbes(1_700_001_000);
-            expect(docker.sweepRemoved).toEqual(['stale-stuck']);
-
-            docker.listProbes([]);
-            await service.sweepProbes(1_700_001_000);
-            docker.listProbes([stuck]);
-            await service.sweepProbes(1_700_001_000);
+            docker.failSweepRemove(true);
+            docker.listProbes([entry('stale-stuck', 'myapp-dfm-probe-000000000001', 'dead', RUN_LABELS, 1)]);
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
+            expect((await service.recreateContainer(OLD_ID)).success).toBe(true);
             expect(docker.sweepRemoved).toEqual(['stale-stuck', 'stale-stuck']);
             warn.mockRestore();
         });
