@@ -42,6 +42,7 @@ interface MacCase {
     name: string;
     inspect: Dockerode.ContainerInspectInfo;
     macs: Record<string, string | null>;
+    derivedMacs?: boolean;
 }
 
 const macPath = resolve(fileURLToPath(import.meta.url), '../../../../../../tests/fixtures/recreate/macs.json');
