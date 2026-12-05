@@ -130,12 +130,11 @@ final class RecreateDependentsTest extends TestCase
     }
 
     #[Test]
-    public function skips_a_dependent_the_batch_recreates_itself(): void
+    public function names_each_dependent_by_its_old_id_so_a_batch_can_skip_it(): void
     {
-        $client = self::client([self::P => [self::dep(self::A, 'a'), self::dep(self::B, 'b')]]);
-        $result = recreateOneContainer($client, 'parent', self::P, [self::A]);
-        $this->assertSame([self::P, self::B], $client->recreated);
-        $this->assertSame(['b'], array_column($result['dependents'], 'name'));
+        $client = self::client([self::P => [self::dep(self::A, 'a')]]);
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertSame([self::A], array_column($result['dependents'], 'id'));
     }
 
     #[Test]
@@ -159,9 +158,15 @@ final class RecreateDependentsTest extends TestCase
             ['id' => self::A, 'name' => 'child'],
             ['id' => self::P, 'name' => 'parent'],
         ]);
-        $ids = array_column($targets, 'id');
-        foreach ($targets as $i => $t) {
-            recreateOneContainer($client, $t['name'], $t['id'], array_slice($ids, $i + 1));
+        $done = [];
+        foreach ($targets as $t) {
+            if (isset($done[$t['id']])) {
+                continue; // pull.php skips a target a parent already recreated
+            }
+            $result = recreateOneContainer($client, $t['name'], $t['id']);
+            foreach ($result['dependents'] as $dep) {
+                $done[$dep['id']] = true;
+            }
         }
         $this->assertSame([self::P, self::A], $client->recreated);
     }

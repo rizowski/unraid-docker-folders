@@ -129,21 +129,25 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
 
     // Parents first, so each dependent is recreated once, on the new parent.
     $matchingContainers = orderParentsFirst($dockerClient, $matchingContainers);
-    $ids = array_column($matchingContainers, 'id');
+    $alreadyDone = [];
 
     $anyRecreated = false;
-    foreach ($matchingContainers as $index => $container) {
+    foreach ($matchingContainers as $container) {
       $cName = $container['name'];
       $cId = $container['id'];
+      if (isset($alreadyDone[$cId])) {
+        continue; // recreated, and reported, as a dependent of its parent
+      }
 
       sendSSE('recreating', ['container' => $cName, 'message' => "Recreating {$cName}..."]);
 
-      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId, array_slice($ids, $index + 1));
+      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId);
 
       if ($recreateResult['success']) {
         $anyRecreated = true;
         sendSSE('recreated', ['container' => $cName, 'message' => "{$cName} updated successfully"]);
         foreach ($recreateResult['dependents'] as $dep) {
+          $alreadyDone[$dep['id']] = true;
           if ($dep['success']) {
             sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}"]);
           } else {

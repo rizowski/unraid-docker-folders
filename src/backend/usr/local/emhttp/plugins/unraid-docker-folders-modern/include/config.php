@@ -528,15 +528,14 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  * one is recreated and left stopped, because a plain start of it would fail on
  * the dead id. A dependent that fails rolls back on its own and does not
  * change this result: the parent is updated either way, and the failure is
- * listed in `dependents`. A dependent in $skipIds is a target of the same batch
- * and gets its own turn, so it is not recreated twice.
+ * listed in `dependents`, with the id the dependent had, so a batch that also
+ * targets it can skip it instead of recreating it twice.
  *
- * @param string[] $skipIds ids of containers the caller recreates itself
  * @param array $parentRenames old id => name of the parents recreated above this one
  * @return array DockerClient::recreateContainer()'s result, error always set on
- *   failure, plus `dependents`: list of ['name', 'parent', 'success', 'error']
+ *   failure, plus `dependents`: list of ['id', 'name', 'parent', 'success', 'error']
  */
-function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [], array $parentRenames = [])
+function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = [])
 {
   $old = $dockerClient->inspectContainerRaw($id);
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
@@ -555,12 +554,10 @@ function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [], ar
   try {
     $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]]);
     foreach ($found[$old['Id']] ?? [] as $child) {
-      if (in_array($child['id'], $skipIds, true)) {
-        continue;
-      }
       logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], $skipIds, [$old['Id'] => $name] + $parentRenames);
+      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
       $result['dependents'][] = [
+        'id' => $child['id'],
         'name' => $child['name'],
         'parent' => $name,
         'success' => $sub['success'],
@@ -571,7 +568,7 @@ function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [], ar
   } catch (\Throwable $e) {
     // The parent is done. Say why its dependents were not looked at.
     logUpdate("RECREATE WARN {$name}: dependents lookup failed: " . $e->getMessage());
-    $result['dependents'][] = ['name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $e->getMessage()];
+    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $e->getMessage()];
   }
   return $result;
 }
