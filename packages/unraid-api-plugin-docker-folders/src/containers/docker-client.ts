@@ -11,6 +11,7 @@
  */
 
 import Dockerode from 'dockerode';
+import { isProbe, PROBE_LABEL } from '../updates/docker-refs.js';
 
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
@@ -260,6 +261,20 @@ export type EveryDockerClientShape = DockerLifecycleClient &
 /** The API version PHP pins (`DOCKER_API_VERSION`); inspect there still reports `Config.MacAddress`. */
 const LEGACY_INSPECT_API_VERSION = 'v1.41';
 
+/**
+ * A container list without the volume probes of a recreate in flight. They are
+ * no container of the user's, so every caller gets the list without them. Only
+ * a caller that filters on the probe label (the recreate's own sweep) sees them.
+ */
+export async function listWithoutProbes(
+    list: (options: { all: boolean; filters?: Record<string, string[]> }) => Promise<DockerListContainer[]>,
+    options: { all: boolean; filters?: Record<string, string[]> }
+): Promise<DockerListContainer[]> {
+    const containers = await list(options);
+    const wantsProbes = (options.filters?.label ?? []).some((label) => label.startsWith(PROBE_LABEL));
+    return wantsProbes ? containers : containers.filter((container) => !isProbe(container.Labels));
+}
+
 export function createDockerClient(): EveryDockerClientShape {
     const dockerode = new Dockerode({ socketPath: DOCKER_SOCKET_PATH });
 
@@ -271,7 +286,7 @@ export function createDockerClient(): EveryDockerClientShape {
     // straight through, so this is the only place that checks their
     // signatures still match.
     const client: EveryDockerClientShape = {
-        listContainers: (options) => dockerode.listContainers(options),
+        listContainers: (options) => listWithoutProbes((o) => dockerode.listContainers(o), options),
         getContainer: (id) => dockerode.getContainer(id),
         getImage: (id) => dockerode.getImage(id),
         getNetwork: (name) => dockerode.getNetwork(name),

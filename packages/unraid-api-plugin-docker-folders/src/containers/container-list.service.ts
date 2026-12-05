@@ -11,7 +11,7 @@ import type {
     DockerFoldersPort,
 } from './container.model.js';
 import { DOCKER_CLIENT_TOKEN, type DockerClient, type DockerListContainer } from './docker-client.js';
-import { isImageOutdated, isProbe, resolveImageTag } from '../updates/docker-refs.js';
+import { isImageOutdated, resolveImageTag } from '../updates/docker-refs.js';
 import { readAutostartMap } from './unraid-templates.js';
 import { statusAgeUpperBound } from './docker-status.js';
 import { ContainerWatchService } from './container-watch.service.js';
@@ -129,8 +129,7 @@ export class ContainerListService {
     ) {}
 
     async listContainers(): Promise<DockerFoldersContainer[]> {
-        // A volume probe of a recreate in flight is no container of the user's.
-        const raw = (await this.docker.listContainers({ all: true })).filter((container) => !isProbe(container.Labels));
+        const raw = await this.docker.listContainers({ all: true });
 
         const autostart = readAutostartMap();
         const [facts, oom] = await Promise.all([this.factsFor(raw.map((container) => container.Id)), this.oomFor(raw)]);
