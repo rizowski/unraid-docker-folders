@@ -2151,8 +2151,24 @@ class DockerClient
     }
 
     // Single values: copy only when they differ from the image's.
+    // Strict comparison: null, '' and [] all mean "unset" (Docker reports an
+    // unset Entrypoint as null on one side and [] on the other), anything else
+    // must match as JSON. A loose == would call "1e1" and "10" equal.
+    $unset = static fn ($v) => $v === null || $v === '' || $v === [];
+    $same = static function ($a, $b) use ($unset): bool {
+      if ($unset($a) || $unset($b)) {
+        return $unset($a) && $unset($b);
+      }
+      return json_encode($a) === json_encode($b);
+    };
+    // Docker does not refill Cmd from the image when an Entrypoint is set. So a
+    // kept Entrypoint keeps the Cmd with it, even a Cmd equal to the image's.
+    $keepEntrypoint = array_key_exists('Entrypoint', $config) && !$same($config['Entrypoint'], $imageConfig['Entrypoint'] ?? null);
     foreach (['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Healthcheck', 'Shell', 'OnBuild'] as $field) {
-      if (array_key_exists($field, $config) && $config[$field] == ($imageConfig[$field] ?? null)) {
+      if ($field === 'Cmd' && $keepEntrypoint) {
+        continue;
+      }
+      if (array_key_exists($field, $config) && $same($config[$field], $imageConfig[$field] ?? null)) {
         unset($config[$field]);
       }
     }

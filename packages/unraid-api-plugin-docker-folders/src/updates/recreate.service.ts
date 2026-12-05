@@ -29,7 +29,7 @@ function omitKeys(map: Record<string, unknown>, remove: Record<string, unknown>)
 }
 
 /**
- * Same as PHP's loose `==` on these fields: null, a missing value, an empty
+ * Same rule as PHP's strict compare on these fields: null, a missing value, an empty
  * list and an empty string all mean "unset". Docker reports an unset
  * Entrypoint as null on one side and [] on the other.
  */
@@ -90,7 +90,11 @@ export function userSettingsConfig(
         }
     }
     // Single values: copy only when they differ from the image's.
+    // Docker does not refill Cmd from the image when an Entrypoint is set, so a
+    // kept Entrypoint keeps the Cmd with it, even a Cmd equal to the image's.
+    const keepEntrypoint = 'Entrypoint' in out && !sameJson(out.Entrypoint, imageConfig.Entrypoint);
     for (const field of ['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Healthcheck', 'Shell', 'OnBuild']) {
+        if (field === 'Cmd' && keepEntrypoint) continue;
         if (field in out && sameJson(out[field], imageConfig[field])) delete out[field];
     }
     return out;
