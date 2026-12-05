@@ -58,6 +58,17 @@ export function generatedMacsAreDerived(apiVersion: string | null | undefined): 
 }
 
 /**
+ * Whether a daemon at `apiVersion` keeps an endpoint's MacAddress on create:
+ * API 1.44 and later. Same rule as `DockerClient::endpointMacsSupported`; a
+ * version that cannot be read counts as unsupported.
+ */
+export function endpointMacsSupported(apiVersion: string | null | undefined): boolean {
+    if (!apiVersion) return false;
+    const [major = 0, minor = 0] = apiVersion.replace(/^v/, '').split('.').map(Number);
+    return major > 1 || (major === 1 && minor >= 44);
+}
+
+/**
  * On a daemon that derives generated MACs from the IPv4, such a MAC is not
  * kept unless the endpoint keeps a fixed IP: the new container gets a new IP,
  * and another container can then get the old one and the same MAC. A user-set
@@ -220,6 +231,11 @@ export function reuseAnonymousVolumes(
  * `oldImageConfig` is the Config of the image the container runs now (by id),
  * `newImageConfig` the Config of the image it will be created from. Null means
  * unknown, which keeps more (see `userSettingsConfig`, `reuseAnonymousVolumes`).
+ *
+ * `endpointMacs` is true when the daemon honors an endpoint's MacAddress on
+ * create (API 1.44 and later). Only then is the deprecated `Config.MacAddress`
+ * dropped, because the primary endpoint carries it. Before that it is the only
+ * place a user-set MAC survives, as in PHP's `$keepMacs`.
  */
 export function buildCreateBody(
     inspect: Dockerode.ContainerInspectInfo,
@@ -227,6 +243,7 @@ export function buildCreateBody(
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
     derivedMacs = false,
+    endpointMacs = true,
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
@@ -289,7 +306,7 @@ export function buildCreateBody(
         createBody.NetworkingConfig = { EndpointsConfig: endpointsConfig };
         // The endpoints carry the MACs. Drop the deprecated Config.MacAddress,
         // as PHP does from API 1.44, so the MAC is not sent twice.
-        delete createBody.MacAddress;
+        if (endpointMacs) delete createBody.MacAddress;
     }
 
     return createBody;
@@ -342,8 +359,15 @@ export class RecreateService {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
         }
         await this.restoreStoppedMac(inspect);
-        const derivedMacs = generatedMacsAreDerived(await this.daemonApiVersion());
-        const createBody = buildCreateBody(inspect, containerName, oldImageConfig, newImageConfig, derivedMacs);
+        const apiVersion = await this.daemonApiVersion();
+        const createBody = buildCreateBody(
+            inspect,
+            containerName,
+            oldImageConfig,
+            newImageConfig,
+            generatedMacsAreDerived(apiVersion),
+            endpointMacsSupported(apiVersion),
+        );
 
         let newId: string | null = null;
 

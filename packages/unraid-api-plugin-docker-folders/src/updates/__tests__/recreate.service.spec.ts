@@ -2,7 +2,7 @@ import type Dockerode from 'dockerode';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { DockerLifecycleClient } from '../../containers/docker-client.js';
-import { buildCreateBody, RecreateService } from '../recreate.service.js';
+import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recreate.service.js';
 
 const OLD_ID = 'old-id';
 const NEW_ID = 'new-id';
@@ -29,6 +29,8 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const macLookups: string[] = [];
     let legacyMac = '';
     let failLegacyMac: Error | null = null;
+    // The daemon the mock reports: Docker 29, as the cases below describe.
+    let apiVersion = '1.56';
 
     const handle = (id: string) => ({
         inspect: (): Promise<never> => Promise.reject(new Error('not used here')),
@@ -67,6 +69,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             if (failLegacyMac) throw failLegacyMac;
             return legacyMac;
         },
+        daemonApiVersion: async () => apiVersion,
         renameContainer: async (id: string, newName: string) => {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
@@ -82,6 +85,9 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         client,
         calls,
         macLookups,
+        setApiVersion: (version: string) => {
+            apiVersion = version;
+        },
         setLegacyMac: (mac: string) => {
             legacyMac = mac;
         },
@@ -301,6 +307,50 @@ describe('RecreateService', () => {
         const endpoints = (capturedConfig?.NetworkingConfig as { EndpointsConfig: Record<string, unknown> })
             .EndpointsConfig.bridge as Record<string, unknown>;
         expect(Object.keys(endpoints).sort()).toEqual(['Aliases', 'DriverOpts', 'IPAMConfig', 'Links']);
+    });
+
+    describe('Config.MacAddress follows the daemon API version', () => {
+        const withConfigMac = () =>
+            ({
+                ...runningInspect(),
+                Config: { ...runningInspect().Config, MacAddress: '02:42:ac:dd:ee:47' },
+                NetworkSettings: { Networks: { bridge: { MacAddress: '' } } },
+            }) as unknown as Dockerode.ContainerInspectInfo;
+
+        it.each([
+            ['1.43', false],
+            ['1.44', true],
+            ['v1.56', true],
+            ['', false],
+            [null, false],
+        ])('endpointMacsSupported(%s) is %s', (version, expected) => {
+            expect(endpointMacsSupported(version)).toBe(expected);
+        });
+
+        it('keeps Config.MacAddress below API 1.44, where an endpoint MAC is ignored', () => {
+            expect(buildCreateBody(withConfigMac(), NAME, null, null, true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+        });
+
+        it('drops Config.MacAddress from API 1.44, the endpoint carries it', () => {
+            const body = buildCreateBody(withConfigMac(), NAME, null, null, false, true);
+            expect(body).not.toHaveProperty('MacAddress');
+            expect(
+                (body.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress,
+            ).toBe('02:42:ac:dd:ee:47');
+        });
+
+        it('keeps Config.MacAddress in the create sent to a Docker 24 daemon', async () => {
+            build(withConfigMac());
+            docker.setApiVersion('1.43');
+            let body: Record<string, unknown> | undefined;
+            docker.client.createContainer = async (_name: string, config: Record<string, unknown>) => {
+                body = config;
+                return NEW_ID;
+            };
+            const result = await service.recreateContainer(OLD_ID);
+            expect(result.success).toBe(true);
+            expect(body).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+        });
     });
 
     it('carries each network endpoint MacAddress into the create body', () => {
