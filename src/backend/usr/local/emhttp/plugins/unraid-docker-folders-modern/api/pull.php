@@ -175,7 +175,21 @@ try {
 
   sendSSE('status', ['message' => "Pulling {$image}..."]);
 
-  $success = $dockerClient->pullImage($image, function ($chunk) {
+  $noticeShown = false;
+  $success = $dockerClient->pullImage($image, function ($chunk) use ($image, &$noticeShown) {
+    // The rate limit wait notice. The modals show a status event; they drop a
+    // progress event that has no layer id.
+    if (!empty($chunk['notice'])) {
+      $noticeShown = true;
+      sendSSE('status', ['message' => $chunk['status'] ?? '']);
+      return;
+    }
+    // The retry is under way: replace the wait notice with the usual line.
+    if ($noticeShown && !empty($chunk['id'])) {
+      $noticeShown = false;
+      sendSSE('status', ['message' => "Pulling {$image}..."]);
+    }
+
     $event = 'progress';
     $data = [
       'id' => $chunk['id'] ?? '',

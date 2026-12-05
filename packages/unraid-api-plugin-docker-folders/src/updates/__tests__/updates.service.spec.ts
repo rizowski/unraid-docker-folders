@@ -587,6 +587,38 @@ describe('UpdatesService', () => {
             }
         });
 
+        it('shows the rate limit wait as a status event, never an id-less progress event', async () => {
+            vi.useFakeTimers();
+            try {
+                resetPullRateLimitState();
+                const seen: { type: string; message?: string; id?: string }[] = [];
+                const done = new Promise<void>((resolve) => {
+                    service.pullImageEvents(PLEX).subscribe({
+                        next: (event) => {
+                            seen.push(event as (typeof seen)[number]);
+                            if (event.type === 'done') resolve();
+                        },
+                    });
+                });
+                docker.streamFor(PLEX).end('{"error":"toomanyrequests: You have reached your pull rate limit"}\n');
+                await vi.advanceTimersByTimeAsync(30_000);
+                docker.streamFor(PLEX).end('{"status":"Pull complete","id":"abc"}\n');
+                await done;
+
+                const messages = seen.filter((e) => e.type === 'status').map((e) => e.message);
+                expect(messages).toEqual([
+                    `Pulling ${PLEX}...`,
+                    'Rate limited by the registry, retrying in 5s',
+                    `Pulling ${PLEX}...`,
+                ]);
+                expect(seen.filter((e) => e.type === 'progress' && e.id === '')).toEqual([]);
+                expect(seen.filter((e) => e.type === 'error')).toEqual([]);
+            } finally {
+                vi.useRealTimers();
+                resetPullRateLimitState();
+            }
+        });
+
         it('fails when the stream reports a mid-pull error, without writing the cache (deliberate PHP divergence)', async () => {
             const promise = service.pullImage(PLEX);
             docker.streamFor(PLEX).end('{"error":"manifest unknown"}\n');

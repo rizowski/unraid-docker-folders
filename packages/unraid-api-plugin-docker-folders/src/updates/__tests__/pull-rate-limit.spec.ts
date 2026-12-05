@@ -93,6 +93,22 @@ describe('pull rate limit', () => {
         expect(h.notes[0]).toContain('retrying in 5s');
     });
 
+    it('does not announce a second wait after a timer that fires a millisecond early', async () => {
+        let clock = 1_000_000;
+        const notes: string[] = [];
+        const results = [LIMIT, null];
+        const out = await runWithPullRateLimitRetry(async () => results.shift() ?? null, {
+            notify: (s) => notes.push(s),
+            sleep: async (ms) => {
+                clock += ms - 1;
+            },
+            now: () => clock,
+        });
+        expect(out).toBeNull();
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain('Rate limited by the registry, retrying in 5s');
+    });
+
     it('gives up after the attempt cap', async () => {
         const h = harness();
         const out = await runWithPullRateLimitRetry(async () => LIMIT, h.hooks);

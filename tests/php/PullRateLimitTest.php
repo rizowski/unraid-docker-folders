@@ -109,6 +109,27 @@ final class PullRateLimitTest extends TestCase
     }
 
     #[Test]
+    public function marksTheWaitNoticeSoPullPhpCanSendItAsAStatusEvent(): void
+    {
+        $this->run429([false, true]);
+        $this->assertTrue($this->events[0]['notice']);
+        $this->assertSame('', $this->events[0]['id']);
+    }
+
+    #[Test]
+    public function holdsBothShapesOfARateLimitLine(): void
+    {
+        $limit = 'toomanyrequests: You have reached your pull rate limit';
+        $this->assertTrue(dfmIsHeldRateLimitChunk(['error' => $limit]));
+        $this->assertTrue(dfmIsHeldRateLimitChunk(['message' => $limit]));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['error' => 'manifest unknown']));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['message' => 'No such image']));
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['status' => 'Pulling fs layer', 'id' => 'abc']));
+        // A progress line that happens to carry both is still progress.
+        $this->assertFalse(dfmIsHeldRateLimitChunk(['status' => 'x', 'message' => $limit]));
+    }
+
+    #[Test]
     public function givesUpAfterTheAttemptCap(): void
     {
         $this->assertFalse($this->run429([]));

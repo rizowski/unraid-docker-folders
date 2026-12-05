@@ -15,6 +15,8 @@ interface PendingPull {
   body: string;
   /** Emit `before` (raw SSE), then `complete` + `done`, and close the stream. */
   finish: (event?: 'complete' | 'error', before?: string) => void;
+  /** Push raw SSE and keep the stream open. */
+  send: (chunk: string) => void;
   aborted: () => boolean;
 }
 
@@ -55,6 +57,7 @@ function installFetchMock() {
         finish(event = 'complete', before = '') {
           release?.(event, before);
         },
+        send: push,
         aborted: () => signal?.aborted ?? false,
       };
       pending.push(entry);
@@ -299,6 +302,23 @@ describe('BatchPullProgressModal', () => {
 
     expect(wrapper.text()).toContain('Error');
     expect(wrapper.text()).toContain('Failed to recreate web: port in use');
+  });
+
+  it('shows the registry rate limit wait on the unit while it waits', async () => {
+    const wrapper = await mountModal([imageUnit('nginx:latest', ['web'])]);
+    await settle();
+
+    // The two events pull.php sends: the notice as a status event, then the
+    // retry's first layer. The notice must be visible while the wait runs.
+    pending[0].send('event: status\ndata: {"message":"Pulling nginx:latest..."}\n\n');
+    pending[0].send('event: status\ndata: {"message":"Rate limited by the registry, retrying in 6s"}\n\n');
+    await settle();
+    expect(wrapper.text()).toContain('Rate limited by the registry, retrying in 6s');
+
+    pending[0].send('event: status\ndata: {"message":"Pulling nginx:latest..."}\n\n');
+    pending[0].send('event: progress\ndata: {"id":"abc","status":"Downloading","current":1,"total":4}\n\n');
+    await settle();
+    expect(wrapper.text()).not.toContain('retrying in');
   });
 
   it('aborts every in-flight unit on cancel', async () => {

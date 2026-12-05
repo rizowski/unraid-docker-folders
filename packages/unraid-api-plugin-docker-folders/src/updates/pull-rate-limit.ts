@@ -116,9 +116,13 @@ export async function runWithPullRateLimitRetry(
     };
 
     let error: string | null = null;
+    // The deadline the last wait ran to. A timer can fire a millisecond early,
+    // and the check below would then announce "retrying in 1s" for nothing.
+    let waitedUntil = 0;
     for (let attemptNo = 1; attemptNo <= PULL_RATE_LIMIT_MAX_ATTEMPTS; attemptNo++) {
-        const left = Math.ceil(((sharedDeadlines.get(registry) ?? 0) - now()) / 1000);
-        if (left > 0) {
+        const sharedDeadline = sharedDeadlines.get(registry) ?? 0;
+        const left = Math.ceil((sharedDeadline - now()) / 1000);
+        if (left > 0 && sharedDeadline > waitedUntil) {
             await wait(Math.min(left, PULL_RATE_LIMIT_MAX_WAIT_SECONDS), 'Waiting for a registry rate limit');
         }
 
@@ -132,6 +136,7 @@ export async function runWithPullRateLimitRetry(
         );
         sharedDeadlines.set(registry, deadline);
         await wait(Math.max(1, Math.ceil((deadline - now()) / 1000)), 'Rate limited by the registry');
+        waitedUntil = deadline;
     }
     return error;
 }

@@ -2289,7 +2289,9 @@ class DockerClient
       if (isset($decoded['message']) && $apiMessage === '') {
         $apiMessage = (string) $decoded['message'];
       }
-      if ($holdRateLimit && isset($decoded['error']) && dfmIsRateLimitMessage($decoded['error'])) return;
+      // A 429 arrives as an "error" line inside a 200 stream, or as one
+      // {"message"} object under a 429 status. Neither is progress.
+      if ($holdRateLimit && dfmIsHeldRateLimitChunk($decoded)) return;
       $onProgress($decoded);
     };
 

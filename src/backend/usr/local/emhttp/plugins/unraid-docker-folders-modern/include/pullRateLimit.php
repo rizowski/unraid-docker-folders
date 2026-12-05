@@ -103,7 +103,9 @@ function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, cal
   $statePath = $statePath ?? dfmPullRateLimitStatePath($registry);
 
   $wait = function ($seconds, $label) use ($sleep, $onProgress) {
-    $onProgress(['id' => '', 'status' => "{$label}, retrying in {$seconds}s"]);
+    // 'notice' marks it for pull.php, which streams it as a status event. An
+    // id-less progress event is dropped by the modals, so the pull looked frozen.
+    $onProgress(['id' => '', 'status' => "{$label}, retrying in {$seconds}s", 'notice' => true]);
     $sleep($seconds);
   };
 
@@ -124,4 +126,16 @@ function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, cal
     $wait(max(1, $deadline - $now()), 'Rate limited by the registry');
   }
   return false;
+}
+
+/**
+ * Whether a decoded pull stream line is the rate limit report that a retry
+ * will replace. A 429 arrives as an "error" line inside a 200 stream, or as
+ * one {"message"} object under a 429 status. Neither is progress, so with a
+ * retry coming the caller must not pass it on.
+ */
+function dfmIsHeldRateLimitChunk(array $chunk)
+{
+  if (isset($chunk['error'])) return dfmIsRateLimitMessage($chunk['error']);
+  return !isset($chunk['status']) && isset($chunk['message']) && dfmIsRateLimitMessage($chunk['message']);
 }
