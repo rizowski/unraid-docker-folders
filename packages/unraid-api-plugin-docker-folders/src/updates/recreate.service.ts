@@ -191,12 +191,6 @@ export const newProbeRunId = (): string => String(randomInt(0, 1_000_000_000_000
 /** A probe younger than this may belong to a recreate in flight, so the sweep leaves it. */
 const PROBE_SWEEP_MIN_AGE_SECONDS = 600;
 
-/** A client side timeout: no HTTP status, and a timeout in the code or the text. */
-const isTimeout = (error: unknown): boolean => {
-    const e = error as { statusCode?: number; code?: string } | null;
-    return !e?.statusCode && (/TIMEDOUT|TIMEOUT/i.test(e?.code ?? '') || /time(d)?[ -]?out/i.test(errorMessage(error)));
-};
-
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -638,7 +632,7 @@ export class RecreateService {
     /**
      * Remove the probe with its volumes, once more on failure. A 404 means it
      * is gone: a request may have finished after the caller gave up on it. A
-     * timeout, or a 409 (the removal is already in progress), means the daemon
+     * transport error (a timeout, a reset) or a 409 (the removal is already in progress) means the daemon
      * is still deleting it, so wait for the probe to disappear instead of
      * sending a second delete. Resolves to the error text, or null when it is gone.
      */
@@ -652,7 +646,7 @@ export class RecreateService {
                 const status = (error as { statusCode?: number } | null)?.statusCode;
                 if (status === 404) return null;
                 last = errorMessage(error);
-                if ((status === 409 || isTimeout(error)) && (await this.waitUntilGone(id))) return null;
+                if ((status === 409 || status === undefined) && (await this.waitUntilGone(id))) return null;
             }
         }
         return last;

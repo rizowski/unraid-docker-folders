@@ -2601,7 +2601,8 @@ class DockerClient
       if ($this->removeContainer($id, true, true, self::PROBE_REMOVE_TIMEOUT) || $this->lastErrorCode === 404) {
         return true;
       }
-      $timedOut = $this->lastErrorCode === 0 && stripos($this->lastError, 'timed out') !== false;
+      // A transport error (timeout, reset) leaves the outcome unknown: the daemon may still be deleting.
+      $timedOut = $this->lastErrorCode === 0 && $this->lastError !== '';
       if (($timedOut || $this->lastErrorCode === 409) && $this->waitUntilProbeGone($id)) {
         return true;
       }
