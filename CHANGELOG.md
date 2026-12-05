@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.05-dev2
+### Fixed
+- Updating a container now keeps only the settings you set, so the new image's defaults (environment, command, entrypoint, healthcheck, labels) are no longer overridden by the old image's. (#47)
+- Updating a container keeps the MAC address on every network, including secondary networks and stopped containers, so router DHCP reservations no longer break. (#47)
+- Updating a container keeps your custom hostname and the data in its anonymous volumes, and drops volumes the new image no longer declares. (#47)
+
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.11.23-dev1
 ### Fixed
 - Updating a container that is connected to two or more networks no longer fails; the container is recreated with all its networks attached. (#46)
