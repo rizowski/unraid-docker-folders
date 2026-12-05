@@ -15,58 +15,58 @@ use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 
+
 /** A client whose Docker calls are scripted, so the probe's cleanup can be checked on every path. */
 final class ProbeFakeClient extends DockerClient
 {
     public array $log = [];
     public bool $failCreate = false;
+    /** @var int the HTTP code of a failed create; 0 is a transport error */
+    public int $createCode = 0;
     public bool $failInspect = false;
     public bool $throwOnInspect = false;
-    public int $removeFailures = 0;
-    /** @var array scripted answers for removeContainer, used before removeFailures: 'ok', 'timeout', or an HTTP code */
+    /** @var array[] Mounts of the probe's inspect */
+    public array $mounts = [];
+    /** @var array<string, array[]|null> Mounts of each volumes-from source; null: the source cannot be inspected */
+    public array $sources = [];
+    /** @var array scripted answers for removeContainer: 'ok', 'timeout', or an HTTP code; empty means ok */
     public array $removeScript = [];
     /** @var int[] the timeout argument of each removeContainer call */
     public array $removeTimeouts = [];
     /** @var string[] the id of each removeContainer call */
     public array $removedIds = [];
-    /** @var string[] the labels of each findContainersByLabels call, as JSON */
-    public array $lookups = [];
-    /** @var array[] what findContainersByLabels answers: ['id' => , 'name' => ] */
-    public array $found = [];
-    public array $mounts = [];
-    public array $gone = [];
-    /** @var string[] scripted answers for inspect while waiting on a removal: 'gone' (404) or 'there'; an empty script means 'gone' */
-    public array $inspectScript = [];
-    /** @var string a lookup error: makes findContainersByLabels fail like a socket error would */
+    /** @var array[] the raw container list the daemon answers the probe lookup with */
+    public array $listing = [];
+    /** @var string a lookup error: makes the lookup fail like a socket error would */
     public string $lookupError = '';
-    /** @var int how many times findContainersByLabels is called */
     public int $lookupCalls = 0;
-    /** True once a removal timed out or was refused: inspect then answers from inspectScript. */
-    public bool $removeWaiting = false;
 
     public function __construct()
     {
-        $this->probePollBudget = 0.05;
-        $this->probePollInterval = 0.01;
         $this->probeLookupRetryDelay = 0.0;
     }
 
     public function createContainer($name, $config, $apiVersion = null)
     {
         $this->log[] = 'create';
+        $this->lastErrorCode = $this->createCode;
+        $this->lastError = $this->failCreate ? 'Docker API error: create failed' : '';
         return $this->failCreate ? false : 'probe-id';
     }
 
     public function inspectContainerRaw($id)
     {
+        if ($id !== 'probe-id') {
+            $this->log[] = 'inspect ' . $id;
+            $mounts = $this->sources[$id] ?? null;
+            $this->lastError = $mounts === null ? 'Docker API HTTP 404' : '';
+            return $mounts === null ? null : ['Mounts' => $mounts];
+        }
         $this->log[] = 'inspect';
         if ($this->throwOnInspect) {
             throw new RuntimeException('boom');
         }
-        if ($this->removeWaiting) {
-            $this->lastErrorCode = (array_shift($this->inspectScript) ?? 'gone') === 'gone' ? 404 : 0;
-            return $this->lastErrorCode === 404 ? null : ['Mounts' => []];
-        }
+        $this->lastError = $this->failInspect ? 'Docker API HTTP 500' : '';
         return $this->failInspect ? null : ['Mounts' => $this->mounts];
     }
 
@@ -75,32 +75,20 @@ final class ProbeFakeClient extends DockerClient
         $this->log[] = 'remove force=' . (int) $force . ' v=' . (int) $volumes;
         $this->removeTimeouts[] = $timeout;
         $this->removedIds[] = $id;
-        if ($this->removeScript) {
-            $answer = array_shift($this->removeScript);
-            $this->lastErrorCode = is_int($answer) ? $answer : 0;
-            $this->lastError = $answer === 'timeout' ? 'Docker API error: Operation timed out after 60001 milliseconds' : '';
-            $this->removeWaiting = in_array($answer, ['timeout', 409], true);
-            return $answer === 'ok';
-        }
-        $this->lastErrorCode = 0;
-        if ($this->removeFailures > 0) {
-            $this->removeFailures--;
-            return false;
-        }
-        return true;
+        $answer = array_shift($this->removeScript) ?? 'ok';
+        $this->lastErrorCode = is_int($answer) ? $answer : 0;
+        $this->lastError = $answer === 'timeout' ? 'Docker API error: Operation timed out after 10001 milliseconds' : (is_int($answer) ? "Docker API HTTP {$answer}" : '');
+        return $answer === 'ok';
     }
 
-    public function findContainersByLabels(array $labels)
+    public function listCreatedProbeNamed(): ?array
     {
-        $this->lookups[] = json_encode($labels);
         $this->lookupCalls++;
-        $this->lastError = $this->lookupError;
-        return $this->found;
-    }
-
-    public function volumeExists(string $name): ?bool
-    {
-        return !in_array($name, $this->gone, true);
+        if ($this->lookupError !== '') {
+            error_log('Could not look up volume probe containers: ' . $this->lookupError);
+            return null;
+        }
+        return $this->listing;
     }
 }
 
@@ -108,69 +96,6 @@ final class DockerClientVolumeProbeTest extends TestCase
 {
     private const HEX_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     private const HEX_D = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
-
-    #[Test]
-    public function theProbeIsRemovedWithItsVolumesAndOwnPathsComeFromTheRemovedOnes(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->mounts = [
-            ['Type' => 'volume', 'Name' => self::HEX_D, 'Destination' => '/own'],
-            ['Type' => 'volume', 'Name' => self::HEX_A, 'Destination' => '/shared'],
-        ];
-        $c->gone = [self::HEX_D];
-        $this->assertSame(['paths' => ['/own'], 'error' => null], $c->probeOwnVolumePaths([], 'app-dfm-probe-1'));
-        $this->assertSame(['create', 'inspect', 'remove force=1 v=1'], $c->log);
-    }
-
-    #[Test]
-    public function aProbeThatCannotBeCreatedLeavesNothingToRemove(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->failCreate = true;
-        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertNull($r['paths']);
-        $this->assertStringContainsString('Could not create the volume probe container app-dfm-probe-1', $r['error']);
-        $this->assertSame(['create'], $c->log);
-    }
-
-    #[Test]
-    public function anInspectFailureStillRemovesTheProbe(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->failInspect = true;
-        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertStringContainsString('Could not inspect the volume probe container', $r['error']);
-        $this->assertSame(['create', 'inspect', 'remove force=1 v=1'], $c->log);
-    }
-
-    #[Test]
-    public function anExceptionStillRemovesTheProbe(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->throwOnInspect = true;
-        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertStringContainsString('failed: boom', $r['error']);
-        $this->assertSame(['create', 'inspect', 'remove force=1 v=1'], $c->log);
-    }
-
-    #[Test]
-    public function aFailedRemovalIsTriedOnceMore(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->removeFailures = 1;
-        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-        $this->assertCount(2, array_filter($c->log, fn($l) => str_starts_with($l, 'remove')));
-    }
-
-    #[Test]
-    public function aProbeThatCannotBeRemovedFailsByName(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->removeFailures = 2;
-        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertNull($r['paths']);
-        $this->assertStringContainsString('Could not remove the volume probe container app-dfm-probe-1, remove it by hand', $r['error']);
-    }
 
     #[Test]
     public function theProbeBodyCarriesOnlyWhatDecidesTheVolumes(): void
@@ -240,121 +165,195 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $body = DockerClient::buildProbeBody($case['inspect'], $case['oldImageConfig'], $case['image']);
         if (!DockerClient::probeNeeded($body, $case['newImageConfig'])) {
-            $this->assertSame([], DockerClient::probeOwnPaths($case['probeMounts'] ?? [], $case['probeRemoved'] ?? []));
+            $this->assertSame([], DockerClient::probeOwnPaths($case['probeMounts'] ?? [], array_key_exists('sourceMounts', $case) ? $case['sourceMounts'] : [], DockerClient::explicitVolumeNames($body)));
         }
         $this->addToAssertionCount(1);
     }
 
-    #[Test]
-    public function aRemovalThatFinishedAfterTheClientGaveUpCountsAsRemoved(): void
+
+    /** A raw entry of Docker's container list. */
+    private static function entry(string $id, string $name, string $state, array $labels, int $created = 0): array
     {
-        $c = new ProbeFakeClient();
-        $c->removeScript = ['timeout', 404];
-        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-        // a timeout is now followed by a check that the probe is gone, not by a second delete
-        $this->assertSame(['create', 'inspect', 'remove force=1 v=1', 'inspect'], $c->log);
+        return ['Id' => $id, 'Names' => ['/' . $name], 'State' => $state, 'Labels' => $labels, 'Created' => $created];
+    }
+
+    private static function ownAndSourceMounts(): array
+    {
+        return [
+            ['Type' => 'volume', 'Name' => self::HEX_D, 'Destination' => '/own'],
+            ['Type' => 'volume', 'Name' => self::HEX_A, 'Destination' => '/shared'],
+        ];
+    }
+
+    private function logOf(callable $run): string
+    {
+        $log = tempnam(sys_get_temp_dir(), 'dfm');
+        $old = ini_set('error_log', $log);
+        $run();
+        ini_set('error_log', $old === false ? '' : $old);
+        $text = (string) file_get_contents($log);
+        unlink($log);
+        return $text;
     }
 
     #[Test]
-    public function aProbeThatIsAlreadyGoneOnTheFirstTryCountsAsRemoved(): void
+    public function ownPathsAreTheProbeVolumesNoSourceSuppliesAndNoNamedVolumeOwns(): void
+    {
+        $mounts = array_merge(self::ownAndSourceMounts(), [['Type' => 'volume', 'Name' => 'named', 'Destination' => '/n'], ['Type' => 'bind', 'Source' => '/x', 'Destination' => '/b']]);
+        $this->assertSame(['/own'], DockerClient::probeOwnPaths($mounts, [self::HEX_A], ['named']));
+        $this->assertSame([], DockerClient::probeOwnPaths($mounts, null, ['named']), 'a source that cannot be inspected pins nothing');
+    }
+
+    #[Test]
+    public function theNamedVolumesAProbeBodyAsksForAreExplicit(): void
+    {
+        $body = ['HostConfig' => ['Binds' => ['named:/a', '/mnt/x:/b', 'other:/c:ro', '/anon'], 'Mounts' => [['Type' => 'volume', 'Source' => 'viaMount', 'Target' => '/d'], ['Type' => 'volume', 'Target' => '/e'], ['Type' => 'bind', 'Source' => '/h', 'Target' => '/f']]]];
+        $this->assertSame(['named', 'other', 'viaMount'], DockerClient::explicitVolumeNames($body));
+    }
+
+    #[Test]
+    public function theOwnPathsComeFromTheProbeMountsAndTheSourcesMounts(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->mounts = self::ownAndSourceMounts();
+        $c->sources = ['src' => [['Type' => 'volume', 'Name' => self::HEX_A, 'Destination' => '/shared']]];
+        $r = $c->probeOwnVolumePaths(['HostConfig' => ['VolumesFrom' => ['src:ro']]], 'app-dfm-probe-1');
+        $this->assertSame(['paths' => ['/own'], 'error' => null], $r);
+        $this->assertSame(['create', 'inspect', 'inspect src', 'remove force=1 v=1'], $c->log);
+    }
+
+    #[Test]
+    public function aSlowRemovalWithTheVolumesStillPresentNoLongerDropsTheOwnPath(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->mounts = self::ownAndSourceMounts();
+        $c->sources = ['src' => [['Type' => 'volume', 'Name' => self::HEX_A, 'Destination' => '/shared']]];
+        $c->removeScript = ['timeout'];
+        $text = $this->logOf(function () use ($c, &$r) {
+            $r = $c->probeOwnVolumePaths(['HostConfig' => ['VolumesFrom' => ['src']]], 'app-dfm-probe-1');
+        });
+        $this->assertSame(['paths' => ['/own'], 'error' => null], $r);
+        $this->assertSame(1, count(array_filter($c->log, fn($l) => str_starts_with($l, 'remove'))), 'one delete, no wait, no retry');
+        $this->assertStringEndsWith('remove force=1 v=1', end($c->log), 'no polling after the delete');
+        $this->assertStringContainsString('Operation timed out', $text);
+    }
+
+    #[Test]
+    #[DataProvider('removalFailures')]
+    public function aFailedRemovalIsLoggedWithItsTextAndNeverFailsTheUpdate(int|string $answer, string $text): void
+    {
+        $c = new ProbeFakeClient();
+        $c->mounts = self::ownAndSourceMounts();
+        $c->removeScript = [$answer];
+        $logged = $this->logOf(function () use ($c, &$r) {
+            $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        });
+        $this->assertNull($r['error']);
+        $this->assertSame(['/own', '/shared'], $r['paths']);
+        $this->assertCount(1, $c->removedIds);
+        $this->assertStringContainsString('Could not remove the volume probe container app-dfm-probe-1', $logged);
+        $this->assertStringContainsString($text, $logged);
+    }
+
+    /** @return array<string, array{0: int|string, 1: string}> */
+    public static function removalFailures(): array
+    {
+        return ['timeout' => ['timeout', 'Operation timed out'], 'in progress' => [409, 'HTTP 409'], 'server error' => [500, 'HTTP 500']];
+    }
+
+    #[Test]
+    public function aProbeAlreadyGoneIsNotLogged(): void
     {
         $c = new ProbeFakeClient();
         $c->removeScript = [404];
-        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
+        $this->assertSame('', $this->logOf(fn() => $c->probeOwnVolumePaths([], 'app-dfm-probe-1')));
     }
 
     #[Test]
-    public function otherRemovalFailuresStillFail(): void
+    public function aSourceThatCannotBeInspectedPinsNothingAsOwn(): void
     {
         $c = new ProbeFakeClient();
-        $c->removeScript = [500, 500];
-        $this->assertStringContainsString('remove it by hand', $c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
+        $c->mounts = self::ownAndSourceMounts();
+        $c->sources = ['src' => null];
+        $r = $c->probeOwnVolumePaths(['HostConfig' => ['VolumesFrom' => ['src']]], 'app-dfm-probe-1');
+        $this->assertSame(['paths' => [], 'error' => null], $r);
     }
 
     #[Test]
-    public function theProbeRemovalGetsMoreThanTheDefaultTimeout(): void
+    public function aNamedVolumeThePluginPassedItselfIsNotOwn(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->mounts = [['Type' => 'volume', 'Name' => 'named', 'Destination' => '/n'], ['Type' => 'volume', 'Name' => self::HEX_D, 'Destination' => '/own']];
+        $r = $c->probeOwnVolumePaths(['HostConfig' => ['Binds' => ['named:/n']]], 'app-dfm-probe-1');
+        $this->assertSame(['/own'], $r['paths']);
+    }
+
+    #[Test]
+    public function theProbeRemovalIsOneShortRequest(): void
     {
         $c = new ProbeFakeClient();
         $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
         $this->assertSame([DockerClient::PROBE_REMOVE_TIMEOUT], $c->removeTimeouts);
-        $this->assertGreaterThan(5, DockerClient::PROBE_REMOVE_TIMEOUT);
+        $this->assertLessThanOrEqual(15, DockerClient::PROBE_REMOVE_TIMEOUT);
     }
 
     #[Test]
-    public function aCreateThatFailedClientSideRemovesTheProbeTheDaemonMadeAnyway(): void
+    public function anInspectFailureStillTriesToRemoveTheProbe(): void
     {
         $c = new ProbeFakeClient();
-        $c->failCreate = true;
-        $c->found = [['id' => 'late-probe', 'name' => 'app-dfm-probe-1'], ['id' => 'other', 'name' => 'app-dfm-probe-2']];
+        $c->failInspect = true;
         $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        $this->assertNull($r['paths']);
+        $this->assertStringContainsString('Could not inspect the volume probe container', $r['error']);
+        $this->assertSame(['create', 'inspect', 'remove force=1 v=1'], $c->log);
+    }
+
+    #[Test]
+    public function anExceptionStillTriesToRemoveTheProbe(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->throwOnInspect = true;
+        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        $this->assertStringContainsString('failed: boom', $r['error']);
+        $this->assertSame(['create', 'inspect', 'remove force=1 v=1'], $c->log);
+    }
+
+    #[Test]
+    public function aProbeThatCannotBeCreatedLeavesNothingToRemove(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        $c->createCode = 400;
+        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        $this->assertNull($r['paths']);
+        $this->assertStringContainsString('Could not create the volume probe container app-dfm-probe-1', $r['error']);
+        $this->assertSame(['create'], $c->log);
+    }
+
+    #[Test]
+    public function aRefusedCreateIsNotLookedUpByName(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        $c->createCode = 400;
+        $c->listing = [self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => '000000000001'])];
+        $c->probeOwnVolumePaths([], 'app-dfm-probe-000000000001');
+        $this->assertSame(0, $c->lookupCalls);
+        $this->assertSame([], $c->removedIds);
+    }
+
+    #[Test]
+    public function aCreateThatFailedOnTheTransportRemovesTheProbeTheDaemonMadeAnyway(): void
+    {
+        $c = new ProbeFakeClient();
+        $c->failCreate = true;
+        $c->listing = [
+            self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => '000000000001']),
+            self::entry('other', 'app-dfm-probe-000000000002', 'created', ['net.dfm.probe.run' => '000000000002']),
+        ];
+        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-000000000001', '000000000001');
         $this->assertStringContainsString('Could not create the volume probe container', $r['error']);
-        $this->assertSame(['late-probe'], $c->removedIds);
-    }
-
-    #[Test]
-    public function theProbeCarriesTheLabelTheLookupsUse(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->failCreate = true;
-        $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        $this->assertCount(2, $c->lookups, 'the by-name lookup is tried once more');
-        $this->assertSame(1, preg_match('/^\{"net\.dfm\.probe":"1","net\.dfm\.probe\.run":"\d+"\}$/', $c->lookups[0]));
-        $body = DockerClient::buildProbeBody(['Config' => [], 'HostConfig' => []], null, 'app:2');
-        $this->assertSame(['net.dfm.probe' => '1'], $body['Labels']);
-    }
-
-    #[Test]
-    public function aRetryAfterATimedOutDeleteWaitsForTheRemovalInsteadOfFailing(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->removeScript = ['timeout'];
-        $c->inspectScript = ['there', 'there', 'gone'];
-        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-        $this->assertCount(1, array_filter($c->log, fn($l) => str_starts_with($l, 'remove')), 'no second delete was sent');
-    }
-
-    #[Test]
-    public function aRemovalAlreadyInProgressIsWaitedForNotRetried(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->removeScript = [409];
-        $c->inspectScript = ['there', 'gone'];
-        $this->assertNull($c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-        $this->assertCount(1, array_filter($c->log, fn($l) => str_starts_with($l, 'remove')));
-    }
-
-    #[Test]
-    public function aRemovalThatNeverFinishesFailsAfterTheBudget(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->removeScript = ['timeout', 409];
-        $c->inspectScript = array_fill(0, 500, 'there');
-        $this->assertStringContainsString('remove it by hand', $c->probeOwnVolumePaths([], 'app-dfm-probe-1')['error']);
-    }
-
-    #[Test]
-    public function eachRunNamesAndLabelsItsOwnProbe(): void
-    {
-        $a = DockerClient::newProbeRunId();
-        $b = DockerClient::newProbeRunId();
-        $this->assertMatchesRegularExpression('/^\d{12}$/', $a);
-        $this->assertNotSame($a, $b);
-        $c = new ProbeFakeClient();
-        $c->failCreate = true;
-        $c->probeOwnVolumePaths([], 'app-dfm-probe-' . $a, $a);
-        $this->assertSame(['{"net.dfm.probe":"1","net.dfm.probe.run":"' . $a . '"}'], array_unique($c->lookups));
-    }
-
-    #[Test]
-    public function aNameClashNeverDeletesAnotherRunsProbe(): void
-    {
-        $c = new ProbeFakeClient();
-        $c->failCreate = true;
-        // the lookup carries this run's label, so the daemon answers with this run's probe only; the name match is a second guard
-        $c->found = [['id' => 'mine', 'name' => 'app-dfm-probe-1', 'created' => 0], ['id' => 'same-name-elsewhere', 'name' => 'app-dfm-probe-2', 'created' => 0]];
-        $c->probeOwnVolumePaths([], 'app-dfm-probe-1', '111111111111');
-        $this->assertSame(['mine'], $c->removedIds);
-        $this->assertStringContainsString('"net.dfm.probe.run":"111111111111"', $c->lookups[0]);
+        $this->assertSame(['late'], $c->removedIds);
     }
 
     #[Test]
@@ -362,25 +361,50 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $c->failCreate = true;
-        $c->found = [];
         $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
         $this->assertSame(2, $c->lookupCalls);
     }
 
     #[Test]
-    public function theSweepRemovesEveryProbeOlderThanTheMinimumAgeWhateverItsName(): void
+    public function eachRunNamesItsOwnProbe(): void
+    {
+        $a = DockerClient::newProbeRunId();
+        $b = DockerClient::newProbeRunId();
+        $this->assertMatchesRegularExpression('/^\d{12}$/', $a);
+        $this->assertNotSame($a, $b);
+    }
+
+    #[Test]
+    public function theSweepRemovesOnlyOldNeverStartedProbesByTheStrictRule(): void
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
-        $c->found = [
-            ['id' => 'old-a', 'name' => 'app-dfm-probe-1', 'created' => $now - 601],
-            ['id' => 'old-other', 'name' => 'renamed-by-hand', 'created' => $now - 100000],
-            ['id' => 'fresh', 'name' => 'app-dfm-probe-3', 'created' => $now - 30],
-            ['id' => 'no-age', 'name' => 'x', 'created' => 0],
+        $run = ['net.dfm.probe' => '1', 'net.dfm.probe.run' => '000000000001'];
+        $c->listing = [
+            self::entry('old-a', 'app-dfm-probe-000000000001', 'created', $run, $now - 601),
+            self::entry('old-release', 'app-dfm-probe-1700000000', 'created', [], $now - 100000),
+            self::entry('running', 'app-dfm-probe-000000000002', 'running', $run, $now - 100000),
+            self::entry('real', 'app', 'created', ['net.dfm.probe' => '1'], $now - 100000),
+            self::entry('no-run-label', 'app-dfm-probe-000000000003', 'created', [], $now - 100000),
+            self::entry('fresh', 'app-dfm-probe-000000000004', 'created', $run, $now - 30),
+            self::entry('no-age', 'app-dfm-probe-000000000005', 'created', $run, 0),
         ];
         $c->sweepProbes($now);
-        $this->assertSame(['old-a', 'old-other'], $c->removedIds);
-        $this->assertSame(['{"net.dfm.probe":"1"}'], $c->lookups);
+        $this->assertSame(['old-a', 'old-release'], $c->removedIds);
+        $this->assertCount(2, $c->removeTimeouts);
+    }
+
+    #[Test]
+    public function theSweepMakesOneAttemptPerProbeAndNeverWaits(): void
+    {
+        $c = new ProbeFakeClient();
+        $now = 1700001000;
+        $c->listing = [self::entry('old', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->removeScript = ['timeout'];
+        $text = $this->logOf(fn() => $c->sweepProbes($now));
+        $this->assertSame(['create' => 0, 'removes' => 1], ['create' => count(array_filter($c->log, fn($l) => $l === 'create')), 'removes' => count($c->removedIds)]);
+        $this->assertSame(['remove force=1 v=1'], $c->log);
+        $this->assertStringContainsString('Operation timed out', $text);
     }
 
     #[Test]
@@ -388,28 +412,30 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $c->lookupError = 'Docker API error: connection refused';
-        $log = tempnam(sys_get_temp_dir(), 'dfm');
-        $old = ini_set('error_log', $log);
-        $c->sweepProbes();
-        $c->failCreate = true;
-        $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
-        ini_set('error_log', $old === false ? '' : $old);
-        $text = (string) file_get_contents($log);
-        unlink($log);
-        $this->assertStringContainsString('Could not look up old volume probe containers', $text);
-        $this->assertStringContainsString('Could not look up the volume probe container app-dfm-probe-1', $text);
+        $text = $this->logOf(function () use ($c) {
+            $c->sweepProbes();
+            $c->failCreate = true;
+            $c->probeOwnVolumePaths([], 'app-dfm-probe-1');
+        });
+        $this->assertStringContainsString('Could not look up volume probe containers', $text);
+        $this->assertSame([], $c->removedIds);
     }
 
     #[Test]
-    public function probesAreLeftOutOfAContainerList(): void
+    public function aContainerListHidesOnlyTheProbesTheStrictRuleAccepts(): void
     {
+        $run = ['net.dfm.probe' => '1', 'net.dfm.probe.run' => '000000000001'];
         $list = [
-            ['Id' => 'a', 'Labels' => ['x' => 'y']],
-            ['Id' => 'p', 'Labels' => ['net.dfm.probe' => '1']],
-            ['Id' => 'n', 'Labels' => null],
-            ['Id' => 'z'],
+            self::entry('a', 'app', 'running', ['x' => 'y']),
+            self::entry('probe', 'app-dfm-probe-000000000001', 'created', $run),
+            self::entry('old-release', 'app-dfm-probe-1700000000', 'created', []),
+            self::entry('labelled-real', 'real', 'running', $run),
+            self::entry('labelled-created', 'real2', 'created', ['net.dfm.probe' => '1']),
+            self::entry('running-probe-name', 'app-dfm-probe-000000000009', 'running', $run),
+            self::entry('named-no-label', 'app-dfm-probe-000000000009', 'created', []),
+            ['Id' => 'bare'],
         ];
-        $this->assertSame(['a', 'n', 'z'], array_column(DockerClient::withoutProbes($list), 'Id'));
+        $this->assertSame(['a', 'labelled-real', 'labelled-created', 'running-probe-name', 'named-no-label', 'bare'], array_column(DockerClient::withoutProbes($list), 'Id'));
     }
 
     #[Test]

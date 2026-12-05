@@ -2238,14 +2238,8 @@ class DockerClient
   /** Label on a probe: the id of the recreate run that made it, so a run removes only its own. */
   const PROBE_RUN_LABEL = 'net.dfm.probe.run';
 
-  /** Seconds a probe removal may take: it deletes the probe's volumes too. */
-  const PROBE_REMOVE_TIMEOUT = 60;
-
-  /** Seconds to wait for a removal that timed out, or that the daemon says is in progress, to finish. */
-  protected float $probePollBudget = 60.0;
-
-  /** Seconds between two checks while waiting for a probe to be gone. */
-  protected float $probePollInterval = 1.0;
+  /** Seconds the one best-effort probe removal may take. A removal that is still running past it finishes in the daemon on its own. */
+  const PROBE_REMOVE_TIMEOUT = 10;
 
   /** Seconds to wait before the by-name lookup is tried once more. */
   protected float $probeLookupRetryDelay = 1.0;
@@ -2312,23 +2306,57 @@ class DockerClient
   }
 
   /**
-   * The paths where the probe got a fresh anonymous volume of its own: a
-   * volume in the probe's Mounts that `rm -v` removed. A volume a source
-   * container supplies, a named volume and a bind mount survive `rm -v`.
+   * The paths where the probe got a fresh anonymous volume of its own. The
+   * probe is never started, and the daemon makes a volume for each of its
+   * VOLUME / Config.Volumes / no-source mounts, then lists them in the probe's
+   * Mounts. A volume there is the container's OWN when it is not one a
+   * VolumesFrom source supplies (its name is in $sourceNames) and not a named
+   * volume the plugin passed itself (its name is in $explicitNames). Nothing
+   * here depends on removing the probe.
+   *
+   * $sourceNames is null when a VolumesFrom source could not be inspected. Then
+   * no mount of the probe can be told from a source's, and nothing is pinned
+   * as own. That is the choice that cannot drop data: a path left unpinned gets
+   * a fresh volume from the new container exactly as a plain `docker run`
+   * would, and the old volume stays on disk, while pinning a source's volume
+   * as the container's own would cut the container off from the source's data.
    *
    * @param array[] $probeMounts Mounts of the probe's inspect
-   * @param string[] $removed names of the probe's volumes that were gone after the probe was removed
+   * @param string[]|null $sourceNames volume names in the VolumesFrom sources' Mounts, null when unknown
+   * @param string[] $explicitNames named volumes the probe body names (see explicitVolumeNames)
    * @return string[]
    */
-  public static function probeOwnPaths(array $probeMounts, array $removed): array
+  public static function probeOwnPaths(array $probeMounts, ?array $sourceNames, array $explicitNames = []): array
   {
+    if ($sourceNames === null) {
+      return [];
+    }
     $paths = [];
     foreach ($probeMounts as $mount) {
-      if (($mount['Type'] ?? '') === 'volume' && in_array($mount['Name'] ?? '', $removed, true)) {
+      $name = (string) ($mount['Name'] ?? '');
+      if (($mount['Type'] ?? '') === 'volume' && !in_array($name, $sourceNames, true) && !in_array($name, $explicitNames, true)) {
         $paths[] = (string) $mount['Destination'];
       }
     }
     return $paths;
+  }
+
+  /** The named volumes a probe body asks for itself: `name:/path` binds and `Mounts` volumes with a source. They are not the container's anonymous volumes. */
+  public static function explicitVolumeNames(array $probeBody): array
+  {
+    $names = [];
+    foreach ((array) ($probeBody['HostConfig']['Binds'] ?? []) as $bind) {
+      $source = explode(':', (string) $bind, 2)[0];
+      if ($source !== '' && $source[0] !== '/') {
+        $names[] = $source;
+      }
+    }
+    foreach ((array) ($probeBody['HostConfig']['Mounts'] ?? []) as $mount) {
+      if (($mount['Type'] ?? '') === 'volume' && !empty($mount['Source'])) {
+        $names[] = (string) $mount['Source'];
+      }
+    }
+    return $names;
   }
 
   /**
@@ -2364,10 +2392,31 @@ class DockerClient
     return false;
   }
 
-  /** A container list without the probes (PROBE_LABEL): they are no container of the user's. */
+  /**
+   * Whether a Docker list entry is a volume probe: a container that was never
+   * started (state `created`) AND either this release's probe (name ends in
+   * `-dfm-probe-<12 digits>` and it carries PROBE_RUN_LABEL) or one the earlier
+   * release left (name ends in `-dfm-probe-<10 digits>`, no probe label at all).
+   * A real container that merely carries a label is no probe.
+   */
+  public static function isProbeContainer(array $c): bool
+  {
+    if (($c['State'] ?? '') !== 'created') {
+      return false;
+    }
+    $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
+    $labels = (array) ($c['Labels'] ?? []);
+    if (preg_match('/-dfm-probe-\d{12}$/', $name) === 1) {
+      return array_key_exists(self::PROBE_RUN_LABEL, $labels);
+    }
+    return preg_match('/-dfm-probe-\d{10}$/', $name) === 1
+      && !array_key_exists(self::PROBE_LABEL, $labels) && !array_key_exists(self::PROBE_RUN_LABEL, $labels);
+  }
+
+  /** A container list without the probes: they are no container of the user's. */
   public static function withoutProbes(array $list): array
   {
-    return array_values(array_filter($list, fn($c) => (((array) ($c['Labels'] ?? []))[self::PROBE_LABEL] ?? null) !== '1'));
+    return array_values(array_filter($list, fn($c) => !self::isProbeContainer((array) $c)));
   }
 
   /**
@@ -2527,10 +2576,11 @@ class DockerClient
 
   /**
    * Ask the daemon where the new container would get a fresh volume of its
-   * own: create the probe (never start it), read its Mounts, remove it with its
-   * volumes, then see which of its volumes are gone. The probe is removed on
-   * every path. Nothing has been stopped yet when this runs, so any failure
-   * here, including a probe that cannot be removed, fails the recreate cleanly.
+   * own: create the probe (never start it), inspect it, and read its Mounts
+   * against the volumes the VolumesFrom sources show (probeOwnPaths). The
+   * answer does not depend on removing the probe. The probe is then removed
+   * as best-effort cleanup (removeProbeBestEffort). Nothing has been stopped
+   * yet, so a failed create or inspect fails the recreate cleanly.
    *
    * @return array ['paths' => string[]|null, 'error' => string|null]
    */
@@ -2540,46 +2590,60 @@ class DockerClient
     $probeBody['Labels'][self::PROBE_RUN_LABEL] = $runId;
     $probeId = $this->createContainer($probeName, $probeBody);
     if (!$probeId) {
-      // A create that timed out here may still have finished in the daemon.
+      // Only a transport error leaves the outcome unknown: the daemon may
+      // still have finished the create. A 4xx means it refused.
       $createError = $this->lastError;
-      $this->removeProbesNamed($probeName, $runId);
+      if ($this->lastErrorCode === 0) {
+        $this->removeProbesNamed($probeName);
+      }
       return ['paths' => null, 'error' => "Could not create the volume probe container {$probeName}: " . $createError];
     }
-    $mounts = [];
+    $paths = null;
     $error = null;
     try {
       $info = $this->inspectContainerRaw($probeId);
       if ($info) {
-        $mounts = (array) ($info['Mounts'] ?? []);
+        $paths = self::probeOwnPaths(
+          (array) ($info['Mounts'] ?? []),
+          $this->sourceVolumeNames((array) ($probeBody['HostConfig']['VolumesFrom'] ?? [])),
+          self::explicitVolumeNames($probeBody)
+        );
       } else {
         $error = "Could not inspect the volume probe container {$probeName}: " . $this->lastError;
       }
     } catch (\Throwable $e) {
       $error = "Volume probe {$probeName} failed: " . $e->getMessage();
     } finally {
-      $removed = $this->removeProbeById($probeId);
+      $this->removeProbeBestEffort($probeId, $probeName);
     }
-    if (!$removed) {
-      return ['paths' => null, 'error' => "Could not remove the volume probe container {$probeName}, remove it by hand: " . $this->lastError];
-    }
-    if ($error !== null) {
-      return ['paths' => null, 'error' => $error];
-    }
-    $gone = [];
-    foreach ($mounts as $mount) {
-      $name = (string) ($mount['Name'] ?? '');
-      if (($mount['Type'] ?? '') !== 'volume' || !self::isHexName($name)) {
-        continue;
+    return $error !== null ? ['paths' => null, 'error' => $error] : ['paths' => $paths, 'error' => null];
+  }
+
+  /**
+   * The volume names in the Mounts of the VolumesFrom sources ("name" or
+   * "name:ro"), or null when one source cannot be inspected: then the probe's
+   * volumes cannot be told from a source's (see probeOwnPaths).
+   *
+   * @param string[] $volumesFrom
+   * @return string[]|null
+   */
+  private function sourceVolumeNames(array $volumesFrom): ?array
+  {
+    $names = [];
+    foreach ($volumesFrom as $entry) {
+      $source = explode(':', (string) $entry, 2)[0];
+      $info = $this->inspectContainerRaw($source);
+      if (!$info) {
+        error_log("Could not inspect the volumes-from source {$source}, so no volume is kept as the container's own: " . $this->lastError);
+        return null;
       }
-      $exists = $this->volumeExists($name);
-      if ($exists === null) {
-        return ['paths' => null, 'error' => "Could not check volume {$name} after the probe: " . $this->lastError];
-      }
-      if (!$exists) {
-        $gone[] = $name;
+      foreach ((array) ($info['Mounts'] ?? []) as $mount) {
+        if (($mount['Type'] ?? '') === 'volume' && !empty($mount['Name'])) {
+          $names[] = (string) $mount['Name'];
+        }
       }
     }
-    return ['paths' => self::probeOwnPaths($mounts, $gone), 'error' => null];
+    return $names;
   }
 
   /** A fresh id for one recreate run: digits only, so it can end a container name. */
@@ -2590,68 +2654,57 @@ class DockerClient
 
   /**
    * Remove a probe with its own volumes (v=1 leaves a source container's
-   * volumes alone), once more on failure. A 404 means it is gone: a request
-   * may have finished after the client gave up on it. A timeout, or a 409 that
-   * says the removal is in progress, means the daemon is still deleting it, so
-   * wait for the probe to disappear instead of sending a second delete.
+   * volumes alone): one request, no wait, no retry. The answer to the recreate
+   * does not depend on it, so a failure (a timeout while the daemon is still
+   * deleting, a 409) is only logged with its real text. A 404 means it is gone.
+   * A probe that stays is swept by a later recreate.
    */
-  private function removeProbeById(string $id): bool
+  private function removeProbeBestEffort(string $id, string $name): void
   {
-    for ($attempt = 0; $attempt < 2; $attempt++) {
-      if ($this->removeContainer($id, true, true, self::PROBE_REMOVE_TIMEOUT) || $this->lastErrorCode === 404) {
-        return true;
-      }
-      // A transport error (timeout, reset) leaves the outcome unknown: the daemon may still be deleting.
-      $timedOut = $this->lastErrorCode === 0 && $this->lastError !== '';
-      if (($timedOut || $this->lastErrorCode === 409) && $this->waitUntilProbeGone($id)) {
-        return true;
-      }
+    if ($this->removeContainer($id, true, true, self::PROBE_REMOVE_TIMEOUT) || $this->lastErrorCode === 404) {
+      return;
     }
-    return false;
-  }
-
-  /** Poll the probe's inspect until it answers 404. False when the budget runs out first. */
-  private function waitUntilProbeGone(string $id): bool
-  {
-    $deadline = microtime(true) + $this->probePollBudget;
-    do {
-      $this->inspectContainerRaw($id);
-      if ($this->lastErrorCode === 404) {
-        return true;
-      }
-      usleep((int) ($this->probePollInterval * 1000000));
-    } while (microtime(true) < $deadline);
-    return false;
-  }
-
-  /** The containers with these labels, or null (logged) when the lookup itself failed. */
-  private function lookupProbes(array $labels, string $what): ?array
-  {
-    $found = $this->findContainersByLabels($labels);
-    if ($this->lastError !== '') {
-      error_log("Could not look up {$what}: " . $this->lastError);
-      return null;
-    }
-    return $found;
+    error_log("Could not remove the volume probe container {$name}, a later recreate sweeps it: " . $this->lastError);
   }
 
   /**
-   * Remove the probe of this run and exact name, if one exists: a create that
-   * timed out may still have finished in the daemon, a moment later, so the
-   * lookup is tried twice. Best effort: a later recreate sweeps what is left.
+   * Docker's raw list of the containers that were never started and whose name
+   * has a probe's infix, or null (logged) when the lookup failed. The daemon's
+   * name filter is only a pre-filter: see listProbeCandidates.
    */
-  private function removeProbesNamed(string $probeName, string $runId): void
+  public function listCreatedProbeNamed(): ?array
+  {
+    $filters = rawurlencode(json_encode(['status' => ['created'], 'name' => ['-dfm-probe-']]));
+    $response = $this->request('GET', '/containers/json?all=1&filters=' . $filters);
+    if ($response === false || $this->lastError !== '') {
+      error_log('Could not look up volume probe containers: ' . $this->lastError);
+      return null;
+    }
+    return (array) $response;
+  }
+
+  /** The raw list entries that isProbeContainer accepts, or null when the lookup failed. */
+  public function listProbeCandidates(): ?array
+  {
+    $list = $this->listCreatedProbeNamed();
+    return $list === null ? null : array_values(array_filter($list, fn($c) => self::isProbeContainer((array) $c)));
+  }
+
+  /**
+   * Remove the probe with this exact name, if one exists: a create that failed
+   * with a transport error may still have finished in the daemon, a moment
+   * later, so the lookup is tried twice. One removal attempt each. Best
+   * effort: a later recreate sweeps what is left.
+   */
+  private function removeProbesNamed(string $probeName): void
   {
     for ($try = 0; $try < 2; $try++) {
       if ($try > 0) {
         usleep((int) ($this->probeLookupRetryDelay * 1000000));
       }
-      $list = $this->lookupProbes([self::PROBE_LABEL => '1', self::PROBE_RUN_LABEL => $runId], "the volume probe container {$probeName}");
-      $mine = array_filter($list ?? [], fn($f) => $f['name'] === $probeName);
+      $mine = array_filter($this->listProbeCandidates() ?? [], fn($c) => ltrim((string) ($c['Names'][0] ?? ''), '/') === $probeName);
       foreach ($mine as $found) {
-        if (!$this->removeProbeById($found['id'])) {
-          error_log("Could not remove the volume probe container {$probeName}: " . $this->lastError);
-        }
+        $this->removeProbeBestEffort((string) $found['Id'], $probeName);
       }
       if ($mine) {
         return;
@@ -2661,31 +2714,21 @@ class DockerClient
 
   /**
    * Remove the probes an earlier recreate left behind (a create that finished
-   * after the client gave up, a process that died): every container that
-   * carries PROBE_LABEL and is older than PROBE_SWEEP_MIN_AGE, whatever its
-   * name. A younger one may belong to a recreate running right now.
+   * after the client gave up, a process that died): the containers
+   * isProbeContainer accepts that are older than PROBE_SWEEP_MIN_AGE. A younger
+   * one may belong to a recreate running right now. One attempt per probe, no
+   * waiting.
    */
   public function sweepProbes(?int $now = null): void
   {
     $now ??= time();
-    foreach ($this->lookupProbes([self::PROBE_LABEL => '1'], 'old volume probe containers') ?? [] as $found) {
-      $created = (int) ($found['created'] ?? 0);
+    foreach ($this->listProbeCandidates() ?? [] as $found) {
+      $created = (int) ($found['Created'] ?? 0);
       if ($created <= 0 || $now - $created < self::PROBE_SWEEP_MIN_AGE) {
         continue;
       }
-      if (!$this->removeProbeById($found['id'])) {
-        error_log("Could not remove the old volume probe container {$found['name']}: " . $this->lastError);
-      }
+      $this->removeProbeBestEffort((string) $found['Id'], ltrim((string) ($found['Names'][0] ?? ''), '/'));
     }
-  }
-
-  /** True when the volume exists, false on 404, null when the answer is unknown. */
-  public function volumeExists(string $name): ?bool
-  {
-    if ($this->request('GET', '/volumes/' . rawurlencode($name)) !== false) {
-      return true;
-    }
-    return $this->lastErrorCode === 404 ? false : null;
   }
 
   /**
@@ -2731,12 +2774,13 @@ class DockerClient
 
     // Ask the daemon where the new image gives this container a volume of its
     // own. Before anything is stopped: a failure here changes nothing.
-    $this->sweepProbes();
     $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
-    $runId = self::newProbeRunId();
-    $probe = self::probeNeeded($probeBody, $newImageConfig)
-      ? $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . $runId, $runId)
-      : ['paths' => [], 'error' => null];
+    $probe = ['paths' => [], 'error' => null];
+    if (self::probeNeeded($probeBody, $newImageConfig)) {
+      $this->sweepProbes();
+      $runId = self::newProbeRunId();
+      $probe = $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . $runId, $runId);
+    }
     if ($probe['error'] !== null) {
       $result['error'] = "Recreate of {$containerName} not started: " . $probe['error'];
       return $result;
