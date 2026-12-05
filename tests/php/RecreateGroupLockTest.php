@@ -1,0 +1,151 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/DockerClient.php';
+
+use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\Test;
+
+/**
+ * Two recreates of one namespace group (a parent and its dependents) must not
+ * overlap (issue #49). Each group has its own flock file.
+ */
+final class RecreateGroupLockTest extends TestCase
+{
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/dfm-lock-test-' . bin2hex(random_bytes(4));
+        mkdir($this->dir);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (glob($this->dir . '/*') ?: [] as $f) {
+            unlink($f);
+        }
+        rmdir($this->dir);
+    }
+
+    /** A client whose group for each id comes from $groups; a list is consumed in turn. */
+    private static function client(array $groups): object
+    {
+        return new class($groups) {
+            public function __construct(private array $groups)
+            {
+            }
+
+            public function namespaceGroupRoot($ref): string
+            {
+                $g = $this->groups[$ref];
+                if (!is_array($g)) {
+                    return $g;
+                }
+                return count($g) > 1 ? array_shift($this->groups[$ref]) : $g[0];
+            }
+        };
+    }
+
+    #[Test]
+    public function a_busy_lock_reports_waiting_then_gives_up(): void
+    {
+        $path = $this->dir . '/x.lock';
+        $held = acquireRecreateLock($path);
+        $beats = [];
+        try {
+            acquireRecreateLock($path, function ($secs) use (&$beats) {
+                $beats[] = $secs;
+            }, 0.4, 0.1, 20000);
+            $this->fail('expected a timeout');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('waiting for another update', $e->getMessage());
+        }
+        // Told at once, then again on each heartbeat: the stream is never silent for long.
+        $this->assertGreaterThanOrEqual(3, count($beats));
+        fclose($held);
+        fclose(acquireRecreateLock($path)); // free again after release
+    }
+
+    #[Test]
+    public function the_same_group_waits_and_another_group_does_not(): void
+    {
+        $client = self::client(['parent' => 'web', 'child' => 'web', 'other' => 'db']);
+        $outcome = [];
+        withRecreateGroupLock($client, 'parent', function () use ($client, &$outcome) {
+            // A dependent's own request, while the parent's group runs.
+            try {
+                withRecreateGroupLock($client, 'child', fn() => 'ran', null, $this->dir, 0.3);
+                $outcome['same'] = 'ran';
+            } catch (\RuntimeException $e) {
+                $outcome['same'] = 'blocked';
+            }
+            $outcome['other'] = withRecreateGroupLock($client, 'other', fn() => 'ran', null, $this->dir, 0.3);
+        }, null, $this->dir);
+        $this->assertSame(['same' => 'blocked', 'other' => 'ran'], $outcome);
+        // Released when the callback returned.
+        $this->assertSame('ran', withRecreateGroupLock($client, 'child', fn() => 'ran', null, $this->dir, 0.3));
+    }
+
+    #[Test]
+    public function releases_the_lock_when_the_callback_throws(): void
+    {
+        $client = self::client(['a' => 'g']);
+        try {
+            withRecreateGroupLock($client, 'a', function () {
+                throw new \LogicException('boom');
+            }, null, $this->dir);
+        } catch (\LogicException $e) {
+        }
+        $this->assertSame('ran', withRecreateGroupLock($client, 'a', fn() => 'ran', null, $this->dir, 0.3));
+    }
+
+    #[Test]
+    public function locks_the_new_group_when_it_moved_while_waiting(): void
+    {
+        // First lookup: the dead parent id, which later resolves to the name.
+        $client = self::client(['c' => ['deadid', 'web']]);
+        $seen = null;
+        withRecreateGroupLock($client, 'c', function () use (&$seen) {
+            $seen = 'ran';
+        }, null, $this->dir);
+        $this->assertSame('ran', $seen);
+        $this->assertCount(2, glob($this->dir . '/*.lock'), 'both groups were locked in turn');
+    }
+
+    #[Test]
+    public function the_group_root_is_the_topmost_parent_with_a_mid_recreate_name_cleaned(): void
+    {
+        $inspects = [
+            'child' => ['Id' => 'c1', 'Name' => '/child', 'HostConfig' => ['NetworkMode' => 'container:mid']],
+            'mid' => ['Id' => 'm1', 'Name' => '/mid-recreating-1700000000', 'HostConfig' => ['PidMode' => 'container:top']],
+            'mid-recreating-1700000000' => ['Id' => 'm1', 'Name' => '/mid-recreating-1700000000', 'HostConfig' => ['PidMode' => 'container:top']],
+            'top' => ['Id' => 't1', 'Name' => '/top', 'HostConfig' => ['NetworkMode' => 'bridge']],
+            'solo' => ['Id' => 's1', 'Name' => '/solo', 'HostConfig' => []],
+            'lost' => ['Id' => 'l1', 'Name' => '/lost', 'HostConfig' => ['NetworkMode' => 'container:gone']],
+        ];
+        $client = new class($inspects) extends DockerClient {
+            public function __construct(private array $inspects)
+            {
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return $this->inspects[$id] ?? null;
+            }
+
+            public function findContainersByLabels(array $labels)
+            {
+                return [];
+            }
+        };
+        $this->assertSame('top', $client->namespaceGroupRoot('child'));
+        $this->assertSame('top', $client->namespaceGroupRoot('mid'));
+        $this->assertSame('solo', $client->namespaceGroupRoot('solo'));
+        // A parent that cannot be found: its own recreate fails its preflight before anything stops.
+        $this->assertSame('lost', $client->namespaceGroupRoot('lost'));
+        $this->assertSame('unknown', $client->namespaceGroupRoot('unknown'));
+    }
+}

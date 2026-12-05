@@ -2796,6 +2796,41 @@ class DockerClient
   }
 
   /**
+   * The name of the container at the top of $ref's namespace group: the one
+   * it joins (`container:<ref>` in NetworkMode, IpcMode or PidMode, resolved
+   * the way recreate resolves it), then the one that one joins, and so on. A
+   * container that joins nothing, or whose parent cannot be found, is its own
+   * root. A parent caught mid-recreate still carries its `-recreating-<time>`
+   * name, which is dropped, so it and its dependents name the same group.
+   * Only used to pick a lock, so a lookup that fails just ends the climb.
+   */
+  public function namespaceGroupRoot($ref): string
+  {
+    $name = (string) $ref;
+    $seen = [];
+    for ($depth = 0; $depth < 8; $depth++) {
+      $inspect = $this->inspectContainerRaw($ref);
+      if (!is_array($inspect) || empty($inspect['Id']) || isset($seen[$inspect['Id']])) {
+        return $name;
+      }
+      $seen[$inspect['Id']] = true;
+      $name = preg_replace('/-recreating-\d+$/', '', ltrim((string) ($inspect['Name'] ?? ''), '/')) ?: $name;
+      $plan = self::planSharedNamespaces(
+        $inspect,
+        fn($r) => $this->inspectContainerRaw($r),
+        fn($labels) => $this->findContainersByLabels($labels),
+        self::templateSharedModes($name)
+      );
+      $parent = $plan['error'] === null ? reset($plan['modes']) : false;
+      if (!is_string($parent) || strncmp($parent, 'container:', 10) !== 0) {
+        return $name;
+      }
+      $ref = substr($parent, 10);
+    }
+    return $name;
+  }
+
+  /**
    * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
    * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
    * container has no template.

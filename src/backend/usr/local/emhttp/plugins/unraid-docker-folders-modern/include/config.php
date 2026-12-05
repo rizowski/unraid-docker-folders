@@ -535,7 +535,101 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  * @return array DockerClient::recreateContainer()'s result, error always set on
  *   failure, plus `dependents`: list of ['id', 'name', 'parent', 'success', 'error']
  */
-function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = [])
+function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = [], ?callable $onWait = null)
+{
+  if ($parentRenames !== []) {
+    // A dependent of a recreate that already holds its group's lock.
+    return recreateGroupMember($dockerClient, $name, $id, $parentRenames);
+  }
+  try {
+    return withRecreateGroupLock(
+      $dockerClient,
+      $id,
+      fn() => recreateGroupMember($dockerClient, $name, $id, []),
+      $onWait
+    );
+  } catch (\RuntimeException $e) {
+    logUpdate("RECREATE FAIL {$name}: {$e->getMessage()}");
+    return ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
+  }
+}
+
+/**
+ * The directory of the recreate lock files: /var/run on Unraid, the system
+ * temp directory where that is not writable (tests, a dev machine).
+ */
+function recreateLockDir()
+{
+  return is_dir('/var/run') && is_writable('/var/run') ? '/var/run' : sys_get_temp_dir();
+}
+
+/**
+ * Take an exclusive flock on $path, waiting for it. Polls rather than blocks,
+ * so `$onWait` can tell the caller (an SSE stream) it is queued: once when the
+ * lock is first found busy, then every $heartbeat seconds.
+ *
+ * @return resource the open handle; fclose() it to release
+ * @throws \RuntimeException when the lock is still busy after $timeout seconds
+ */
+function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $heartbeat = 15, $pollMicros = 200000)
+{
+  $fh = fopen($path, 'c');
+  if ($fh === false) {
+    throw new \RuntimeException("Cannot open the recreate lock {$path}");
+  }
+  $start = microtime(true);
+  $lastBeat = null;
+  while (!flock($fh, LOCK_EX | LOCK_NB)) {
+    $now = microtime(true);
+    if ($now - $start >= $timeout) {
+      fclose($fh);
+      throw new \RuntimeException("Gave up after {$timeout}s waiting for another update of the same containers to finish");
+    }
+    if ($onWait !== null && ($lastBeat === null || $now - $lastBeat >= $heartbeat)) {
+      $lastBeat = $now;
+      $onWait((int) ($now - $start));
+    }
+    usleep($pollMicros);
+  }
+  return $fh;
+}
+
+/**
+ * Run $fn while holding the lock of the namespace group $id belongs to: the
+ * topmost container it joins (`--net=container:X`, IPC, PID), or itself. A
+ * parent's recreate and its dependents' recreates all run under that one lock,
+ * so two requests cannot recreate a parent and its child at the same time, or
+ * recreate a child while the parent's dependents step is running (issue #49).
+ * Unrelated groups do not wait for each other. The group is looked up again
+ * after the lock is held, and the lock is retried when it moved.
+ *
+ * @param callable|null $onWait fn(string $group, int $secondsWaited)
+ * @param string|null $lockDir test hook
+ * @throws \RuntimeException on timeout
+ */
+function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600)
+{
+  $lockDir = $lockDir ?? recreateLockDir();
+  for ($attempt = 0; $attempt < 3; $attempt++) {
+    $group = $dockerClient->namespaceGroupRoot($id);
+    $wait = $onWait === null ? null : fn($secs) => $onWait($group, $secs);
+    $fh = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, $timeout);
+    if ($attempt < 2 && $dockerClient->namespaceGroupRoot($id) !== $group) {
+      fclose($fh); // the group changed while this waited: lock the right one
+      continue;
+    }
+    try {
+      return $fn();
+    } finally {
+      fclose($fh);
+    }
+  }
+}
+
+/**
+ * recreateOneContainer() without the group lock: the caller holds it.
+ */
+function recreateGroupMember($dockerClient, $name, $id, array $parentRenames)
 {
   // Look before the recreate: a container that shares this one's PID namespace
   // dies when this one stops, so its running state is only true beforehand.
@@ -567,7 +661,7 @@ function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = 
   }
   foreach ($found as $child) {
     logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-    $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
+    $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
     $error = $sub['error'];
     if ($sub['success'] && $child['running']) {
       // It was running, but a PID-namespace child died with its parent, so the

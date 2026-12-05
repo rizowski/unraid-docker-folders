@@ -141,7 +141,12 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
 
       sendSSE('recreating', ['container' => $cName, 'message' => "Recreating {$cName}..."]);
 
-      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId);
+      // Another update of the same containers (this one's parent or dependents)
+      // may be running. Say so now and every 15s, so the stream is not silent.
+      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId, [], function ($group, $secs) use ($cName) {
+        logUpdate("RECREATE Waiting for another update of {$group} before {$cName} ({$secs}s)");
+        sendSSE('recreating', ['container' => $cName, 'message' => "Waiting for another update of {$group} to finish before recreating {$cName}..."]);
+      });
 
       if ($recreateResult['success']) {
         $anyRecreated = true;
