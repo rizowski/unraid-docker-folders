@@ -836,7 +836,13 @@ class ScheduleManager
       return ['success' => false, 'message' => "Update failed for {$containerName}: {$recreated['error']}"];
     }
     syncUnraidStatusAfterRecreate($docker, $this->db, $image);
-    return ['success' => true, 'message' => "Updated {$containerName} to the latest {$image}"];
+    $message = "Updated {$containerName} to the latest {$image}";
+    foreach ($recreated['dependents'] as $dep) {
+      $message .= $dep['success']
+        ? ". Recreated {$dep['name']}, which joins it"
+        : ". {$dep['name']}, which joins it, was not recreated: {$dep['error']}";
+    }
+    return ['success' => true, 'message' => $message];
   }
 
   private function executeStackAction($projectName, $action)

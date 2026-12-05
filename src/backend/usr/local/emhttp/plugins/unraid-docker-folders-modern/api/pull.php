@@ -127,18 +127,32 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
       ]);
     }
 
+    // Parents first, so each dependent is recreated once, on the new parent.
+    $matchingContainers = orderParentsFirst($dockerClient, $matchingContainers);
+    $ids = array_column($matchingContainers, 'id');
+
     $anyRecreated = false;
-    foreach ($matchingContainers as $container) {
+    foreach ($matchingContainers as $index => $container) {
       $cName = $container['name'];
       $cId = $container['id'];
 
       sendSSE('recreating', ['container' => $cName, 'message' => "Recreating {$cName}..."]);
 
-      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId);
+      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId, array_slice($ids, $index + 1));
 
       if ($recreateResult['success']) {
         $anyRecreated = true;
         sendSSE('recreated', ['container' => $cName, 'message' => "{$cName} updated successfully"]);
+        foreach ($recreateResult['dependents'] as $dep) {
+          if ($dep['success']) {
+            sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}"]);
+          } else {
+            sendSSE('recreate_error', [
+              'container' => $dep['name'],
+              'message' => "{$dep['parent']} was updated, but {$dep['name']} (it joins {$dep['parent']}) was not recreated: {$dep['error']}",
+            ]);
+          }
+        }
       } else {
         sendSSE('recreate_error', [
           'container' => $cName,

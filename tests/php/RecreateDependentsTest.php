@@ -1,0 +1,171 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/DockerClient.php';
+
+use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\Test;
+
+/**
+ * A recreated parent leaves each container that joins its namespaces with a
+ * dead id. recreateOneContainer() recreates those dependents (issues #49, #43).
+ */
+final class RecreateDependentsTest extends TestCase
+{
+    private const P = 'pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp';
+    private const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    private const B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    private static function inspect(string $id, string $name, array $host = [], bool $running = true): array
+    {
+        return ['Id' => $id, 'Name' => '/' . $name, 'HostConfig' => $host, 'State' => ['Running' => $running]];
+    }
+
+    private static function parents(): array
+    {
+        return [['id' => self::P, 'name' => 'parent']];
+    }
+
+    #[Test]
+    public function finds_dependents_by_id_and_by_name_in_any_namespace_field(): void
+    {
+        $found = DockerClient::dependentsByParent(self::parents(), [
+            self::inspect(self::P, 'parent'),
+            self::inspect(self::A, 'by-id', ['NetworkMode' => 'container:' . self::P]),
+            self::inspect(self::B, 'by-name', ['NetworkMode' => 'bridge', 'PidMode' => 'container:parent']),
+            self::inspect('cc', 'ipc', ['IpcMode' => 'container:parent']),
+            self::inspect('dd', 'other', ['NetworkMode' => 'container:someone-else']),
+            self::inspect('ee', 'plain', ['NetworkMode' => 'bridge']),
+        ]);
+        $this->assertSame(['by-id', 'by-name', 'ipc'], array_column($found[self::P], 'name'));
+    }
+
+    #[Test]
+    public function reports_running_and_stopped_dependents(): void
+    {
+        $found = DockerClient::dependentsByParent(self::parents(), [
+            self::inspect(self::A, 'up', ['NetworkMode' => 'container:parent']),
+            self::inspect(self::B, 'down', ['NetworkMode' => 'container:parent'], false),
+        ]);
+        $this->assertSame([true, false], array_column($found[self::P], 'running'));
+    }
+
+    /** A fake client: records recreate calls, fails the ids in $fail. */
+    private static function client(array $dependents, array $fail = []): object
+    {
+        return new class($dependents, $fail) {
+            public array $recreated = [];
+
+            public function __construct(private array $dependents, private array $fail)
+            {
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return ['Id' => $id];
+            }
+
+            public function recreateContainer($id)
+            {
+                $this->recreated[] = $id;
+                return in_array($id, $this->fail, true)
+                    ? ['success' => false, 'newId' => null, 'error' => 'boom ' . $id]
+                    : ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
+            }
+
+            public function findDependents(array $parents): array
+            {
+                $out = [];
+                foreach ($parents as $p) {
+                    $out[$p['id']] = $this->dependents[$p['id']] ?? [];
+                }
+                return $out;
+            }
+        };
+    }
+
+    private static function dep(string $id, string $name, bool $running = true): array
+    {
+        return ['id' => $id, 'name' => $name, 'running' => $running];
+    }
+
+    #[Test]
+    public function recreates_running_and_stopped_dependents_after_the_parent(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'a'), self::dep(self::B, 'b', false)]]);
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertTrue($result['success']);
+        $this->assertSame([self::P, self::A, self::B], $client->recreated);
+        $this->assertSame([true, true], array_column($result['dependents'], 'success'));
+    }
+
+    #[Test]
+    public function a_failed_dependent_does_not_fail_the_parent_or_stop_the_next(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'a'), self::dep(self::B, 'b')]], [self::A]);
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertTrue($result['success']);
+        $this->assertNull($result['error']);
+        $this->assertSame([self::P, self::A, self::B], $client->recreated);
+        $this->assertSame([false, true], array_column($result['dependents'], 'success'));
+        $this->assertSame('boom ' . self::A, $result['dependents'][0]['error']);
+        $this->assertSame('parent', $result['dependents'][0]['parent']);
+    }
+
+    #[Test]
+    public function a_failed_parent_leaves_its_dependents_alone(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'a')]], [self::P]);
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertFalse($result['success']);
+        $this->assertSame([self::P], $client->recreated);
+        $this->assertSame([], $result['dependents']);
+    }
+
+    #[Test]
+    public function skips_a_dependent_the_batch_recreates_itself(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'a'), self::dep(self::B, 'b')]]);
+        $result = recreateOneContainer($client, 'parent', self::P, [self::A]);
+        $this->assertSame([self::P, self::B], $client->recreated);
+        $this->assertSame(['b'], array_column($result['dependents'], 'name'));
+    }
+
+    #[Test]
+    public function a_batch_puts_the_child_after_its_parent(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'child')]]);
+        $targets = [
+            ['id' => self::A, 'name' => 'child'],
+            ['id' => self::P, 'name' => 'parent'],
+            ['id' => self::B, 'name' => 'other'],
+        ];
+        $ordered = orderParentsFirst($client, $targets);
+        $this->assertSame(['parent', 'other', 'child'], array_column($ordered, 'name'));
+    }
+
+    #[Test]
+    public function a_batch_recreates_each_container_once(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'child')]]);
+        $targets = orderParentsFirst($client, [
+            ['id' => self::A, 'name' => 'child'],
+            ['id' => self::P, 'name' => 'parent'],
+        ]);
+        $ids = array_column($targets, 'id');
+        foreach ($targets as $i => $t) {
+            recreateOneContainer($client, $t['name'], $t['id'], array_slice($ids, $i + 1));
+        }
+        $this->assertSame([self::P, self::A], $client->recreated);
+    }
+
+    #[Test]
+    public function a_single_target_batch_needs_no_lookup(): void
+    {
+        $client = self::client([]);
+        $one = [['id' => self::A, 'name' => 'a']];
+        $this->assertSame($one, orderParentsFirst($client, $one));
+    }
+}

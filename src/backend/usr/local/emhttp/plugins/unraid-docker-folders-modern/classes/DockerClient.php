@@ -2849,6 +2849,58 @@ class DockerClient
   }
 
   /**
+   * Which containers join each parent's namespaces.
+   *
+   * A child holds `container:<ref>` in NetworkMode, IpcMode or PidMode, and
+   * Docker stores the parent's id there, so a recreated parent leaves every
+   * child with a dead id (issue #49). A child counts when <ref> is the
+   * parent's id or its name. Pure, so the tests can feed it.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   * @param array[] $inspects container inspect payloads, parents included
+   * @return array parent id => list of ['id', 'name', 'running']
+   */
+  public static function dependentsByParent(array $parents, array $inspects): array
+  {
+    $found = [];
+    foreach ($parents as $parent) {
+      $found[$parent['id']] = [];
+    }
+    foreach ($inspects as $child) {
+      $childId = (string) ($child['Id'] ?? '');
+      foreach ($parents as $parent) {
+        if ($childId === '' || $childId === $parent['id']) {
+          continue;
+        }
+        foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+          $mode = (string) ($child['HostConfig'][$field] ?? '');
+          if ($mode === 'container:' . $parent['id'] || $mode === 'container:' . $parent['name']) {
+            $found[$parent['id']][] = [
+              'id' => $childId,
+              'name' => ltrim((string) ($child['Name'] ?? ''), '/'),
+              'running' => ($child['State']['Running'] ?? false) === true,
+            ];
+            break;
+          }
+        }
+      }
+    }
+    return $found;
+  }
+
+  /**
+   * dependentsByParent() over every container on the host, one inspect each.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   */
+  public function findDependents(array $parents): array
+  {
+    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $this->listContainersRaw() ?? []));
+    $inspects = array_filter($this->inspectMany(array_values($ids)));
+    return self::dependentsByParent($parents, $inspects);
+  }
+
+  /**
    * Recreate a container with its current configuration but the latest image
    *
    * Safely: inspect → stop → rename → create → start → remove old

@@ -522,19 +522,89 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  * Recreate one container on its image's current build, with the update log
  * lines that pull.php and a scheduled update share.
  *
- * @return array DockerClient::recreateContainer()'s result, error always set on failure
+ * Containers that join this one's namespaces (`--net=container:X`, and the
+ * IPC and PID forms) hold its old id, so once this recreate succeeds each is
+ * recreated too, running or stopped, and joins the new one by name. A stopped
+ * one is recreated and left stopped, because a plain start of it would fail on
+ * the dead id. A dependent that fails rolls back on its own and does not
+ * change this result: the parent is updated either way, and the failure is
+ * listed in `dependents`. A dependent in $skipIds is a target of the same batch
+ * and gets its own turn, so it is not recreated twice.
+ *
+ * @param string[] $skipIds ids of containers the caller recreates itself
+ * @return array DockerClient::recreateContainer()'s result, error always set on
+ *   failure, plus `dependents`: list of ['name', 'parent', 'success', 'error']
  */
-function recreateOneContainer($dockerClient, $name, $id)
+function recreateOneContainer($dockerClient, $name, $id, array $skipIds = [])
 {
+  $old = $dockerClient->inspectContainerRaw($id);
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
   $result = $dockerClient->recreateContainer($id);
-  if ($result['success']) {
-    logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
-  } else {
+  $result['dependents'] = [];
+  if (!$result['success']) {
     $result['error'] = $result['error'] ?? 'Unknown error';
     logUpdate("RECREATE FAIL {$name}: {$result['error']}");
+    return $result;
+  }
+  logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
+
+  if (!is_array($old) || empty($old['Id'])) {
+    return $result;
+  }
+  try {
+    $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]]);
+    foreach ($found[$old['Id']] ?? [] as $child) {
+      if (in_array($child['id'], $skipIds, true)) {
+        continue;
+      }
+      logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
+      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], $skipIds);
+      $result['dependents'][] = [
+        'name' => $child['name'],
+        'parent' => $name,
+        'success' => $sub['success'],
+        'error' => $sub['error'],
+      ];
+      array_push($result['dependents'], ...$sub['dependents']);
+    }
+  } catch (\Throwable $e) {
+    // The parent is done. Say why its dependents were not looked at.
+    logUpdate("RECREATE WARN {$name}: dependents lookup failed: " . $e->getMessage());
+    $result['dependents'][] = ['name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $e->getMessage()];
   }
   return $result;
+}
+
+/**
+ * Order a batch so a target that joins another target's namespaces comes after
+ * it. The parent's dependent pass then recreates the child once, on the new
+ * parent. The rest keep their order. One inspect pass, and only for a batch of
+ * two or more.
+ *
+ * @param array[] $targets selectRecreateTargets() targets
+ */
+function orderParentsFirst($dockerClient, array $targets)
+{
+  if (count($targets) < 2) {
+    return $targets;
+  }
+  $targetIds = array_column($targets, 'id');
+  $dependentIds = [];
+  try {
+    $parents = array_map(fn($t) => ['id' => $t['id'], 'name' => $t['name']], $targets);
+    foreach ($dockerClient->findDependents($parents) as $children) {
+      foreach ($children as $child) {
+        if (in_array($child['id'], $targetIds, true)) {
+          $dependentIds[] = $child['id'];
+        }
+      }
+    }
+  } catch (\Throwable $e) {
+    logUpdate('RECREATE WARN dependents lookup failed: ' . $e->getMessage());
+  }
+  $first = array_filter($targets, fn($t) => !in_array($t['id'], $dependentIds, true));
+  $last = array_filter($targets, fn($t) => in_array($t['id'], $dependentIds, true));
+  return array_merge(array_values($first), array_values($last));
 }
 
 /**
