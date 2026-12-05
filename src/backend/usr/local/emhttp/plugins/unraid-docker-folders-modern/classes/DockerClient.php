@@ -2010,7 +2010,9 @@ class DockerClient
    * it in Config.MacAddress, and the Config.MacAddress rule below hands it to
    * the primary endpoint. Known gap: on a secondary network nothing tells a
    * user-set MAC from a generated one, so a user-set MAC of that shape without
-   * a fixed IP is dropped there.
+   * a fixed IPv4 is dropped there. Only a fixed IPv4 keeps it: an endpoint
+   * with `--ip6` alone still gets a new IPv4, so its MAC is dropped too, and a
+   * user-set MAC of that shape on such an endpoint is lost on Docker before 28.
    *
    * @return array{primary: ?string, endpoints: array<string, object>}
    */

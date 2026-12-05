@@ -76,8 +76,10 @@ export function endpointMacsSupported(apiVersion: string | null | undefined): bo
  * daemon before Docker 28 still reports it in Config.MacAddress, and
  * `buildCreateBody` hands that to the primary endpoint. Known gap: on a
  * secondary network nothing tells the two apart, so a user-set MAC of that shape
- * without a fixed IP is dropped there. Same as `DockerClient::planNetworks`
- * with $derivedMacs.
+ * without a fixed IPv4 is dropped there. Only a fixed IPv4 keeps it: an endpoint
+ * with `--ip6` alone still gets a new IPv4, so its MAC is dropped too, and a
+ * user-set MAC of that shape on such an endpoint is lost on Docker before 28.
+ * Same as `DockerClient::planNetworks` with $derivedMacs.
  */
 function dropsDerivedMac(endpoint: RawConfig, derivedMacs: boolean): boolean {
     if (!derivedMacs) return false;
