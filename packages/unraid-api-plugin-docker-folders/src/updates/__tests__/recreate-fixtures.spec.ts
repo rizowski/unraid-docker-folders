@@ -32,7 +32,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
     });
 
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig);
+        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, false, false);
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
     });
@@ -50,7 +50,7 @@ const macCases = JSON.parse(readFileSync(macPath, 'utf8')) as MacCase[];
 
 describe('recreate endpoint MACs: fixtures shared with PHP', () => {
     it.each(macCases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', null, null, c.derivedMacs ?? false);
+        const body = buildCreateBody(c.inspect, 'app', null, null, c.derivedMacs ?? false, true);
         const endpoints = (body.NetworkingConfig as { EndpointsConfig: Record<string, { MacAddress?: string }> })
             .EndpointsConfig;
         const macs = Object.fromEntries(Object.entries(endpoints).map(([n, e]) => [n, e.MacAddress ?? null]));

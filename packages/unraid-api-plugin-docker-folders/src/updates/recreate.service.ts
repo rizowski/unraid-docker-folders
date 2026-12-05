@@ -268,7 +268,7 @@ export function buildCreateBody(
     oldImageConfig: RawConfig | null = null,
     newImageConfig: RawConfig | null = null,
     derivedMacs = false,
-    endpointMacs = true,
+    endpointMacs = false,
 ): RawConfig {
     const hostConfig = (inspect.HostConfig ?? {}) as RawConfig;
     const config = userSettingsConfig(
