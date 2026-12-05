@@ -537,7 +537,19 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  */
 function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = [])
 {
+  // Look before the recreate: a container that shares this one's PID namespace
+  // dies when this one stops, so its running state is only true beforehand.
   $old = $dockerClient->inspectContainerRaw($id);
+  $found = [];
+  $lookupError = null;
+  if (is_array($old) && !empty($old['Id'])) {
+    try {
+      $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]])[$old['Id']] ?? [];
+    } catch (\Throwable $e) {
+      $lookupError = $e->getMessage();
+    }
+  }
+
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
   $result = $dockerClient->recreateContainer($id, $parentRenames);
   $result['dependents'] = [];
@@ -548,27 +560,32 @@ function recreateOneContainer($dockerClient, $name, $id, array $parentRenames = 
   }
   logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
 
-  if (!is_array($old) || empty($old['Id'])) {
-    return $result;
-  }
-  try {
-    $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]]);
-    foreach ($found[$old['Id']] ?? [] as $child) {
-      logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-      $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
-      $result['dependents'][] = [
-        'id' => $child['id'],
-        'name' => $child['name'],
-        'parent' => $name,
-        'success' => $sub['success'],
-        'error' => $sub['error'],
-      ];
-      array_push($result['dependents'], ...$sub['dependents']);
-    }
-  } catch (\Throwable $e) {
+  if ($lookupError !== null) {
     // The parent is done. Say why its dependents were not looked at.
-    logUpdate("RECREATE WARN {$name}: dependents lookup failed: " . $e->getMessage());
-    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $e->getMessage()];
+    logUpdate("RECREATE WARN {$name}: dependents lookup failed: {$lookupError}");
+    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $lookupError];
+  }
+  foreach ($found as $child) {
+    logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
+    $sub = recreateOneContainer($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
+    $error = $sub['error'];
+    if ($sub['success'] && $child['running']) {
+      // It was running, but a PID-namespace child died with its parent, so the
+      // recreate saw it stopped and left the new one stopped.
+      $now = $dockerClient->inspectContainerRaw($sub['newId']);
+      if (!(($now['State']['Running'] ?? false) === true) && !$dockerClient->startContainer($sub['newId'])) {
+        $sub['success'] = false;
+        $error = "Recreated {$child['name']}, but it did not start: " . $dockerClient->getLastError();
+      }
+    }
+    $result['dependents'][] = [
+      'id' => $child['id'],
+      'name' => $child['name'],
+      'parent' => $name,
+      'success' => $sub['success'],
+      'error' => $error,
+    ];
+    array_push($result['dependents'], ...$sub['dependents']);
   }
   return $result;
 }

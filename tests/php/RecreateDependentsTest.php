@@ -63,9 +63,24 @@ final class RecreateDependentsTest extends TestCase
             {
             }
 
+            public array $started = [];
+            /** ids that report stopped after their recreate, as a PID child does */
+            public array $dead = [];
+
             public function inspectContainerRaw($id)
             {
-                return ['Id' => $id];
+                return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
+            }
+
+            public function startContainer($id)
+            {
+                $this->started[] = $id;
+                return !in_array($id, $this->fail, true);
+            }
+
+            public function getLastError()
+            {
+                return 'cannot start';
             }
 
             public function recreateContainer($id, array $renames = [])
@@ -127,6 +142,28 @@ final class RecreateDependentsTest extends TestCase
         $this->assertFalse($result['success']);
         $this->assertSame([self::P], $client->recreated);
         $this->assertSame([], $result['dependents']);
+    }
+
+    #[Test]
+    public function restarts_a_dependent_that_died_with_its_parent(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'pidchild'), self::dep(self::B, 'quiet', false)]]);
+        $client->dead = ['new-' . self::A, 'new-' . self::B];
+        $result = recreateOneContainer($client, 'parent', self::P);
+        // The one that ran is started again. The one that was stopped stays stopped.
+        $this->assertSame(['new-' . self::A], $client->started);
+        $this->assertSame([true, true], array_column($result['dependents'], 'success'));
+    }
+
+    #[Test]
+    public function reports_a_dependent_that_recreated_but_did_not_start(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'pidchild')]], ['new-' . self::A]);
+        $client->dead = ['new-' . self::A];
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertTrue($result['success']);
+        $this->assertFalse($result['dependents'][0]['success']);
+        $this->assertStringContainsString('did not start', $result['dependents'][0]['error']);
     }
 
     #[Test]
