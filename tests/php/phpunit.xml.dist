@@ -26,6 +26,7 @@
       <file>DockerClientErrorReasonTest.php</file>
       <file>DockerClientOomPlanTest.php</file>
       <file>DockerClientSharedNetworkTest.php</file>
+      <file>DockerClientSharedNamespaceTest.php</file>
       <file>DockerClientRecreateNetworksTest.php</file>
       <file>DockerClientRecreateUserSettingsTest.php</file>
       <file>DockerClientRecreateBodyTest.php</file>

@@ -1,0 +1,146 @@
+<?php
+
+declare(strict_types=1);
+
+if (!defined('DOCKER_SOCKET')) {
+    define('DOCKER_SOCKET', '/var/run/docker.sock');
+}
+if (!defined('DOCKER_API_VERSION')) {
+    define('DOCKER_API_VERSION', 'v1.41');
+}
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/DockerClient.php';
+
+use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\Test;
+
+/**
+ * A child that joins a parent's namespaces (`container:<ref>`) must name a
+ * parent that exists when it is recreated (issue #49).
+ */
+final class DockerClientSharedNamespaceTest extends TestCase
+{
+    private const OLD = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    private const NEW = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    private static function child(array $host, array $labels = []): array
+    {
+        return ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
+    }
+
+    private static function inspectOf(array $known): callable
+    {
+        return fn(string $ref) => $known[$ref] ?? null;
+    }
+
+    private static function noLabels(): callable
+    {
+        return function (array $labels): array {
+            throw new LogicException('label lookup not expected');
+        };
+    }
+
+    #[Test]
+    public function existingParentByIdBecomesItsName(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'container:' . self::NEW]),
+            self::inspectOf([self::NEW => ['Id' => self::NEW, 'Name' => '/parent']]),
+            self::noLabels()
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:parent'], $plan['modes']);
+    }
+
+    #[Test]
+    public function ipcAndPidModesAreRewrittenToo(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'container:parent', 'IpcMode' => 'container:' . self::NEW, 'PidMode' => 'container:' . self::NEW, 'UTSMode' => '']),
+            self::inspectOf([
+                'parent' => ['Id' => self::NEW, 'Name' => '/parent'],
+                self::NEW => ['Id' => self::NEW, 'Name' => '/parent'],
+            ]),
+            self::noLabels()
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame([
+            'NetworkMode' => 'container:parent',
+            'IpcMode' => 'container:parent',
+            'PidMode' => 'container:parent',
+        ], $plan['modes']);
+    }
+
+    #[Test]
+    public function otherModesAreLeftAlone(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'bridge', 'IpcMode' => 'shareable', 'PidMode' => 'host']),
+            self::inspectOf([]),
+            self::noLabels()
+        );
+        $this->assertSame([], $plan['modes']);
+        $this->assertNull($plan['error']);
+    }
+
+    #[Test]
+    public function staleIdResolvesThroughTheComposeDependency(): void
+    {
+        $asked = null;
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(
+                ['NetworkMode' => 'container:' . self::OLD],
+                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true']
+            ),
+            self::inspectOf([]),
+            function (array $labels) use (&$asked): array {
+                $asked = $labels;
+                return [['id' => self::NEW, 'name' => 'stack-vpn-1']];
+            }
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+        $this->assertSame(['com.docker.compose.project' => 'stack', 'com.docker.compose.service' => 'vpn'], $asked);
+    }
+
+    #[Test]
+    public function staleIdWithoutLabelsIsAnError(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(['NetworkMode' => 'container:' . self::OLD]),
+            self::inspectOf([]),
+            self::noLabels()
+        );
+        $this->assertSame([], $plan['modes']);
+        $this->assertStringContainsString('NetworkMode joins container aaaaaaaaaaaa, which no longer exists', $plan['error']);
+    }
+
+    #[Test]
+    public function staleIdWithSeveralDependenciesIsAnError(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(
+                ['IpcMode' => 'container:' . self::OLD],
+                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true,db:service_started:true']
+            ),
+            self::inspectOf([]),
+            self::noLabels()
+        );
+        $this->assertNotNull($plan['error']);
+        $this->assertStringContainsString('IpcMode', $plan['error']);
+    }
+
+    #[Test]
+    public function staleIdWithNoOrManyMatchingContainersIsAnError(): void
+    {
+        $labels = ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true'];
+        foreach ([[], [['id' => 'x', 'name' => 'a'], ['id' => 'y', 'name' => 'b']]] as $found) {
+            $plan = DockerClient::planSharedNamespaces(
+                self::child(['PidMode' => 'container:' . self::OLD], $labels),
+                self::inspectOf([]),
+                fn(array $l): array => $found
+            );
+            $this->assertNotNull($plan['error']);
+        }
+    }
+}

@@ -2735,6 +2735,86 @@ class DockerClient
   }
 
   /**
+   * Point NetworkMode, IpcMode and PidMode that join another container
+   * (`container:<ref>`) at that container's current name.
+   *
+   * A recreate gives the parent a new id, so a mode that holds the old id
+   * makes the child's start fail with "No such container" (issue #49). Unraid's
+   * own templates store the name, which survives later parent recreates.
+   *
+   * When <ref> no longer exists, a Compose child names its parent in the
+   * `com.docker.compose.depends_on` label (service:condition:restart, ...).
+   * That is used only when it names exactly one service of the child's
+   * project and exactly one container runs it. Anything else is an error, so
+   * the caller fails before it stops or renames anything.
+   *
+   * Pure apart from the two lookups, so the tests can feed them.
+   *
+   * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
+   * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
+   */
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels): array
+  {
+    $modes = [];
+    $hostConfig = $inspect['HostConfig'] ?? [];
+    $selfId = (string) ($inspect['Id'] ?? '');
+    foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+      $mode = (string) ($hostConfig[$field] ?? '');
+      if (strpos($mode, 'container:') !== 0) {
+        continue;
+      }
+      $ref = substr($mode, strlen('container:'));
+      $parent = $ref === '' ? null : $inspectRef($ref);
+      if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+        $name = ltrim((string) ($parent['Name'] ?? ''), '/');
+        if ($name !== '') {
+          $modes[$field] = 'container:' . $name;
+          continue;
+        }
+      }
+
+      $name = self::composeParentName($inspect, $findByLabels);
+      if ($name === null) {
+        $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
+        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found. Recreate the container that owns the namespace first, or set {$field} to its name"];
+      }
+      $modes[$field] = 'container:' . $name;
+    }
+    return ['modes' => $modes, 'error' => null];
+  }
+
+  /**
+   * The name of the one container a Compose child depends on, or null.
+   */
+  private static function composeParentName(array $inspect, callable $findByLabels): ?string
+  {
+    $labels = $inspect['Config']['Labels'] ?? [];
+    $project = (string) ($labels['com.docker.compose.project'] ?? '');
+    $dependsOn = (string) ($labels['com.docker.compose.depends_on'] ?? '');
+    if ($project === '' || $dependsOn === '') {
+      return null;
+    }
+    $services = [];
+    foreach (explode(',', $dependsOn) as $entry) {
+      $service = explode(':', trim($entry))[0];
+      if ($service !== '') {
+        $services[$service] = true;
+      }
+    }
+    if (count($services) !== 1) {
+      return null;
+    }
+    $found = $findByLabels([
+      'com.docker.compose.project' => $project,
+      'com.docker.compose.service' => (string) array_key_first($services),
+    ]);
+    $selfId = (string) ($inspect['Id'] ?? '');
+    $found = array_values(array_filter($found, fn($c) => ($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== ''));
+    return count($found) === 1 ? $found[0]['name'] : null;
+  }
+
+  /**
    * Recreate a container with its current configuration but the latest image
    *
    * Safely: inspect → stop → rename → create → start → remove old
@@ -2801,6 +2881,21 @@ class DockerClient
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
     $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
+
+    // Preflight, before anything is stopped: a container that joins another's
+    // namespace must name a parent that exists now.
+    $shared = self::planSharedNamespaces(
+      $inspect,
+      fn($ref) => $this->inspectContainerRaw($ref),
+      fn($labels) => $this->findContainersByLabels($labels)
+    );
+    if ($shared['error'] !== null) {
+      $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];
+      return $result;
+    }
+    foreach ($shared['modes'] as $field => $value) {
+      $createBody['HostConfig'][$field] = $value;
+    }
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.
