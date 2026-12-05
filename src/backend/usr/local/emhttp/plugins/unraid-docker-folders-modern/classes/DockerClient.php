@@ -2416,15 +2416,6 @@ class DockerClient
   }
 
   /**
-   * Recreate a container with its current configuration but the latest image
-   *
-   * Safely: inspect → stop → rename → create → start → remove old
-   * On failure: clean up new container, rename old back, restart if needed
-   *
-   * @param string $id Container ID or name
-   * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
-   */
-  /**
    * The Mounts of the containers this one takes volumes from (`--volumes-from name[:ro|rw]`). Null when there is none to read or
    * one inspect fails: the caller then falls back to the path rule.
    */
@@ -2448,6 +2439,15 @@ class DockerClient
     return $names;
   }
 
+  /**
+   * Recreate a container with its current configuration but the latest image
+   *
+   * Safely: inspect → stop → rename → create → start → remove old
+   * On failure: clean up new container, rename old back, restart if needed
+   *
+   * @param string $id Container ID or name
+   * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
+   */
   public function recreateContainer($id)
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
