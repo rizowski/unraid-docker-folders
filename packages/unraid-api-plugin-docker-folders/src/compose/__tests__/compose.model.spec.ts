@@ -8,7 +8,7 @@ import { DockerFoldersComposeAutostartInput, DockerFoldersComposeCreateInput } f
  * `folder.model.spec.ts` for the full story: a `@Field` with no
  * class-validator decorator is invisible to `whitelist: true`, so the whole
  * property is rejected — "property name should not exist" — which is exactly
- * what happened to every folder write in GraphQL mode on tower before this
+ * what happened to every folder write in GraphQL mode on a test Unraid server before this
  * kind of test existed.
  */
 function apiPipe() {
