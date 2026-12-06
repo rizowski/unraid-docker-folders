@@ -363,7 +363,7 @@ const CONTAINER_LIST = `
   query DockerFoldersContainerList {
     dockerFoldersContainerList {
       containers {
-        id name image imageOutdated state status command created networkMode
+        id name image imageOutdated state status command created networkMode ipcMode pidMode
         privileged capAdd exposedPorts user imageUser puid pgid umask oomKilled processExited closedPorts unpublishedPorts
         icon managed webui autostart autostartDelay
         ports { ip privatePort publicPort type }

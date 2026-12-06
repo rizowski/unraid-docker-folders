@@ -40,7 +40,7 @@ export interface DockerInspectInfo {
         Pid?: number;
         Restarting?: boolean;
     };
-    HostConfig?: { PortBindings?: unknown; Privileged?: unknown; CapAdd?: unknown; NetworkMode?: string } | null;
+    HostConfig?: { PortBindings?: unknown; Privileged?: unknown; CapAdd?: unknown; NetworkMode?: string; IpcMode?: string; PidMode?: string } | null;
     Config?: {
         ExposedPorts?: unknown;
         User?: unknown;

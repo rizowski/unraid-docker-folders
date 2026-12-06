@@ -1213,12 +1213,15 @@ export class UpdatesService {
                             emit({
                                 type: 'recreated',
                                 container: dep.name,
+                                recreated: true,
                                 message: `${dep.name} recreated to join the new ${dep.parent}${dependentImageNote(dep)}`,
                             });
                         } else {
                             emit({
                                 type: 'recreate_error',
                                 container: dep.name || dep.parent,
+                                // A dependent that was recreated but did not start has a new id too.
+                                recreated: dep.recreated,
                                 message: dependentFailureMessage(dep),
                             });
                         }

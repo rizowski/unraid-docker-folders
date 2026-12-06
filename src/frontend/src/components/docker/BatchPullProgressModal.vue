@@ -58,7 +58,7 @@ import { useBackend } from '@/backends';
 import { SseHttpError, SseNoStreamError } from '@/backends/sse';
 import { useParentModal } from '@/composables/useParentModal';
 import { useSettingsStore } from '@/stores/settings';
-import { useDockerStore } from '@/stores/docker';
+import { useDockerStore, type Container } from '@/stores/docker';
 import BaseModal from '@/components/BaseModal.vue';
 import { unitLabel, type UpdateUnit } from '@/utils/updateUnits';
 
@@ -349,15 +349,117 @@ function applyEvent(
 }
 
 /**
- * The ids of a unit's containers as they are now, found by name. An earlier
- * unit may have recreated one of them as the dependent of its parent (a
- * `container:` network, ipc or pid child), which gives it a new id, and the
- * backend refuses an id that no longer exists. A name that is gone keeps the
+ * The ids of a unit's containers as they are now, found by name, just before
+ * the unit runs. A recreate (an earlier unit's, or one made outside the dialog)
+ * gives a container a new id, and the backend refuses an id that no longer exists. A name that is gone keeps the
  * id the dialog captured, so the backend reports it as before.
+ *
+ * The list comes straight from the backend, not through the docker store, so
+ * a failed lookup cannot set the app-wide `dockerStore.error`. On failure the
+ * captured ids are used and the batch goes on.
  */
 async function currentIds(unit: Extract<UpdateUnit, { kind: 'image' }>): Promise<string[]> {
-  await dockerStore.fetchContainers(true);
-  return unit.containers.map((c) => dockerStore.containersByName.get(c.name)?.id ?? c.id);
+  const byName = new Map<string, string>();
+  try {
+    const { ok, data } = await useBackend().containers.list();
+    if (ok) for (const c of data.containers ?? []) byName.set(c.name, c.id);
+  } catch {
+    // Keep the captured ids.
+  }
+  return unit.containers.map((c) => byName.get(c.name) ?? c.id);
+}
+
+/** The `container:<ref>` parents of a container: network, ipc and pid. */
+function parentRefs(c: Container): string[] {
+  const refs: string[] = [];
+  for (const mode of [c.networkMode, c.ipcMode, c.pidMode]) {
+    if (mode?.startsWith('container:')) refs.push(mode.slice('container:'.length));
+  }
+  return refs;
+}
+
+/**
+ * For each unit, the ids of the other units it must wait for: a unit holding a
+ * container that joins another container's network, ipc or pid (`container:<id
+ * or name>`) runs after the unit that owns that parent, so it does not start
+ * with ids the parent's recreate is about to change. A parent that is in no
+ * unit is followed through the full container list to its own parent, until a
+ * container owned by a unit is reached. Units in a cycle have no safe order
+ * among themselves, so only the waits inside the cycle are dropped.
+ */
+function waitsFor(units: UpdateUnit[], all: Container[]): Map<string, Set<string>> {
+  const owner = new Map<string, string>();
+  const known = new Map<string, Container>();
+  for (const c of all) {
+    known.set(c.id, c);
+    known.set(c.name, c);
+  }
+  for (const unit of units) {
+    for (const c of unit.containers) {
+      owner.set(c.id, unit.id);
+      owner.set(c.name, unit.id);
+      known.set(c.id, c);
+      known.set(c.name, c);
+    }
+  }
+  const waits = new Map<string, Set<string>>(units.map((u) => [u.id, new Set<string>()]));
+  for (const unit of units) {
+    const seen = new Set<string>();
+    const follow = (c: Container) => {
+      for (const ref of parentRefs(c)) {
+        if (seen.has(ref)) continue;
+        seen.add(ref);
+        const parentUnit = owner.get(ref);
+        if (parentUnit) {
+          if (parentUnit !== unit.id) waits.get(unit.id)!.add(parentUnit);
+          continue;
+        }
+        const parent = known.get(ref);
+        if (parent) follow(parent);
+      }
+    };
+    for (const c of unit.containers) follow(c);
+  }
+
+  // Tarjan's strongly connected components. Units in one component wait on
+  // each other, so the waits between them go and every other wait stays.
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const component = new Map<string, number>();
+  let counter = 0;
+  let components = 0;
+  const visit = (id: string) => {
+    index.set(id, counter);
+    low.set(id, counter);
+    counter++;
+    stack.push(id);
+    onStack.add(id);
+    for (const next of waits.get(id) ?? []) {
+      if (!index.has(next)) {
+        visit(next);
+        low.set(id, Math.min(low.get(id)!, low.get(next)!));
+      } else if (onStack.has(next)) {
+        low.set(id, Math.min(low.get(id)!, index.get(next)!));
+      }
+    }
+    if (low.get(id) === index.get(id)) {
+      let member: string;
+      do {
+        member = stack.pop()!;
+        onStack.delete(member);
+        component.set(member, components);
+      } while (member !== id);
+      components++;
+    }
+  };
+  for (const u of units) if (!index.has(u.id)) visit(u.id);
+  for (const [id, set] of waits) {
+    // Deleting the current entry while iterating a Set is well defined.
+    for (const next of set) if (component.get(next) === component.get(id)) set.delete(next);
+  }
+  return waits;
 }
 
 async function runUnit(unit: UpdateUnit, recreate = false): Promise<UnitResult> {
@@ -419,21 +521,37 @@ function finishUnit(unit: UpdateUnit, result: UnitResult) {
 
 /**
  * Run units through a pool of `updateConcurrency` workers that share one
- * cursor, so a fast unit immediately picks up the next instead of waiting on
- * a slow sibling.
+ * queue, so a fast unit immediately picks up the next instead of waiting on
+ * a slow sibling. A unit that joins another unit's container waits until that
+ * unit has finished (see `waitsFor`). Every image unit looks its container ids
+ * up by name just before it starts.
  */
 async function runPool(units: UpdateUnit[], recreate: boolean) {
   const limit = Math.max(1, Math.min(settingsStore.updateConcurrency, units.length));
-  let cursor = 0;
+  const waits = waitsFor(units, dockerStore.containers);
+  const queue = [...units];
+  const finished = new Set<string>();
+  let wake: (() => void)[] = [];
+
   const worker = async () => {
-    while (cursor < units.length) {
-      const unit = units[cursor++];
-      if (cancelled) {
-        finishUnit(unit, 'cancelled');
+    while (queue.length > 0) {
+      const next = queue.findIndex((u) => [...(waits.get(u.id) ?? [])].every((id) => finished.has(id)));
+      if (next === -1) {
+        // Every queued unit waits on one that is still running.
+        await new Promise<void>((resolve) => wake.push(resolve));
         continue;
       }
-      const result = await runUnit(unit, recreate);
-      finishUnit(unit, cancelled && result === 'error' ? 'cancelled' : result);
+      const [unit] = queue.splice(next, 1);
+      if (cancelled) {
+        finishUnit(unit, 'cancelled');
+      } else {
+        const result = await runUnit(unit, recreate);
+        finishUnit(unit, cancelled && result === 'error' ? 'cancelled' : result);
+      }
+      finished.add(unit.id);
+      const waiting = wake;
+      wake = [];
+      for (const resolve of waiting) resolve();
     }
   };
 

@@ -268,4 +268,20 @@ final class ContainerFactsTest extends TestCase
         // Anything that is not a 404 may pass, so it is still retried.
         $this->assertArrayNotHasKey('timeout', $merged);
     }
+
+    #[Test]
+    public function namespaceModesKeepTheIpcAndPidJoins(): void
+    {
+        $modes = DockerClient::extractNamespaceModes([
+            'HostConfig' => ['IpcMode' => 'container:vpn', 'PidMode' => 'container:abc123'],
+        ]);
+
+        $this->assertSame(['ipcMode' => 'container:vpn', 'pidMode' => 'container:abc123'], $modes);
+    }
+
+    #[Test]
+    public function namespaceModesDefaultToEmpty(): void
+    {
+        $this->assertSame(['ipcMode' => '', 'pidMode' => ''], DockerClient::extractNamespaceModes([]));
+    }
 }

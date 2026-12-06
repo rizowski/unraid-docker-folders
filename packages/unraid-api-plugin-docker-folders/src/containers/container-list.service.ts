@@ -42,7 +42,7 @@ import { nowSeconds } from '../util/time.js';
  * In memory rather than in a file, which is where the PHP has to keep it. The
  * API is one long-running process, so a Map survives between requests and
  * PHP-FPM's does not. That also keeps the plugin off
- * `/tmp/unraid-docker-container-facts-v4.json`, which PHP rewrites on its own
+ * `/tmp/unraid-docker-container-facts-v5.json`, which PHP rewrites on its own
  * list calls - two writers on one JSON file, with no locking on either side,
  * would eventually truncate it for both.
  */
@@ -57,6 +57,10 @@ interface CachedFacts extends ContainerFacts {
      * `sha256:` id once that reference moves to a newer image.
      */
     configImage: string;
+    /** `HostConfig.IpcMode`, `container:<ref>` when it joins another container. */
+    ipcMode: string;
+    /** `HostConfig.PidMode`, likewise. */
+    pidMode: string;
 }
 
 /**
@@ -155,6 +159,8 @@ export class ContainerListService {
                 mounts: mapMounts(container),
                 networkSettings: mapNetworks(container),
                 networkMode: container.HostConfig?.NetworkMode ?? 'bridge',
+                ipcMode: known?.ipcMode ?? '',
+                pidMode: known?.pidMode ?? '',
                 labels: mapLabels(labels),
                 icon: labels['net.unraid.docker.icon'] ?? null,
                 managed: labels['net.unraid.docker.managed'] ?? null,
@@ -227,6 +233,8 @@ export class ContainerListService {
                 imageUser: '',
                 imageId: asString(inspect.Image),
                 configImage: asString(inspect.Config?.Image),
+                ipcMode: asString(inspect.HostConfig?.IpcMode),
+                pidMode: asString(inspect.HostConfig?.PidMode),
             });
         } catch (error) {
             // One container that cannot be inspected must not empty the whole
