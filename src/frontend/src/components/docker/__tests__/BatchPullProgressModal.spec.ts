@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import BatchPullProgressModal from '../BatchPullProgressModal.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { makeContainer } from '@/test/fixtures';
+import { useDockerStore } from '@/stores/docker';
 import type { UpdateUnit } from '@/utils/updateUnits';
 
 /**
@@ -26,6 +27,9 @@ let maxInFlight = 0;
 let pinia: ReturnType<typeof createPinia>;
 /** What the container list answers with, as the container ids change mid-batch. */
 let listed: { id: string; name: string }[] = [];
+/** How many times the container list was asked for, and whether it fails. */
+let listCalls = 0;
+let listFails = false;
 
 function installFetchMock() {
   const encoder = new TextEncoder();
@@ -34,6 +38,8 @@ function installFetchMock() {
     'fetch',
     vi.fn((url: string, init: RequestInit) => {
       if (url.includes('containers.php')) {
+        listCalls++;
+        if (listFails) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) });
         const containers = listed.map((c) => makeContainer(c));
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ containers }) });
       }
@@ -102,12 +108,13 @@ function installFetchMock() {
   );
 }
 
-function imageUnit(image: string, names: string[]): UpdateUnit {
+/** `modes` gives a container's `networkMode`, as `name => 'container:<ref>'`. */
+function imageUnit(image: string, names: string[], modes: Record<string, string> = {}): UpdateUnit {
   return {
     kind: 'image',
     id: `image:${image}`,
     image,
-    containers: names.map((name) => makeContainer({ id: `id-${name}`, name, image })),
+    containers: names.map((name) => makeContainer({ id: `id-${name}`, name, image, networkMode: modes[name] ?? 'bridge' })),
   };
 }
 
@@ -149,6 +156,8 @@ describe('BatchPullProgressModal', () => {
     setActivePinia(pinia);
     pending = [];
     listed = [];
+    listCalls = 0;
+    listFails = false;
     inFlight = 0;
     maxInFlight = 0;
     installFetchMock();
@@ -198,11 +207,99 @@ describe('BatchPullProgressModal', () => {
       { id: 'new-vpn', name: 'vpn' },
       { id: 'new-app', name: 'app' },
     ];
-    pending[0].finish();
+    pending[0].finish('complete', 'event: recreated\ndata: {"container":"app","message":"app recreated"}\n\n');
     await settle();
 
     expect(new URLSearchParams(pending[0].body).get('containers')).toBe('id-vpn');
     expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-app,id-gone');
+  });
+
+  it('holds a unit back until the unit that owns its network parent has finished', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+
+    // app joins vpn's network. At concurrency 3 both would start at once, and
+    // vpn's recreate would then give app a new id under the app unit's feet.
+    const units = [
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+      imageUnit('img-other:latest', ['other']),
+    ];
+    await mountModal(units);
+    await settle();
+
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-vpn', 'id-other']);
+
+    listed = [
+      { id: 'new-app', name: 'app' },
+      { id: 'new-vpn', name: 'vpn' },
+    ];
+    pending[0].finish('complete', 'event: recreated\ndata: {"container":"app","message":"app recreated"}\n\n');
+    await settle();
+
+    expect(pending.length).toBe(3);
+    expect(new URLSearchParams(pending[2].body).get('containers')).toBe('new-app');
+  });
+
+  it('waits on a parent named by container name too', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+
+    await mountModal([
+      imageUnit('img-app:latest', ['app'], { app: 'container:vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+    ]);
+    await settle();
+    expect(pending.length).toBe(1);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
+  it('runs units as before when their parents form a cycle', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+
+    await mountModal([
+      imageUnit('img-a:latest', ['a'], { a: 'container:id-b' }),
+      imageUnit('img-b:latest', ['b'], { b: 'container:id-a' }),
+    ]);
+    await settle();
+
+    expect(pending.length).toBe(2);
+  });
+
+  it('does not look ids up for a unit that waits on nothing and follows no dependent recreate', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+
+    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
+    await settle();
+    pending[0].finish();
+    await settle();
+
+    expect(pending.length).toBe(2);
+    expect(listCalls).toBe(0);
+  });
+
+  it('keeps the captured ids and leaves the app-wide error alone when the list fails', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+    listFails = true;
+
+    await mountModal([
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+    ]);
+    await settle();
+    pending[0].finish();
+    await settle();
+
+    expect(listCalls).toBe(1);
+    expect(pending.length).toBe(2);
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('id-app');
+    expect(useDockerStore().error).toBeNull();
   });
 
   it('runs strictly one at a time when concurrency is 1', async () => {
