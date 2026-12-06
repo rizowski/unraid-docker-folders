@@ -165,6 +165,10 @@ function releaseNotesServiceThatNeverFetches(dbPath: string, log: UpdateLogServi
 function fakeRecreate(results: Map<string, RecreateResult> = new Map()) {
     const calls: string[] = [];
     const service = {
+        // No container joins another's namespaces in these suites.
+        inspectOrNull: async () => null,
+        inspectAll: async () => [],
+        findDependents: async () => ({}),
         recreateContainer: async (id: string) => {
             calls.push(id);
             return results.get(id) ?? { success: true, newId: `new-${id}`, error: null };
@@ -1118,6 +1122,10 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
         recreatedOnto = new Map();
         listed = [];
         const recreate = {
+            // No container joins another's namespaces in these suites.
+            inspectOrNull: async () => null,
+            inspectAll: async () => [],
+            findDependents: async () => ({}),
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));
                 docker.setContainers(listed);
