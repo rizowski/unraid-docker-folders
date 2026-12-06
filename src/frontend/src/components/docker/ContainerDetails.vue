@@ -504,7 +504,7 @@ const displayPorts = computed<PortRow[]>(() => {
 const displayMounts = computed(() => {
   const mounts = props.container.mounts;
   if (!mounts?.length) return [];
-  return mounts.slice(0, 2).map((m) => {
+  return mounts.map((m) => {
     // Show full path — strip /mnt/user/ prefix for brevity on Unraid shares
     let srcShort = m.Source;
     if (srcShort.startsWith('/mnt/user/')) {

@@ -376,3 +376,18 @@ describe('ContainerDetails schedules manage mode', () => {
     expect(button(wrapper, 'Done')).toBeTruthy();
   });
 });
+
+describe('ContainerDetails volumes', () => {
+  it('lists every mount, not just the first two', () => {
+    const mounts = ['/data', '/config', '/backups', '/logs'].map((d) => ({
+      Source: `/mnt/user/appdata${d}`,
+      Destination: d,
+      Type: 'bind',
+      RW: true,
+    }));
+    const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    const text = wrapper.text();
+    for (const m of mounts) expect(text).toContain(m.Destination);
+    expect(wrapper.findAll('a[href^="/Shares/Browse"]')).toHaveLength(4);
+  });
+});
