@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.06-dev1
+### Fixed
+- The container details pane now lists every volume mount instead of only the first two. (#42, #54)
+
 ## 2026.12.05-dev4
 ### Fixed
 - Updating a container no longer fails for images that have neither a command nor an entrypoint. (#52)
