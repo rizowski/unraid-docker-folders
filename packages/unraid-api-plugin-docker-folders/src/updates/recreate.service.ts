@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
+
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 
@@ -5,6 +8,14 @@ import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
 import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
+import {
+    parseSharedModes,
+    planSharedNamespaces,
+    type SharedField,
+} from './shared-namespaces.js';
+
+/** Where Unraid's Docker manager keeps a container's template. */
+const TEMPLATE_DIR = '/boot/config/plugins/dockerMan/templates-user';
 
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
@@ -474,7 +485,12 @@ export class RecreateService {
 
     constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
 
-    async recreateContainer(id: string): Promise<RecreateResult> {
+    /**
+     * `parentRenames` is old id => name of a parent that was just recreated, so
+     * a `container:<old id>` in this container's modes resolves to the new
+     * parent (`DockerClient::recreateContainer`'s `$parentRenames`).
+     */
+    async recreateContainer(id: string, parentRenames: Record<string, string> = {}): Promise<RecreateResult> {
         let inspect: Dockerode.ContainerInspectInfo;
         try {
             inspect = await this.docker.inspectContainerRaw(id);
@@ -492,12 +508,23 @@ export class RecreateService {
         // The old image by id (its tag may already point at the new one after the
         // pull) and the new image by tag, right before the create. A failed
         // inspect gives null, which keeps more rather than dropping data.
-        const [oldImageConfig, newImageConfig] = await Promise.all([
-            this.imageConfig(String(inspect.Image ?? '')),
-            this.imageConfig(resolveImageTag(String(inspect.Config?.Image ?? ''), containerName)),
-        ]);
+        const oldImageConfig = await this.imageConfig(String(inspect.Image ?? ''));
         if (oldImageConfig === null) {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
+        }
+        const image = resolveImageTag(String(inspect.Config?.Image ?? ''), containerName);
+        const newImageConfig = await this.imageConfig(image);
+
+        // Preflight, before anything is stopped or probed: a container that
+        // joins another's namespace must name a parent that exists now.
+        const shared = await planSharedNamespaces(
+            inspect,
+            (ref) => this.inspectOrNull(parentRenames[ref] ?? ref),
+            (labels) => this.findContainersByLabels(labels),
+            this.templateSharedModes(containerName),
+        );
+        if (shared.error !== null) {
+            return { success: false, newId: null, error: `Cannot recreate ${containerName}: ${shared.error}` };
         }
         // Ask the daemon where the new image gives this container a volume of its
         // own. Before anything is stopped: a failure here changes nothing.
@@ -508,7 +535,7 @@ export class RecreateService {
             const probeBody = buildProbeBody(
                 inspect as unknown as RawConfig,
                 oldImageConfig,
-                resolveImageTag(String(inspect.Config?.Image ?? ''), containerName),
+                image,
             );
             if (probeNeeded(probeBody, newImageConfig)) {
                 const runId = newProbeRunId();
@@ -528,6 +555,8 @@ export class RecreateService {
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),
         );
+
+        Object.assign(createBody.HostConfig as RawConfig, shared.modes);
 
         let newId: string | null = null;
 
@@ -594,6 +623,61 @@ export class RecreateService {
             await this.tryRename(oldId, containerName);
             if (wasRunning) await this.tryStart(oldId, containerName);
             return { success: false, newId: null, error: errorMessage(error) };
+        }
+    }
+
+    /** `DockerClient::inspectContainerRaw`: the inspect, or null when the container is gone. */
+    async inspectOrNull(id: string): Promise<Dockerode.ContainerInspectInfo | null> {
+        try {
+            return await this.docker.inspectContainerRaw(id);
+        } catch {
+            return null;
+        }
+    }
+
+    /** `DockerClient::findContainersByLabels`: every container, stopped too, that has all the labels. */
+    private async findContainersByLabels(labels: Record<string, string>): Promise<{ id: string; name: string }[]> {
+        const list = await this.docker.listContainers({
+            all: true,
+            filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) },
+        });
+        return list.map((c) => ({ id: c.Id, name: stripLeadingSlash(c.Names?.[0] ?? '') }));
+    }
+
+    /**
+     * The `--net=container:X`, `--ipc=` and `--pid=` in the container's Unraid
+     * template ExtraParams. Empty when it has no template.
+     */
+    protected templateSharedModes(containerName: string): Partial<Record<SharedField, string>> {
+        try {
+            const xml = readFileSync(`${TEMPLATE_DIR}/my-${basename(containerName)}.xml`, 'utf8');
+            const extra = /<ExtraParams>([\s\S]*?)<\/ExtraParams>/.exec(xml)?.[1] ?? '';
+            const text = extra
+                .replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, '$1')
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .replace(/&quot;/g, '"')
+                .replace(/&apos;/g, "'")
+                .replace(/&amp;/g, '&');
+            return parseSharedModes(text);
+        } catch {
+            return {};
+        }
+    }
+
+    /** Every container's inspect, one call each. A container that fails is left out. */
+    async inspectAll(): Promise<Dockerode.ContainerInspectInfo[]> {
+        const list = await this.docker.listContainers({ all: true });
+        const inspects = await Promise.all(list.map((c) => this.inspectOrNull(c.Id)));
+        return inspects.filter((i): i is Dockerode.ContainerInspectInfo => i !== null);
+    }
+
+    /** Start a container that is stopped. A 304 means it already runs. */
+    async startContainer(id: string): Promise<void> {
+        try {
+            await this.docker.getContainer(id).start();
+        } catch (error) {
+            if (!isNotModified(error)) throw error;
         }
     }
 

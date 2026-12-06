@@ -1,0 +1,96 @@
+[
+  {
+    "name": "a single child joins the new parent and keeps running",
+    "containers": { "P": {}, "C": { "NetworkMode": "P" } },
+    "expect": {
+      "success": true,
+      "containers": {
+        "P": { "generation": 1, "running": true },
+        "C": { "generation": 1, "running": true, "NetworkMode": "P" }
+      },
+      "dependents": [{ "name": "C", "parent": "P", "success": true }]
+    }
+  },
+  {
+    "name": "a three-level PID chain is recreated parents first and every level runs again",
+    "containers": { "P": {}, "C": { "PidMode": "P" }, "G": { "PidMode": "C" } },
+    "dies": { "P": ["C", "G"], "C": ["G"] },
+    "expect": {
+      "success": true,
+      "containers": {
+        "P": { "generation": 1, "running": true },
+        "C": { "generation": 1, "running": true, "PidMode": "P" },
+        "G": { "generation": 1, "running": true, "PidMode": "C" }
+      },
+      "dependents": [
+        { "name": "C", "parent": "P", "success": true },
+        { "name": "G", "parent": "C", "success": true }
+      ]
+    }
+  },
+  {
+    "name": "a container that joins two parents comes after both, even when its name sorts first",
+    "containers": { "P": {}, "Z": { "NetworkMode": "P" }, "A": { "NetworkMode": "Z", "PidMode": "P" } },
+    "expect": {
+      "success": true,
+      "containers": {
+        "P": { "generation": 1, "running": true },
+        "Z": { "generation": 1, "running": true, "NetworkMode": "P" },
+        "A": { "generation": 1, "running": true, "NetworkMode": "Z", "PidMode": "P" }
+      },
+      "dependents": [
+        { "name": "Z", "parent": "P", "success": true },
+        { "name": "A", "parent": "P", "success": true }
+      ]
+    }
+  },
+  {
+    "name": "a failed parent rolls back and starts again the dependents that ran, and only those",
+    "containers": { "P": {}, "C": { "PidMode": "P" }, "D": { "NetworkMode": "P", "running": false } },
+    "dies": { "P": ["C"] },
+    "fail": ["P"],
+    "expect": {
+      "success": false,
+      "containers": {
+        "P": { "generation": 0, "running": true },
+        "C": { "generation": 0, "running": true, "PidMode": "P" },
+        "D": { "generation": 0, "running": false, "NetworkMode": "P" }
+      },
+      "dependents": []
+    }
+  },
+  {
+    "name": "a failed dependent is reported and its own child and its sibling still get a try",
+    "containers": { "P": {}, "C": { "NetworkMode": "P" }, "G": { "NetworkMode": "C" }, "X": { "NetworkMode": "P" } },
+    "fail": ["C"],
+    "throw": ["X"],
+    "expect": {
+      "success": true,
+      "containers": {
+        "P": { "generation": 1, "running": true },
+        "C": { "generation": 0, "running": true, "NetworkMode": "(gone)" },
+        "G": { "generation": 1, "running": true, "NetworkMode": "C" },
+        "X": { "generation": 0, "running": true, "NetworkMode": "(gone)" }
+      },
+      "dependents": [
+        { "name": "C", "parent": "P", "success": false, "error": "boom C" },
+        { "name": "G", "parent": "C", "success": true },
+        { "name": "X", "parent": "P", "success": false, "error": "list failed X" }
+      ]
+    }
+  },
+  {
+    "name": "a batch that also targets a dependent recreates it once, as the dependent",
+    "containers": { "P": {}, "C": { "NetworkMode": "P" } },
+    "batch": ["C", "P"],
+    "expect": {
+      "success": true,
+      "targetsRecreated": ["P"],
+      "containers": {
+        "P": { "generation": 1, "running": true },
+        "C": { "generation": 1, "running": true, "NetworkMode": "P" }
+      },
+      "dependents": [{ "name": "C", "parent": "P", "success": true }]
+    }
+  }
+]

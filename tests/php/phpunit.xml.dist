@@ -26,6 +26,7 @@
       <file>DockerClientErrorReasonTest.php</file>
       <file>DockerClientOomPlanTest.php</file>
       <file>DockerClientSharedNetworkTest.php</file>
+      <file>DockerClientSharedNamespaceTest.php</file>
       <file>DockerClientRecreateNetworksTest.php</file>
       <file>DockerClientRecreateUserSettingsTest.php</file>
       <file>DockerClientRecreateBodyTest.php</file>
@@ -35,6 +36,8 @@
     <testsuite name="ImageReference">
       <file>ImageReferenceTest.php</file>
       <file>RecreateTargetsTest.php</file>
+      <file>RecreateDependentsTest.php</file>
+      <file>RecreateLockTest.php</file>
     </testsuite>
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>

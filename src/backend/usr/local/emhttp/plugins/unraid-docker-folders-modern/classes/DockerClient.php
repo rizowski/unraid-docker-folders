@@ -2735,15 +2735,197 @@ class DockerClient
   }
 
   /**
+   * Point NetworkMode, IpcMode and PidMode that join another container
+   * (`container:<ref>`) at that container's current name.
+   *
+   * A recreate gives the parent a new id, so a mode that holds the old id
+   * makes the child's start fail with "No such container" (issue #49). Unraid's
+   * own templates store the name, which survives later parent recreates.
+   *
+   * When <ref> no longer exists, a Compose child names its parent in the
+   * `com.docker.compose.depends_on` label (service:condition:restart, ...).
+   * That is used only when it names exactly one service of the child's
+   * project and exactly one container runs it. Anything else is an error, so
+   * the caller fails before it stops or renames anything.
+   *
+   * Pure apart from the two lookups, so the tests can feed them.
+   *
+   * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
+   * @param array $templateModes HostConfig field => parent ref the Unraid template names
+   * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
+   */
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = []): array
+  {
+    $modes = [];
+    $hostConfig = $inspect['HostConfig'] ?? [];
+    $selfId = (string) ($inspect['Id'] ?? '');
+    foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+      $mode = (string) ($hostConfig[$field] ?? '');
+      if (strpos($mode, 'container:') !== 0) {
+        continue;
+      }
+      $ref = substr($mode, strlen('container:'));
+      $parent = $ref === '' ? null : $inspectRef($ref);
+      if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+        $name = ltrim((string) ($parent['Name'] ?? ''), '/');
+        if ($name !== '') {
+          $modes[$field] = 'container:' . $name;
+          continue;
+        }
+      }
+
+      // Docker stores the id, not the name, in the child's HostConfig. An
+      // Unraid template keeps the name the user typed in its extra parameters.
+      $name = null;
+      $templateRef = $templateModes[$field] ?? null;
+      if ($templateRef !== null) {
+        $parent = $inspectRef($templateRef);
+        if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+          $name = ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
+        }
+      }
+      $name ??= self::composeParentName($inspect, $findByLabels);
+      if ($name === null) {
+        $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
+        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"];
+      }
+      $modes[$field] = 'container:' . $name;
+    }
+    return ['modes' => $modes, 'error' => null];
+  }
+
+  /**
+   * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
+   * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
+   * container has no template.
+   */
+  private static function templateSharedModes(string $containerName): array
+  {
+    $xml = @simplexml_load_file('/boot/config/plugins/dockerMan/templates-user/my-' . basename($containerName) . '.xml');
+    return $xml ? self::parseSharedModes((string) $xml->ExtraParams) : [];
+  }
+
+  public static function parseSharedModes(string $extraParams): array
+  {
+    $fields = ['net' => 'NetworkMode', 'network' => 'NetworkMode', 'ipc' => 'IpcMode', 'pid' => 'PidMode'];
+    $modes = [];
+    if (preg_match_all('/--(net|network|ipc|pid)[= ]container:([A-Za-z0-9][A-Za-z0-9_.-]*)/', $extraParams, $m, PREG_SET_ORDER)) {
+      foreach ($m as $hit) {
+        $modes[$fields[$hit[1]]] = $hit[2];
+      }
+    }
+    return $modes;
+  }
+
+  /**
+   * The name of the one container a Compose child depends on, or null.
+   */
+  private static function composeParentName(array $inspect, callable $findByLabels): ?string
+  {
+    $labels = $inspect['Config']['Labels'] ?? [];
+    $project = (string) ($labels['com.docker.compose.project'] ?? '');
+    $dependsOn = (string) ($labels['com.docker.compose.depends_on'] ?? '');
+    if ($project === '' || $dependsOn === '') {
+      return null;
+    }
+    $services = [];
+    foreach (explode(',', $dependsOn) as $entry) {
+      $service = explode(':', trim($entry))[0];
+      if ($service !== '') {
+        $services[$service] = true;
+      }
+    }
+    if (count($services) !== 1) {
+      return null;
+    }
+    $found = $findByLabels([
+      'com.docker.compose.project' => $project,
+      'com.docker.compose.service' => (string) array_key_first($services),
+    ]);
+    $selfId = (string) ($inspect['Id'] ?? '');
+    $found = array_values(array_filter($found, fn($c) => ($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== ''));
+    return count($found) === 1 ? $found[0]['name'] : null;
+  }
+
+  /**
+   * Which containers join each parent's namespaces.
+   *
+   * A child holds `container:<ref>` in NetworkMode, IpcMode or PidMode, and
+   * Docker stores the parent's id there, so a recreated parent leaves every
+   * child with a dead id (issue #49). A child counts when <ref> is the
+   * parent's id or its name. Pure, so the tests can feed it.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   * @param array[] $inspects container inspect payloads, parents included
+   * @return array parent id => list of ['id', 'name', 'running']
+   */
+  public static function dependentsByParent(array $parents, array $inspects): array
+  {
+    $found = [];
+    foreach ($parents as $parent) {
+      $found[$parent['id']] = [];
+    }
+    foreach ($inspects as $child) {
+      $childId = (string) ($child['Id'] ?? '');
+      foreach ($parents as $parent) {
+        if ($childId === '' || $childId === $parent['id']) {
+          continue;
+        }
+        foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+          $mode = (string) ($child['HostConfig'][$field] ?? '');
+          if ($mode === 'container:' . $parent['id'] || $mode === 'container:' . $parent['name']) {
+            $found[$parent['id']][] = [
+              'id' => $childId,
+              'name' => ltrim((string) ($child['Name'] ?? ''), '/'),
+              'running' => ($child['State']['Running'] ?? false) === true,
+            ];
+            break;
+          }
+        }
+      }
+    }
+    return $found;
+  }
+
+  /**
+   * Every container's inspect, one call each. A container whose inspect fails
+   * is left out. Throws when the list cannot be read.
+   *
+   * @throws \RuntimeException when the container list cannot be read
+   */
+  public function inspectAll(): array
+  {
+    $list = $this->listContainersRaw();
+    if ($list === null) {
+      throw new \RuntimeException($this->getLastError() ?: 'Could not list containers');
+    }
+    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $list));
+    return array_values(array_filter($this->inspectMany(array_values($ids))));
+  }
+
+  /**
+   * dependentsByParent() over every container on the host.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   */
+  public function findDependents(array $parents): array
+  {
+    return self::dependentsByParent($parents, $this->inspectAll());
+  }
+
+  /**
    * Recreate a container with its current configuration but the latest image
    *
    * Safely: inspect → stop → rename → create → start → remove old
    * On failure: clean up new container, rename old back, restart if needed
    *
    * @param string $id Container ID or name
+   * @param array $parentRenames old id => name of a parent that was just recreated,
+   *   so a `container:<old id>` in this container's modes resolves to the new parent
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
-  public function recreateContainer($id)
+  public function recreateContainer($id, array $parentRenames = [])
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
 
@@ -2775,6 +2957,18 @@ class DockerClient
     // (after the pull). Only the migration rule for older pins reads it.
     $newImageConfig = $this->getImageConfig($image);
 
+    // Preflight, before anything is stopped: a container that joins another's
+    // namespace must name a parent that exists now.
+    $shared = self::planSharedNamespaces(
+      $inspect,
+      fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
+      fn($labels) => $this->findContainersByLabels($labels),
+      self::templateSharedModes($containerName)
+    );
+    if ($shared['error'] !== null) {
+      $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];
+      return $result;
+    }
     // Ask the daemon where the new image gives this container a volume of its
     // own. Before anything is stopped: a failure here changes nothing.
     $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
@@ -2801,6 +2995,10 @@ class DockerClient
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
     $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
+
+    foreach ($shared['modes'] as $field => $value) {
+      $createBody['HostConfig'][$field] = $value;
+    }
 
     // Docker before API 1.44 refuses a create with more than one endpoint, so
     // there create with the primary network and connect the rest afterwards.

@@ -127,18 +127,43 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
       ]);
     }
 
+    // Parents first, so each dependent is recreated once, on the new parent.
+    $matchingContainers = orderParentsFirst($dockerClient, $matchingContainers);
+    $alreadyDone = [];
+
     $anyRecreated = false;
+    $dependentResults = [];
     foreach ($matchingContainers as $container) {
       $cName = $container['name'];
       $cId = $container['id'];
+      if (isset($alreadyDone[$cId])) {
+        continue; // recreated, and reported, as a dependent of its parent
+      }
 
       sendSSE('recreating', ['container' => $cName, 'message' => "Recreating {$cName}..."]);
 
-      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId);
+      // Another update may be recreating. Say so now and every 15s, so the
+      // stream is not silent.
+      $recreateResult = recreateOneContainer($dockerClient, $cName, $cId, function ($secs) use ($cName) {
+        logUpdate("RECREATE Waiting for another update before {$cName} ({$secs}s)");
+        sendSSE('recreating', ['container' => $cName, 'message' => "Waiting for another update to finish before recreating {$cName}..."]);
+      });
 
       if ($recreateResult['success']) {
         $anyRecreated = true;
         sendSSE('recreated', ['container' => $cName, 'message' => "{$cName} updated successfully"]);
+        array_push($dependentResults, ...$recreateResult['dependents']);
+        markDependentsDone($alreadyDone, $recreateResult['dependents']);
+        foreach ($recreateResult['dependents'] as $dep) {
+          if ($dep['success']) {
+            sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}" . dependentImageNote($dep)]);
+          } else {
+            sendSSE('recreate_error', [
+              'container' => $dep['name'] ?: $dep['parent'],
+              'message' => dependentFailureMessage($dep),
+            ]);
+          }
+        }
       } else {
         sendSSE('recreate_error', [
           'container' => $cName,
@@ -148,7 +173,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
     }
 
     if ($anyRecreated) {
-      syncUnraidStatusAfterRecreate($dockerClient, Database::getInstance(), $image);
+      syncUnraidStatusAfterRecreateWithDependents($dockerClient, Database::getInstance(), $image, $dependentResults);
     }
   } catch (\Throwable $e) {
     logUpdate("RECREATE ERROR {$image}: " . $e->getMessage());

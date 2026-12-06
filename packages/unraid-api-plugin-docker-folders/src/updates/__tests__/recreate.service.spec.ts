@@ -784,3 +784,80 @@ describe('RecreateService', () => {
         });
     });
 });
+
+describe('RecreateService: a container that joins another one', () => {
+    const PARENT_NEW = 'parent-new-id';
+
+    function childInspect(mode: string): Dockerode.ContainerInspectInfo {
+        const inspect = runningInspect();
+        inspect.HostConfig = { NetworkMode: mode } as Dockerode.ContainerInspectInfo['HostConfig'];
+        return inspect;
+    }
+
+    /** `known` answers an inspect of the container the child names; the child's own id gives the child. */
+    function build(inspect: Dockerode.ContainerInspectInfo, known: Record<string, Partial<Dockerode.ContainerInspectInfo>>) {
+        const docker = fakeLifecycleClient(inspect);
+        // An image with no VOLUME needs no volume probe, so these cases stay about the namespace parent.
+        docker.setImageConfig({});
+        const base = docker.client.inspectContainerRaw;
+        docker.client.inspectContainerRaw = async (id: string) => {
+            if (id in known) return known[id] as Dockerode.ContainerInspectInfo;
+            if (id === OLD_ID) return base(id);
+            throw new Error(`no such container: ${id}`);
+        };
+        const created: Record<string, any>[] = [];
+        docker.client.createContainer = async (_name, config) => {
+            created.push(config);
+            return NEW_ID;
+        };
+        return { docker, created, service: new RecreateService(docker.client) };
+    }
+
+    it('creates the child on the parent by name when the id it holds is stale', async () => {
+        const { created, service } = build(childInspect('container:stale-parent-id'), {
+            'stale-parent-id': { Id: PARENT_NEW, Name: '/parent' },
+        });
+
+        const result = await service.recreateContainer(OLD_ID);
+
+        expect(result.success).toBe(true);
+        expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:parent');
+    });
+
+    it('maps the old id of a parent recreated just before to the parent name', async () => {
+        const { created, service } = build(childInspect('container:old-parent'), { parent: { Id: PARENT_NEW, Name: '/parent' } });
+
+        const result = await service.recreateContainer(OLD_ID, { 'old-parent': 'parent' });
+
+        expect(result.success).toBe(true);
+        expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:parent');
+    });
+
+    it('fails before it stops anything when the parent cannot be found', async () => {
+        const { docker, service } = build(childInspect('container:stale-parent-id'), {});
+
+        const result = await service.recreateContainer(OLD_ID);
+
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/^Cannot recreate myapp: NetworkMode joins container stale-parent, which no longer exists/);
+        expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
+    });
+
+    it('does not sweep or probe for a container whose preflight fails', async () => {
+        const { docker, service } = build(childInspect('container:stale-parent-id'), {});
+
+        const result = await service.recreateContainer(OLD_ID);
+
+        expect(result.success).toBe(false);
+        expect(docker.listCalls).toEqual([]);
+    });
+
+    it('takes the parent name from the Unraid template when the id is stale', async () => {
+        const { created, service } = build(childInspect('container:stale-parent-id'), { vpn: { Id: PARENT_NEW, Name: '/vpn' } });
+        (service as unknown as { templateSharedModes: () => unknown }).templateSharedModes = () => ({ NetworkMode: 'vpn' });
+
+        await service.recreateContainer(OLD_ID);
+
+        expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:vpn');
+    });
+});

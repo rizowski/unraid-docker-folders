@@ -165,6 +165,9 @@ function releaseNotesServiceThatNeverFetches(dbPath: string, log: UpdateLogServi
 function fakeRecreate(results: Map<string, RecreateResult> = new Map()) {
     const calls: string[] = [];
     const service = {
+        // No container joins another's namespaces in these suites.
+        inspectOrNull: async () => null,
+        inspectAll: async () => [],
         recreateContainer: async (id: string) => {
             calls.push(id);
             return results.get(id) ?? { success: true, newId: `new-${id}`, error: null };
@@ -1109,18 +1112,40 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
     // Container name -> the image id it runs once recreated.
     let recreatedOnto: Map<string, string>;
     let listed: DockerListContainer[];
+    // Parent id -> the containers that join it, and id -> the image id an inspect reports.
+    let dependentsOf: Map<string, { id: string; name: string; running: boolean }[]>;
+    let inspectedImage: Map<string, string>;
 
     beforeEach(() => {
         temp = createMigratedDatabase();
         docker = fakeDocker();
         dir = mkdtempSync(join(tmpdir(), 'dfm-unraid-svc-'));
+        dependentsOf = new Map();
+        inspectedImage = new Map();
         paths = { status: join(dir, 'unraid-update-status.json'), webui: join(dir, 'docker.json') };
         recreatedOnto = new Map();
         listed = [];
         const recreate = {
+            // No container joins another's namespaces unless a test says so.
+            inspectOrNull: async (id: string) =>
+                inspectedImage.has(id)
+                    ? ({ Id: id, Image: inspectedImage.get(id), Config: { Image: SONARR }, State: { Running: true } } as never)
+                    : null,
+            inspectAll: async () =>
+                [...dependentsOf].flatMap(([parent, kids]) =>
+                    kids.map((kid) => ({
+                        Id: kid.id,
+                        Name: `/${kid.name}`,
+                        Image: inspectedImage.get(kid.id),
+                        HostConfig: { NetworkMode: `container:${parent}` },
+                        State: { Running: kid.running },
+                    }))
+                ),
+            startContainer: async () => {},
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));
                 docker.setContainers(listed);
+                if (recreatedOnto.has(id) && inspectedImage.has(id)) inspectedImage.set(id, recreatedOnto.get(id) as string);
                 return { success: true, newId: id, error: null };
             },
         } as unknown as RecreateService;
@@ -1196,6 +1221,29 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
 
         expect(readStatus()[PLEX]).toEqual({ local: D_PULLED, remote: D_PULLED, status: 'true' });
         expect(Object.keys(JSON.parse(readFileSync(paths.webui, 'utf8')))).toEqual(['sonarr']);
+    });
+
+    it('marks the tag of a dependent that moved to a newer build current, after the batch image', async () => {
+        const NEW_SONARR_ID = 'sha256:image-sonarr-new';
+        setListed([container('plex', PLEX, PLEX_IMAGE_ID), container('sonarr', SONARR, SONARR_IMAGE_ID)]);
+        dependentsOf.set(CONTAINER_IDS.plex, [{ id: CONTAINER_IDS.sonarr, name: 'sonarr', running: true }]);
+        inspectedImage.set(CONTAINER_IDS.plex, PLEX_IMAGE_ID);
+        inspectedImage.set(CONTAINER_IDS.sonarr, SONARR_IMAGE_ID);
+        docker.setImageId(PLEX, NEW_PLEX_ID);
+        recreatedOnto.set(CONTAINER_IDS.plex, NEW_PLEX_ID);
+        docker.setImageId(SONARR, NEW_SONARR_ID);
+        recreatedOnto.set(CONTAINER_IDS.sonarr, NEW_SONARR_ID);
+        docker.setRemoteDigest(SONARR, D_REMOTE);
+        docker.setLocalDigests(SONARR, [`linuxserver/sonarr@${D_REMOTE}`]);
+        writeFileSync(paths.status, JSON.stringify({ [SONARR]: { local: D_OLD, remote: D_REMOTE, status: 'false' } }));
+
+        const promise = service.pullImage(PLEX, { recreate: true, containers: [CONTAINER_IDS.plex] });
+        docker.streamFor(PLEX).end(`${digestLine}\n`);
+        expect((await promise).success).toBe(true);
+
+        expect(readStatus()[SONARR]).toEqual({ local: D_REMOTE, remote: D_REMOTE, status: 'true' });
+        // The pull's digest is of the batch image: it is not used for the dependent's tag.
+        expect(readStatus()[PLEX]).toEqual({ local: D_PULLED, remote: D_PULLED, status: 'true' });
     });
 
     it('leaves Unraid alone while another container on the tag still runs the old image', async () => {
