@@ -751,6 +751,7 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     // The rollback restarted this container, but one that shares its PID
     // namespace died with it.
     restartDiedDependents($dockerClient, $node['children']);
+    $ctx['failed'][$node['id']] = $name;
     return $result;
   }
   logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
@@ -793,11 +794,13 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
       logUpdate("RECREATE FAIL {$child['name']}: {$e->getMessage()}");
       $sub = ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
       restartDiedDependents($dockerClient, [$child]);
+      $ctx['failed'][$child['id']] = $child['name'];
     }
     $result['dependents'][] = [
       'id' => $child['id'],
       'name' => $child['name'],
       'parent' => $name,
+      'recreated' => $sub['success'],
       'success' => $sub['success'] && !isset($sub['startError']),
       'error' => $sub['startError'] ?? $sub['error'],
       'image' => $sub['image'] ?? '',
@@ -805,7 +808,54 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     ];
     array_push($result['dependents'], ...$sub['dependents']);
   }
+  array_push($result['dependents'], ...skippedMultiParentDependents($node['children'], $name, $ctx));
   return $result;
+}
+
+/**
+ * The containers under `$nodes` (and theirs) that join two or more parents, one
+ * of which failed to recreate, and so were never recreated. Each is reported
+ * once, as a failed dependent, instead of being dropped without a word.
+ */
+function skippedMultiParentDependents(array $nodes, string $parentName, array &$ctx): array
+{
+  $out = [];
+  foreach ($nodes as $child) {
+    if (!isset($ctx['tried'][$child['id']]) && !isset($ctx['reported'][$child['id']]) && count($child['parents']) > 1) {
+      foreach ($child['parents'] as $parentId) {
+        if (isset($ctx['failed'][$parentId])) {
+          $ctx['reported'][$child['id']] = true;
+          $out[] = [
+            'id' => $child['id'],
+            'name' => $child['name'],
+            'parent' => $parentName,
+            'recreated' => false,
+            'success' => false,
+            'error' => "It also joins {$ctx['failed'][$parentId]}, which was not recreated",
+            'image' => '',
+            'imageChanged' => false,
+          ];
+          break;
+        }
+      }
+    }
+    array_push($out, ...skippedMultiParentDependents($child['children'], $parentName, $ctx));
+  }
+  return $out;
+}
+
+/**
+ * Mark in `$alreadyDone` the dependents a recreate really recreated, so a batch
+ * that also targets one does not recreate it again. A dependent that failed, or
+ * was skipped, is left for the batch to try itself and report.
+ */
+function markDependentsDone(array &$alreadyDone, array $dependents): void
+{
+  foreach ($dependents as $dep) {
+    if (!empty($dep['recreated']) && ($dep['id'] ?? '') !== '') {
+      $alreadyDone[$dep['id']] = true;
+    }
+  }
 }
 
 /**
@@ -953,6 +1003,18 @@ function syncUnraidStatusAfterRecreate(
   } catch (\Throwable $e) {
     logUpdate("RECREATE WARN {$image}: Unraid status update failed: " . $e->getMessage());
   }
+}
+
+/**
+ * After a recreate: mark the batch image current in Unraid's files, then the
+ * tag of each dependent that moved to a newer build. Every caller uses this.
+ *
+ * @param array[] $dependents the `dependents` of one or more recreate results
+ */
+function syncUnraidStatusAfterRecreateWithDependents($dockerClient, $db, $image, array $dependents)
+{
+  syncUnraidStatusAfterRecreate($dockerClient, $db, $image);
+  syncUnraidStatusForDependents($dockerClient, $db, $dependents, $image);
 }
 
 /**

@@ -356,6 +356,50 @@ final class RecreateDependentsTest extends TestCase
     }
 
     #[Test]
+    public function the_recreate_sync_covers_the_batch_image_then_each_moved_dependent(): void
+    {
+        $client = new class {
+            public array $asked = [];
+
+            public function getImageInfo($image)
+            {
+                $this->asked[] = $image;
+                return null;
+            }
+        };
+        syncUnraidStatusAfterRecreateWithDependents($client, null, 'batch:1', [
+            ['image' => 'moved:1', 'imageChanged' => true, 'success' => true],
+            ['image' => 'kept:1', 'imageChanged' => false, 'success' => true],
+        ]);
+        $this->assertSame(['batch:1', 'moved:1'], $client->asked);
+    }
+
+    #[Test]
+    public function every_recreate_call_site_uses_the_dependent_aware_sync(): void
+    {
+        $root = __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern';
+        foreach (['/api/pull.php', '/classes/ScheduleManager.php'] as $file) {
+            $source = file_get_contents($root . $file);
+            $this->assertStringContainsString('syncUnraidStatusAfterRecreateWithDependents(', $source, $file);
+            $this->assertStringNotContainsString("syncUnraidStatusAfterRecreate(\$", $source, "{$file} syncs the batch image alone");
+        }
+    }
+
+    #[Test]
+    public function a_batch_skips_only_the_dependents_that_were_really_recreated(): void
+    {
+        $done = [];
+        markDependentsDone($done, [
+            ['id' => 'ok', 'recreated' => true, 'success' => true],
+            ['id' => 'nostart', 'recreated' => true, 'success' => false],
+            ['id' => 'failed', 'recreated' => false, 'success' => false],
+            ['id' => 'skipped', 'recreated' => false, 'success' => false],
+            ['id' => '', 'recreated' => false, 'success' => false],
+        ]);
+        $this->assertSame(['ok', 'nostart'], array_keys($done));
+    }
+
+    #[Test]
     public function reports_the_image_a_dependent_moved_to(): void
     {
         $client = new class {

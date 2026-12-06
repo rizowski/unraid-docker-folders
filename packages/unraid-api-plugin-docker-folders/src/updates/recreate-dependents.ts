@@ -9,6 +9,8 @@ export interface DependentResult {
     name: string;
     parent: string;
     success: boolean;
+    /** Whether it was recreated. False for one that failed or was skipped. A recreated one that did not start has `success` false. */
+    recreated: boolean;
     error: string | null;
     /** The image reference it runs now, and whether the recreate moved it to another build. Set for a recreated dependent. */
     image?: string;
@@ -26,6 +28,10 @@ export type RecreateOutcome = RecreateResult & {
 interface TreeState {
     renames: Record<string, string>;
     tried: Set<string>;
+    /** Containers that failed to recreate: id => name. */
+    failed: Map<string, string>;
+    /** Containers already reported as skipped. */
+    reported: Set<string>;
 }
 
 type DependentsClient = Pick<
@@ -153,7 +159,7 @@ export async function recreateWithDependents(
     parentRenames: Record<string, string> = {},
     node?: DependentNode,
     startAfter = false,
-    state: TreeState = { renames: {}, tried: new Set() }
+    state: TreeState = { renames: {}, tried: new Set(), failed: new Map(), reported: new Set() }
 ): Promise<RecreateOutcome> {
     const tree = node ?? (await captureDependentTree(recreate, name, id));
     state.tried.add(tree.id);
@@ -164,6 +170,7 @@ export async function recreateWithDependents(
         const error = result.error ?? 'Unknown error';
         log(`RECREATE FAIL ${name}: ${error}`);
         await restartDiedDependents(recreate, log, tree.children);
+        state.failed.set(tree.id, name);
         return { ...result, error, dependents: [] };
     }
     log(`RECREATE OK ${name} -> new ID ${result.newId}`);
@@ -198,6 +205,7 @@ export async function recreateWithDependents(
             id: '',
             name: '',
             parent: name,
+            recreated: false,
             success: false,
             error: `Could not look for containers that depend on it: ${tree.lookupError}`,
         });
@@ -223,11 +231,13 @@ export async function recreateWithDependents(
             log(`RECREATE FAIL ${child.name}: ${message}`);
             sub = { success: false, newId: null, error: message, dependents: [] };
             await restartDiedDependents(recreate, log, [child]);
+            state.failed.set(child.id, child.name);
         }
         dependents.push({
             id: child.id,
             name: child.name,
             parent: name,
+            recreated: sub.success,
             success: sub.success && sub.startError === undefined,
             error: sub.startError ?? sub.error,
             image: sub.image ?? '',
@@ -235,10 +245,45 @@ export async function recreateWithDependents(
         });
         dependents.push(...sub.dependents);
     }
+    dependents.push(...skippedMultiParentDependents(tree.children, name, state));
     return {
         ...result,
         dependents,
         ...(startError ? { startError } : {}),
         ...(image !== undefined ? { image, imageChanged } : {}),
     };
+}
+
+/**
+ * The containers under `nodes` (and theirs) that join two or more parents, one
+ * of which failed to recreate, and so were never recreated. Each is reported
+ * once, as a failed dependent, instead of being dropped without a word.
+ */
+function skippedMultiParentDependents(nodes: DependentNode[], parentName: string, state: TreeState): DependentResult[] {
+    const out: DependentResult[] = [];
+    for (const child of nodes) {
+        if (!state.tried.has(child.id) && !state.reported.has(child.id) && child.parents.length > 1) {
+            const failedParent = child.parents.find((parentId) => state.failed.has(parentId));
+            if (failedParent !== undefined) {
+                state.reported.add(child.id);
+                out.push({
+                    id: child.id,
+                    name: child.name,
+                    parent: parentName,
+                    recreated: false,
+                    success: false,
+                    error: `It also joins ${state.failed.get(failedParent)}, which was not recreated`,
+                    image: '',
+                    imageChanged: false,
+                });
+            }
+        }
+        out.push(...skippedMultiParentDependents(child.children, parentName, state));
+    }
+    return out;
+}
+
+/** The old ids of the dependents a recreate really recreated: a batch that also targets one skips it. A failed or skipped one is left for the batch to try and report. */
+export function recreatedDependentIds(dependents: DependentResult[]): string[] {
+    return dependents.filter((dep) => dep.recreated && dep.id !== '').map((dep) => dep.id);
 }

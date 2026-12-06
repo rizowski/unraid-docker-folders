@@ -68,7 +68,21 @@
     "success": true,
     "events": ["recreate P", "recreate B"],
     "dependents": [
-      { "name": "n-B", "success": false }
+      { "name": "n-B", "success": false },
+      { "name": "n-C", "success": false, "error": "It also joins n-B, which was not recreated" }
+    ]
+  },
+  {
+    "name": "a container that joins a failed parent is reported even when it is read before that parent",
+    "tree": { "P": ["C", "B"], "B": ["C"] },
+    "dies": {},
+    "fail": ["B"],
+    "throw": [],
+    "success": true,
+    "events": ["recreate P", "recreate B"],
+    "dependents": [
+      { "name": "n-B", "success": false },
+      { "name": "n-C", "success": false, "error": "It also joins n-B, which was not recreated" }
     ]
   }
 ]

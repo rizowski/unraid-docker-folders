@@ -153,8 +153,8 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
         $anyRecreated = true;
         sendSSE('recreated', ['container' => $cName, 'message' => "{$cName} updated successfully"]);
         array_push($dependentResults, ...$recreateResult['dependents']);
+        markDependentsDone($alreadyDone, $recreateResult['dependents']);
         foreach ($recreateResult['dependents'] as $dep) {
-          $alreadyDone[$dep['id']] = true;
           if ($dep['success']) {
             sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}"]);
           } else {
@@ -173,8 +173,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
     }
 
     if ($anyRecreated) {
-      syncUnraidStatusAfterRecreate($dockerClient, Database::getInstance(), $image);
-      syncUnraidStatusForDependents($dockerClient, Database::getInstance(), $dependentResults, $image);
+      syncUnraidStatusAfterRecreateWithDependents($dockerClient, Database::getInstance(), $image, $dependentResults);
     }
   } catch (\Throwable $e) {
     logUpdate("RECREATE ERROR {$image}: " . $e->getMessage());

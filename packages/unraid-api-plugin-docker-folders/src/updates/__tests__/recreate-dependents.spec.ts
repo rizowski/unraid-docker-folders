@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { recreateWithDependents } from '../recreate-dependents.js';
+import { recreatedDependentIds, recreateWithDependents } from '../recreate-dependents.js';
 
 interface Scenario {
     name: string;
@@ -98,5 +98,21 @@ describe('recreateWithDependents: the image a dependent moved to', () => {
         const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
 
         expect(result.dependents[0]).toMatchObject({ name: 'child', image: 'c:1', imageChanged: true });
+    });
+});
+
+describe('recreatedDependentIds', () => {
+    it('lists only the dependents that were really recreated, so a batch retries the others', () => {
+        const dep = (id: string, recreated: boolean, success: boolean) => ({
+            id,
+            name: id,
+            parent: 'p',
+            recreated,
+            success,
+            error: null,
+        });
+        expect(
+            recreatedDependentIds([dep('ok', true, true), dep('nostart', true, false), dep('failed', false, false), dep('', false, false)])
+        ).toEqual(['ok', 'nostart']);
     });
 });

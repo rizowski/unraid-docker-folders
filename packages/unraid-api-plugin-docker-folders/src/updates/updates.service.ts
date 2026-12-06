@@ -26,7 +26,7 @@ import {
 import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
-import { recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
+import { recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
 import { withRecreateGroupLock } from './recreate-lock.js';
 import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
@@ -1203,8 +1203,8 @@ export class UpdatesService {
                     anyRecreated = true;
                     emit({ type: 'recreated', container: name, message: `${name} updated successfully` });
                     dependentResults.push(...result.dependents);
+                    for (const id of recreatedDependentIds(result.dependents)) alreadyDone.add(id);
                     for (const dep of result.dependents) {
-                        alreadyDone.add(dep.id);
                         if (dep.success) {
                             emit({
                                 type: 'recreated',
