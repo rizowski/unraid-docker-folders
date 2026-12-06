@@ -491,15 +491,8 @@ export class RecreateService {
      * `parentRenames` is old id => name of a parent that was just recreated, so
      * a `container:<old id>` in this container's modes resolves to the new
      * parent (`DockerClient::recreateContainer`'s `$parentRenames`).
-     * `keepImage` recreates on the image the container runs now, not on the
-     * current build of its tag: a dependent of a recreated parent uses it, so
-     * an update the user has not applied to it is not applied silently.
      */
-    async recreateContainer(
-        id: string,
-        parentRenames: Record<string, string> = {},
-        keepImage = false,
-    ): Promise<RecreateResult> {
+    async recreateContainer(id: string, parentRenames: Record<string, string> = {}): Promise<RecreateResult> {
         let inspect: Dockerode.ContainerInspectInfo;
         try {
             inspect = await this.docker.inspectContainerRaw(id);
@@ -521,12 +514,7 @@ export class RecreateService {
         if (oldImageConfig === null) {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
         }
-        const tagRef = resolveImageTag(String(inspect.Config?.Image ?? ''), containerName);
-        let image = tagRef;
-        if (keepImage && oldImageConfig !== null && inspect.Image) {
-            // The tag may have moved to a newer build. A dependent stays on the one it runs.
-            if ((await this.imageId(tagRef)) !== inspect.Image) image = inspect.Image;
-        }
+        const image = resolveImageTag(String(inspect.Config?.Image ?? ''), containerName);
         const newImageConfig = await this.imageConfig(image);
 
         // Preflight, before anything is stopped or probed: a container that
@@ -570,7 +558,6 @@ export class RecreateService {
             endpointMacsSupported(apiVersion),
         );
 
-        if (image !== tagRef) createBody.Image = image;
         Object.assign(createBody.HostConfig as RawConfig, shared.modes);
 
         let newId: string | null = null;
@@ -725,10 +712,11 @@ export class RecreateService {
         const seen = new Set<string>();
         const climb = async (r: string, fallback: string, depth: number): Promise<void> => {
             const inspect = depth < 8 ? await this.inspectOrNull(r) : null;
-            if (!inspect?.Id || seen.has(inspect.Id)) {
-                roots.add(fallback);
+            if (!inspect?.Id) {
+                roots.add(fallback); // the inspect failed, or the depth limit: as far as it goes
                 return;
             }
+            if (seen.has(inspect.Id)) return; // reached through a shared ancestor: its roots are counted
             seen.add(inspect.Id);
             const name = stripLeadingSlash(inspect.Name ?? '').replace(/-recreating-\d+$/, '') || fallback;
             let parents: string[] = [];
@@ -758,6 +746,7 @@ export class RecreateService {
             for (const parent of parents) await climb(parent, name, depth + 1);
         };
         await climb(ref, ref, 0);
+        if (roots.size === 0) roots.add(ref);
         return [...roots].sort();
     }
 
@@ -930,15 +919,6 @@ export class RecreateService {
     private async daemonApiVersion(): Promise<string | null> {
         try {
             return (await this.docker.daemonApiVersion?.()) ?? null;
-        } catch {
-            return null;
-        }
-    }
-
-    /** The id of an image, or null when it cannot be inspected. */
-    private async imageId(image: string): Promise<string | null> {
-        try {
-            return String((await this.docker.getImage(image).inspect()).Id ?? '') || null;
         } catch {
             return null;
         }

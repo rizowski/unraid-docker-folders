@@ -2843,6 +2843,9 @@ class DockerClient
     $roots = [];
     $seen = [];
     $this->climbGroupRoots($ref, (string) $ref, 0, $seen, $roots);
+    if ($roots === []) {
+      $roots[] = (string) $ref;
+    }
     $roots = array_values(array_unique($roots));
     sort($roots, SORT_STRING);
     return $roots;
@@ -2851,9 +2854,12 @@ class DockerClient
   private function climbGroupRoots($ref, string $name, int $depth, array &$seen, array &$roots): void
   {
     $inspect = $depth < 8 ? $this->inspectContainerRaw($ref) : null;
-    if (!is_array($inspect) || empty($inspect['Id']) || isset($seen[$inspect['Id']])) {
-      $roots[] = $name;
+    if (!is_array($inspect) || empty($inspect['Id'])) {
+      $roots[] = $name; // the inspect failed, or the depth limit: this is as far as it goes
       return;
+    }
+    if (isset($seen[$inspect['Id']])) {
+      return; // reached through a shared ancestor: its roots are counted already
     }
     $seen[$inspect['Id']] = true;
     $name = preg_replace('/-recreating-\d+$/', '', ltrim((string) ($inspect['Name'] ?? ''), '/')) ?: $name;
@@ -2994,12 +3000,9 @@ class DockerClient
    * @param string $id Container ID or name
    * @param array $parentRenames old id => name of a parent that was just recreated,
    *   so a `container:<old id>` in this container's modes resolves to the new parent
-   * @param bool $keepImage recreate on the image the container runs now, not on the
-   *   current build of its tag. A dependent of a recreated parent uses this: an
-   *   update the user has not applied to it is not applied silently.
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
-  public function recreateContainer($id, array $parentRenames = [], bool $keepImage = false)
+  public function recreateContainer($id, array $parentRenames = [])
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
 
@@ -3026,13 +3029,6 @@ class DockerClient
     }
     // Ensure Image is a tag reference, not a SHA digest
     $image = $this->resolveImageTag($inspect['Config']['Image'] ?? '', $containerName);
-    if ($keepImage && $imageConfig !== null) {
-      $runningImageId = (string) ($inspect['Image'] ?? '');
-      $tagInfo = $this->getImageInfo($image);
-      if ($runningImageId !== '' && ($tagInfo['Id'] ?? '') !== $runningImageId) {
-        $image = $runningImageId;
-      }
-    }
 
     // The image the new container will use, inspected right before the create
     // (after the pull). Only the migration rule for older pins reads it.

@@ -26,7 +26,7 @@ import {
 import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
-import { recreateWithDependents, type RecreateOutcome } from './recreate-dependents.js';
+import { recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
 import { withRecreateGroupLock } from './recreate-lock.js';
 import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
@@ -472,6 +472,7 @@ export class UpdatesService {
             return { success: false, message: `Update failed for ${containerName}: ${recreated.error}` };
         }
         await this.syncUnraidStatusAfterRecreate(image, pullDigest);
+        await this.syncUnraidStatusForDependents(recreated.dependents, image);
         let message = `Updated ${containerName} to the latest ${image}`;
         for (const dep of recreated.dependents) {
             message += dep.success
@@ -1074,6 +1075,21 @@ export class UpdatesService {
     }
 
     /**
+     * `syncUnraidStatusForDependents()` in `config.php`: a dependent that was
+     * recreated may have moved to a newer build of its own tag. Mark each such
+     * tag current by the same rule as the batch image. The pull's digest is of
+     * the batch image only, so it is not passed on. Never throws.
+     */
+    private async syncUnraidStatusForDependents(dependents: DependentResult[], skipImage: string): Promise<void> {
+        const images = new Set<string>();
+        for (const dep of dependents) {
+            const image = dep.image ?? '';
+            if (dep.imageChanged && image !== '' && image !== skipImage && !image.startsWith('sha256:')) images.add(image);
+        }
+        for (const image of images) await this.syncUnraidStatusAfterRecreate(image, null);
+    }
+
+    /**
      * `syncUnraidStatusAfterRecreate()` in `config.php` (issue #23): after a
      * recreate, mark the tag current in Unraid's own files, but only once
      * every container on the tag runs its image. A pull alone never does.
@@ -1167,6 +1183,7 @@ export class UpdatesService {
             const alreadyDone = new Set<string>();
 
             let anyRecreated = false;
+            const dependentResults: DependentResult[] = [];
             for (const container of ordered) {
                 const { name, id } = container;
                 if (alreadyDone.has(id)) continue; // recreated, and reported, as a dependent of its parent
@@ -1185,6 +1202,7 @@ export class UpdatesService {
                 if (result.success) {
                     anyRecreated = true;
                     emit({ type: 'recreated', container: name, message: `${name} updated successfully` });
+                    dependentResults.push(...result.dependents);
                     for (const dep of result.dependents) {
                         alreadyDone.add(dep.id);
                         if (dep.success) {
@@ -1210,7 +1228,10 @@ export class UpdatesService {
                 }
             }
 
-            if (anyRecreated) await this.syncUnraidStatusAfterRecreate(image, pullDigest);
+            if (anyRecreated) {
+                await this.syncUnraidStatusAfterRecreate(image, pullDigest);
+                await this.syncUnraidStatusForDependents(dependentResults, image);
+            }
         } catch (error) {
             const message = errorMessage(error);
             this.updateLog.log(`RECREATE ERROR ${image}: ${message}`);

@@ -7,7 +7,6 @@
     "throw": [],
     "success": true,
     "events": ["recreate P", "recreate C", "start new-C", "recreate G", "start new-G"],
-    "keep": { "P": false, "C": true, "G": true },
     "dependents": [
       { "name": "n-C", "success": true },
       { "name": "n-G", "success": true }
@@ -21,7 +20,6 @@
     "throw": [],
     "success": false,
     "events": ["recreate P", "start C", "start G"],
-    "keep": { "P": false },
     "dependents": []
   },
   {
@@ -32,7 +30,6 @@
     "throw": [],
     "success": false,
     "events": ["recreate P"],
-    "keep": { "P": false },
     "dependents": []
   },
   {
@@ -43,10 +40,35 @@
     "throw": ["A"],
     "success": true,
     "events": ["recreate P", "recreate A", "recreate B"],
-    "keep": { "P": false, "A": true, "B": true },
     "dependents": [
       { "name": "n-A", "success": false, "error": "list failed A" },
       { "name": "n-B", "success": true }
+    ]
+  },
+  {
+    "name": "a container that joins two parents of the tree is recreated after both, with both renamed",
+    "tree": { "P": ["C", "B"], "B": ["C"] },
+    "dies": {},
+    "fail": [],
+    "throw": [],
+    "success": true,
+    "events": ["recreate P", "recreate B", "recreate C"],
+    "renames": { "C": ["B", "P"] },
+    "dependents": [
+      { "name": "n-B", "success": true },
+      { "name": "n-C", "success": true }
+    ]
+  },
+  {
+    "name": "a container under two parents is not recreated when one of them fails",
+    "tree": { "P": ["B", "C"], "B": ["C"] },
+    "dies": {},
+    "fail": ["B"],
+    "throw": [],
+    "success": true,
+    "events": ["recreate P", "recreate B"],
+    "dependents": [
+      { "name": "n-B", "success": false }
     ]
   }
 ]

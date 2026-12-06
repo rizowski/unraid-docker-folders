@@ -241,4 +241,67 @@ final class RecreateGroupLockTest extends TestCase
         $this->assertSame(['solo'], $client->namespaceGroupRoots('solo'));
         $this->assertSame(['unknown'], $client->namespaceGroupRoots('unknown'));
     }
+
+    #[Test]
+    public function a_diamond_has_one_root_and_not_the_container_in_the_middle(): void
+    {
+        $inspects = [
+            'x' => ['Id' => 'x1', 'Name' => '/x', 'HostConfig' => ['NetworkMode' => 'container:b', 'PidMode' => 'container:c']],
+            'b' => ['Id' => 'b1', 'Name' => '/b', 'HostConfig' => ['NetworkMode' => 'container:top']],
+            'c' => ['Id' => 'c1', 'Name' => '/c', 'HostConfig' => ['NetworkMode' => 'container:top']],
+            'top' => ['Id' => 't1', 'Name' => '/top', 'HostConfig' => []],
+        ];
+        $client = new class($inspects) extends DockerClient {
+            public function __construct(private array $inspects)
+            {
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return $this->inspects[$id] ?? null;
+            }
+
+            public function findContainersByLabels(array $labels)
+            {
+                return [];
+            }
+        };
+        $this->assertSame(['top'], $client->namespaceGroupRoots('x'));
+    }
+
+    #[Test]
+    public function the_timeout_is_one_for_all_the_locks_of_a_container(): void
+    {
+        $client = new class {
+            public function namespaceGroupRoot($ref): string
+            {
+                return 'a';
+            }
+
+            public function namespaceGroupRoots($ref): array
+            {
+                return ['a', 'b'];
+            }
+        };
+        $path = fn(string $group) => $this->dir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock';
+        $heldA = acquireRecreateLock($path('a'));
+        $heldB = acquireRecreateLock($path('b'));
+        $start = microtime(true);
+        try {
+            // The first lock frees after 0.4s of a 0.6s timeout. The second never does.
+            withRecreateGroupLock($client, 'x', fn() => 'ran', function ($group, $secs) use (&$heldA) {
+                if ($group === 'a' && $heldA !== null) {
+                    usleep(400000);
+                    fclose($heldA);
+                    $heldA = null;
+                }
+            }, $this->dir, 0.6);
+            $this->fail('the second lock is held, so this must time out');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Gave up', $e->getMessage());
+        } finally {
+            fclose($heldB);
+        }
+        $this->assertLessThan(0.85, microtime(true) - $start, 'each lock waited the whole timeout again');
+    }
 }

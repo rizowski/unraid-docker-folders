@@ -205,6 +205,29 @@ describe('a container that joins two parents', () => {
         await Promise.all(runs);
     });
 
+    it('waits one timeout for all the locks, not one per lock', async () => {
+        vi.useFakeTimers();
+        const mutex = new KeyedMutex();
+        const log: string[] = [];
+        const heldA = task(log, 'a');
+        const heldB = task(log, 'b');
+        void mutex.run('a', heldA.fn);
+        void mutex.run('b', heldB.fn);
+        let outcome = 'pending';
+        const run = withRecreateGroupLock(client, 'x', async () => 'ran', undefined, mutex, { timeoutMs: 1000 }).then(
+            () => (outcome = 'ran'),
+            (e: Error) => (outcome = e.message)
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        heldA.finish(); // the first lock frees after 0.6s, the second never does
+        await vi.advanceTimersByTimeAsync(500); // 1.1s in: past the one timeout
+        expect(outcome).toContain('Gave up');
+        heldB.finish();
+        await vi.advanceTimersByTimeAsync(10);
+        await run;
+        vi.useRealTimers();
+    });
+
     it('takes the roots in sorted order, so two such containers cannot deadlock', async () => {
         const mutex = new KeyedMutex();
         const flipped = {
@@ -236,6 +259,10 @@ describe('RecreateService.namespaceGroupRoots', () => {
         'b-recreating-1700000000': { Id: 'b1', Name: '/b-recreating-1700000000', HostConfig: { IpcMode: 'container:top' } },
         top: { Id: 't1', Name: '/top', HostConfig: {} },
         solo: { Id: 's1', Name: '/solo', HostConfig: {} },
+        dx: { Id: 'dx1', Name: '/dx', HostConfig: { NetworkMode: 'container:db', PidMode: 'container:dc' } },
+        db: { Id: 'db1', Name: '/db', HostConfig: { NetworkMode: 'container:dtop' } },
+        dc: { Id: 'dc1', Name: '/dc', HostConfig: { NetworkMode: 'container:dtop' } },
+        dtop: { Id: 'dt1', Name: '/dtop', HostConfig: {} },
     };
     class Fake extends RecreateService {
         constructor() {
@@ -254,6 +281,10 @@ describe('RecreateService.namespaceGroupRoots', () => {
         expect(await svc.namespaceGroupRoots('x')).toEqual(['a', 'top']);
         expect(await svc.namespaceGroupRoots('solo')).toEqual(['solo']);
         expect(await svc.namespaceGroupRoots('unknown')).toEqual(['unknown']);
+    });
+
+    it('a diamond has one root, not the container in the middle', async () => {
+        expect(await svc.namespaceGroupRoots('dx')).toEqual(['dtop']);
     });
 });
 

@@ -258,36 +258,6 @@ final class DockerClientSharedNamespaceTest extends TestCase
     }
 
     #[Test]
-    public function a_dependent_stays_on_the_image_it_runs_when_its_tag_moved(): void
-    {
-        $images = [
-            'sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
-            'repo/app:latest' => ['Id' => 'sha256:new', 'Config' => ['Env' => []]],
-            'sha256:new' => ['Id' => 'sha256:new', 'Config' => ['Env' => []]],
-        ];
-        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
-        $this->assertTrue($client->recreateContainer('child', [], true)['success']);
-        $this->assertSame('sha256:old', $client->created['Image']);
-
-        // Without the flag, the tag's current build wins, as before.
-        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
-        $this->assertTrue($client->recreateContainer('child')['success']);
-        $this->assertSame('repo/app:latest', $client->created['Image']);
-    }
-
-    #[Test]
-    public function a_dependent_whose_tag_did_not_move_keeps_the_tag(): void
-    {
-        $images = [
-            'sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
-            'repo/app:latest' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
-        ];
-        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
-        $this->assertTrue($client->recreateContainer('child', [], true)['success']);
-        $this->assertSame('repo/app:latest', $client->created['Image']);
-    }
-
-    #[Test]
     public function a_container_that_cannot_be_recreated_gets_no_probe_sweep_and_is_not_stopped(): void
     {
         $images = ['sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]]];

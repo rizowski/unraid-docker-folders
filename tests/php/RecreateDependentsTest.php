@@ -230,7 +230,8 @@ final class RecreateDependentsTest extends TestCase
     {
         return new class($tree, $dies, $fail, $throw) {
             public array $events = [];
-            public array $keep = [];
+            public array $argc = [];
+            public array $renamed = [];
             public array $running = [];
 
             public function __construct(private array $tree, private array $dies, private array $fail, private array $throw)
@@ -265,10 +266,12 @@ final class RecreateDependentsTest extends TestCase
                 return $out;
             }
 
-            public function recreateContainer($id, array $renames = [], bool $keepImage = false)
+            public function recreateContainer($id, array $renames = [])
             {
                 $this->events[] = 'recreate ' . $id;
-                $this->keep[$id] = $keepImage;
+                $this->argc[$id] = func_num_args();
+                $this->renamed[$id] = array_keys($renames);
+                sort($this->renamed[$id]);
                 if (in_array($id, $this->throw, true)) {
                     throw new \RuntimeException('list failed ' . $id);
                 }
@@ -312,8 +315,12 @@ final class RecreateDependentsTest extends TestCase
         $result = recreateOneContainer($client, 'parent', 'P');
         $this->assertSame($scenario['success'], $result['success']);
         $this->assertSame($scenario['events'], $client->events);
-        foreach ($scenario['keep'] as $id => $keep) {
-            $this->assertSame($keep, $client->keep[$id], "keepImage of {$id}");
+        // A dependent is recreated on its tag's current build: nothing else is passed.
+        foreach ($client->argc as $id => $argc) {
+            $this->assertLessThanOrEqual(2, $argc, "recreateContainer arguments for {$id}");
+        }
+        foreach ($scenario['renames'] ?? [] as $id => $parents) {
+            $this->assertSame($parents, $client->renamed[$id], "parents renamed for {$id}");
         }
         $this->assertSame(array_column($scenario['dependents'], 'name'), array_column($result['dependents'], 'name'));
         $this->assertSame(array_column($scenario['dependents'], 'success'), array_column($result['dependents'], 'success'));
@@ -322,5 +329,63 @@ final class RecreateDependentsTest extends TestCase
                 $this->assertSame($expected['error'], $result['dependents'][$i]['error']);
             }
         }
+    }
+
+    #[Test]
+    public function syncs_unraid_status_for_each_changed_dependent_image_once(): void
+    {
+        $client = new class {
+            public array $asked = [];
+
+            public function getImageInfo($image)
+            {
+                $this->asked[] = $image;
+                return null; // "image not found": the sync stops there, and writes nothing
+            }
+        };
+        $dep = fn(string $image, bool $changed) => ['image' => $image, 'imageChanged' => $changed, 'success' => true];
+        syncUnraidStatusForDependents($client, null, [
+            $dep('moved:1', true),
+            $dep('same:1', false),
+            $dep('batch:1', true),
+            $dep('moved:1', true),
+            $dep('sha256:abc', true),
+            ['id' => '', 'name' => '', 'parent' => 'p', 'success' => false, 'error' => 'lookup'],
+        ], 'batch:1');
+        $this->assertSame(['moved:1'], $client->asked);
+    }
+
+    #[Test]
+    public function reports_the_image_a_dependent_moved_to(): void
+    {
+        $client = new class {
+            public function namespaceGroupRoot($ref): string
+            {
+                return 'group';
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return match ($id) {
+                    'P', 'new-P' => ['Id' => $id, 'Image' => 'sha256:p', 'Config' => ['Image' => 'p:1'], 'State' => ['Running' => true]],
+                    'C' => ['Id' => 'C', 'Image' => 'sha256:old', 'Config' => ['Image' => 'c:1'], 'State' => ['Running' => true]],
+                    'new-C' => ['Id' => 'new-C', 'Image' => 'sha256:new', 'Config' => ['Image' => 'c:1'], 'State' => ['Running' => true]],
+                    default => null,
+                };
+            }
+
+            public function findDependents(array $parents): array
+            {
+                return [$parents[0]['id'] => $parents[0]['id'] === 'P' ? [['id' => 'C', 'name' => 'child', 'running' => true]] : []];
+            }
+
+            public function recreateContainer($id, array $renames = [])
+            {
+                return ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
+            }
+        };
+        $result = recreateOneContainer($client, 'parent', 'P');
+        $this->assertSame('c:1', $result['dependents'][0]['image']);
+        $this->assertTrue($result['dependents'][0]['imageChanged']);
     }
 }

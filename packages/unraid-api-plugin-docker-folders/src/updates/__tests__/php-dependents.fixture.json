@@ -1139,14 +1139,18 @@
                         "name": "a",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     },
                     {
                         "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         "name": "b",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     }
                 ],
                 "recreated": [
@@ -1161,7 +1165,8 @@
                         "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
                     },
                     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
-                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "a"
                     }
                 }
             }
@@ -1197,14 +1202,18 @@
                         "name": "a",
                         "parent": "parent",
                         "success": false,
-                        "error": "boom aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        "error": "boom aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "image": "",
+                        "imageChanged": false
                     },
                     {
                         "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         "name": "b",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     }
                 ],
                 "recreated": [
@@ -1286,14 +1295,18 @@
                         "name": "pidchild",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     },
                     {
                         "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         "name": "quiet",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     }
                 ],
                 "recreated": [
@@ -1310,7 +1323,8 @@
                         "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
                     },
                     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
-                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "pidchild"
                     }
                 }
             }
@@ -1343,7 +1357,9 @@
                         "name": "pidchild",
                         "parent": "parent",
                         "success": false,
-                        "error": "Recreated pidchild, but it did not start: cannot start"
+                        "error": "Recreated pidchild, but it did not start: cannot start",
+                        "image": "",
+                        "imageChanged": false
                     }
                 ],
                 "recreated": [
@@ -1392,14 +1408,18 @@
                         "name": "child",
                         "parent": "parent",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     },
                     {
                         "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         "name": "grandchild",
                         "parent": "child",
                         "success": true,
-                        "error": null
+                        "error": null,
+                        "image": "",
+                        "imageChanged": false
                     }
                 ],
                 "recreated": [
@@ -1414,8 +1434,8 @@
                         "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
                     },
                     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
-                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "child",
-                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent"
+                        "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": "parent",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "child"
                     }
                 }
             }

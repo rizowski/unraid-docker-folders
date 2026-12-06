@@ -190,6 +190,10 @@ $makeClient = function (array $dependents, array $fail, array $dead) {
         {
             return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
         }
+        public function namespaceGroupRoot($ref): string
+        {
+            return 'group';
+        }
         public function startContainer($id)
         {
             $this->started[] = $id;

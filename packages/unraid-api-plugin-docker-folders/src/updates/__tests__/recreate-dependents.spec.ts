@@ -13,7 +13,7 @@ interface Scenario {
     throw: string[];
     success: boolean;
     events: string[];
-    keep: Record<string, boolean>;
+    renames?: Record<string, string[]>;
     dependents: { name: string; success: boolean; error?: string }[];
 }
 
@@ -34,16 +34,18 @@ function chain(s: Scenario) {
         for (const kid of kids) running[kid] = true;
     }
     const events: string[] = [];
-    const keep: Record<string, boolean> = {};
+    const argc: Record<string, number> = {};
+    const renamed: Record<string, string[]> = {};
     const client = {
         inspectOrNull: async (id: string) => ({ Id: id, State: { Running: running[id] ?? false } }) as never,
         findDependents: async (parents: { id: string; name: string }[]) =>
             Object.fromEntries(
                 parents.map((p) => [p.id, (s.tree[p.id] ?? []).map((kid) => ({ id: kid, name: `n-${kid}`, running: running[kid] }))])
             ),
-        recreateContainer: async (id: string, _renames: Record<string, string> = {}, keepImage = false) => {
+        recreateContainer: async (id: string, ...rest: unknown[]) => {
             events.push(`recreate ${id}`);
-            keep[id] = keepImage;
+            argc[id] = 1 + rest.length;
+            renamed[id] = Object.keys((rest[0] ?? {}) as Record<string, string>).sort();
             if (s.throw.includes(id)) throw new Error(`list failed ${id}`);
             const wasRunning = running[id] ?? false;
             for (const dead of s.dies[id] ?? []) running[dead] = false;
@@ -56,22 +58,45 @@ function chain(s: Scenario) {
             running[id] = true;
         },
     };
-    return { client, events, keep };
+    return { client, events, argc, renamed };
 }
 
 describe('recreateWithDependents: shared scenarios', () => {
     it.each(scenarios.map((s) => [s.name, s] as const))('%s', async (_name, s) => {
-        const { client, events, keep } = chain(s);
+        const { client, events, argc, renamed } = chain(s);
 
         const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
 
         expect(result.success).toBe(s.success);
         expect(events).toEqual(s.events);
-        for (const [id, expected] of Object.entries(s.keep)) expect(keep[id], `keepImage of ${id}`).toBe(expected);
+        // A dependent is recreated on its tag's current build: nothing else is passed.
+        for (const [id, n] of Object.entries(argc)) expect(n, `recreateContainer arguments for ${id}`).toBeLessThanOrEqual(2);
+        for (const [id, parents] of Object.entries(s.renames ?? {})) expect(renamed[id], `parents renamed for ${id}`).toEqual(parents);
         expect(result.dependents.map((d) => d.name)).toEqual(s.dependents.map((d) => d.name));
         expect(result.dependents.map((d) => d.success)).toEqual(s.dependents.map((d) => d.success));
         s.dependents.forEach((expected, i) => {
             if (expected.error) expect(result.dependents[i].error).toBe(expected.error);
         });
+    });
+});
+
+describe('recreateWithDependents: the image a dependent moved to', () => {
+    it('reports the image reference, and whether the build changed', async () => {
+        const images: Record<string, { Image: string; Config: { Image: string } }> = {
+            C: { Image: 'sha256:old', Config: { Image: 'c:1' } },
+            'new-C': { Image: 'sha256:new', Config: { Image: 'c:1' } },
+        };
+        const client = {
+            inspectOrNull: async (id: string) => ({ Id: id, State: { Running: true }, ...(images[id] ?? { Image: 'sha256:p' }) }) as never,
+            findDependents: async (parents: { id: string }[]) => ({
+                [parents[0].id]: parents[0].id === 'P' ? [{ id: 'C', name: 'child', running: true }] : [],
+            }),
+            recreateContainer: async (id: string) => ({ success: true, newId: `new-${id}`, error: null }),
+            startContainer: async () => {},
+        };
+
+        const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
+
+        expect(result.dependents[0]).toMatchObject({ name: 'child', image: 'c:1', imageChanged: true });
     });
 });

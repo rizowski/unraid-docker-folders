@@ -101,6 +101,8 @@ export async function withRecreateGroupLock<T>(
             : [await client.namespaceGroupRoot(current)];
         return [...roots].sort();
     };
+    // One timeout for the whole acquire, however many locks it takes.
+    const deadline = Date.now() + (options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const moved = Symbol('moved');
     for (let attempt = 0; attempt < 3; attempt++) {
         const groups = await rootsOf();
@@ -111,7 +113,7 @@ export async function withRecreateGroupLock<T>(
                       groups[index],
                       () => run(index + 1),
                       onWait && ((secs) => onWait(groups[index], secs)),
-                      options
+                      { ...options, timeoutMs: Math.max(0, deadline - Date.now()) }
                   );
         const result = await run(0);
         if (result !== moved) return result;

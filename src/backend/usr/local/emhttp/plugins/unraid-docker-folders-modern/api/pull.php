@@ -132,6 +132,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
     $alreadyDone = [];
 
     $anyRecreated = false;
+    $dependentResults = [];
     foreach ($matchingContainers as $container) {
       $cName = $container['name'];
       $cId = $container['id'];
@@ -151,6 +152,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
       if ($recreateResult['success']) {
         $anyRecreated = true;
         sendSSE('recreated', ['container' => $cName, 'message' => "{$cName} updated successfully"]);
+        array_push($dependentResults, ...$recreateResult['dependents']);
         foreach ($recreateResult['dependents'] as $dep) {
           $alreadyDone[$dep['id']] = true;
           if ($dep['success']) {
@@ -172,6 +174,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
 
     if ($anyRecreated) {
       syncUnraidStatusAfterRecreate($dockerClient, Database::getInstance(), $image);
+      syncUnraidStatusForDependents($dockerClient, Database::getInstance(), $dependentResults, $image);
     }
   } catch (\Throwable $e) {
     logUpdate("RECREATE ERROR {$image}: " . $e->getMessage());

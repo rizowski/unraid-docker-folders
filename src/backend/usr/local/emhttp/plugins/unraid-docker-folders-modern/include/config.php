@@ -621,6 +621,8 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
 function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600)
 {
   $lockDir = $lockDir ?? recreateLockDir();
+  // One timeout for the whole acquire, however many locks it takes.
+  $deadline = microtime(true) + $timeout;
   // A container that joins two parents has two roots and takes both locks, in
   // sorted order, so two such containers cannot wait on each other.
   $rootsOf = function () use ($dockerClient, $id) {
@@ -636,7 +638,7 @@ function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWa
     try {
       foreach ($roots as $group) {
         $wait = $onWait === null ? null : fn($secs) => $onWait($group, $secs);
-        $handles[] = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, $timeout);
+        $handles[] = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, max(0, $deadline - microtime(true)));
       }
       if ($attempt < 2) {
         $again = $rootsOf();
@@ -656,19 +658,22 @@ function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWa
 
 /**
  * The containers that join `$id`'s namespaces, and theirs in turn, as a tree of
- * `['id', 'name', 'running', 'children', 'lookupError']`. Read before anything
+ * `['id', 'name', 'running', 'children', 'lookupError', 'imageId', 'parents']`.
+ * `parents` holds the old ids of every parent the container has in the tree: a
+ * container that joins two of them sits under both. Read before anything
  * is recreated: stopping a parent kills a child that shares its PID namespace,
  * so a state read later would call that child stopped.
  */
-function captureDependentTree($dockerClient, $name, $id, array &$seen = [])
+function captureDependentTree($dockerClient, $name, $id, array &$seen = [], array &$parentsOf = [])
 {
-  $node = ['id' => $id, 'name' => $name, 'running' => null, 'children' => [], 'lookupError' => null];
+  $node = ['id' => $id, 'name' => $name, 'running' => null, 'children' => [], 'lookupError' => null, 'imageId' => '', 'parents' => []];
   $old = $dockerClient->inspectContainerRaw($id);
   if (!is_array($old) || empty($old['Id'])) {
     return $node;
   }
   $node['id'] = $old['Id'];
-  $seen[$old['Id']] = true;
+  $node['imageId'] = (string) ($old['Image'] ?? '');
+  $seen[$old['Id']] = true; // true while it is read, its node once it is done
   try {
     $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]])[$old['Id']] ?? [];
   } catch (\Throwable $e) {
@@ -676,12 +681,27 @@ function captureDependentTree($dockerClient, $name, $id, array &$seen = [])
     return $node;
   }
   foreach ($found as $child) {
+    if (($seen[$child['id']] ?? null) === true) {
+      continue; // an ancestor still being read: a loop, not a second parent
+    }
+    if (!in_array($old['Id'], $parentsOf[$child['id']] ?? [], true)) {
+      $parentsOf[$child['id']][] = $old['Id'];
+    }
     if (isset($seen[$child['id']])) {
+      // A second parent of a container already read. The node goes under this
+      // parent too: it is recreated after the last of its parents.
+      if (is_array($seen[$child['id']])) {
+        $node['children'][] = $seen[$child['id']];
+      }
       continue;
     }
-    $sub = captureDependentTree($dockerClient, $child['name'], $child['id'], $seen);
+    $sub = captureDependentTree($dockerClient, $child['name'], $child['id'], $seen, $parentsOf);
     $sub['running'] = (bool) $child['running'];
+    // A reference, so every copy of the node sees the parents found later.
+    $sub['parents'] = &$parentsOf[$child['id']];
+    $seen[$child['id']] = $sub;
     $node['children'][] = $sub;
+    unset($sub);
   }
   return $node;
 }
@@ -712,15 +732,18 @@ function restartDiedDependents($dockerClient, array $nodes)
  * @param bool $startAfter the container ran before its parent's recreate, so
  *   start it again when the recreate left it stopped, before its own
  *   dependents are recreated on it
+ * @param array $ctx shared by the whole tree: `renames` (old id => name of
+ *   every container recreated) and `tried`. A container under two parents is
+ *   recreated by the last of them to finish, with both renamed.
  */
-function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?array $node = null, bool $startAfter = false)
+function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?array $node = null, bool $startAfter = false, array &$ctx = [])
 {
   $node ??= captureDependentTree($dockerClient, $name, $id);
+  $ctx['renames'] ??= [];
+  $ctx['tried'][$node['id']] = true;
 
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
-  // A dependent keeps the image it runs: an update the user has not applied to
-  // it is not applied by its parent's recreate.
-  $result = $dockerClient->recreateContainer($id, $parentRenames, $parentRenames !== []);
+  $result = $dockerClient->recreateContainer($id, $parentRenames);
   $result['dependents'] = [];
   if (!$result['success']) {
     $result['error'] = $result['error'] ?? 'Unknown error';
@@ -731,11 +754,19 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     return $result;
   }
   logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
+  $ctx['renames'][$node['id']] = $name;
+
+  $now = $dockerClient->inspectContainerRaw($result['newId']);
+  if ($parentRenames !== [] && is_array($now)) {
+    // A dependent moves to its tag's current build, which an update the user
+    // has not applied to it may be. Say so, so Unraid's status follows.
+    $result['imageChanged'] = (string) ($now['Image'] ?? '') !== $node['imageId'];
+    $result['image'] = (string) ($now['Config']['Image'] ?? '');
+  }
 
   if ($startAfter) {
     // A PID-namespace child died with its parent, so the recreate saw it
     // stopped and left the new one stopped.
-    $now = $dockerClient->inspectContainerRaw($result['newId']);
     if (!(($now['State']['Running'] ?? false) === true) && !$dockerClient->startContainer($result['newId'])) {
       $result['startError'] = "Recreated {$name}, but it did not start: " . $dockerClient->getLastError();
     }
@@ -747,9 +778,17 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $node['lookupError']];
   }
   foreach ($node['children'] as $child) {
+    if (isset($ctx['tried'][$child['id']])) {
+      continue; // recreated, or failed, under another of its parents
+    }
+    foreach ($child['parents'] as $parentId) {
+      if (!isset($ctx['renames'][$parentId])) {
+        continue 2; // a parent is still to come: the last one recreates it
+      }
+    }
     logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
     try {
-      $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], [$node['id'] => $name] + $parentRenames, $child, $child['running'] === true);
+      $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], $ctx['renames'] + $parentRenames, $child, $child['running'] === true, $ctx);
     } catch (\Throwable $e) {
       logUpdate("RECREATE FAIL {$child['name']}: {$e->getMessage()}");
       $sub = ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
@@ -761,6 +800,8 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
       'parent' => $name,
       'success' => $sub['success'] && !isset($sub['startError']),
       'error' => $sub['startError'] ?? $sub['error'],
+      'image' => $sub['image'] ?? '',
+      'imageChanged' => $sub['imageChanged'] ?? false,
     ];
     array_push($result['dependents'], ...$sub['dependents']);
   }
@@ -869,7 +910,8 @@ function syncUnraidStatusAfterRecreate(
   $db,
   $image,
   $statusPath = UNRAID_UPDATE_STATUS_PATH,
-  $webuiPath = UNRAID_DOCKER_WEBUI_INFO_PATH
+  $webuiPath = UNRAID_DOCKER_WEBUI_INFO_PATH,
+  $ownPull = true
 ) {
   try {
     $info = $dockerClient->getImageInfo($image);
@@ -890,7 +932,7 @@ function syncUnraidStatusAfterRecreate(
     // The registry and the stored row are only fallbacks for a digest, so with
     // the pull's own digest in hand they are not asked, which keeps the
     // "complete" event from waiting on a registry round trip.
-    $pullDigest = $dockerClient->getLastPullDigest();
+    $pullDigest = $ownPull ? $dockerClient->getLastPullDigest() : null; // that digest is of the pulled image only
     $candidates = [];
     if (bareImageDigest($pullDigest) === null) {
       $candidates[] = $dockerClient->getRemoteImageDigest($image);
@@ -910,6 +952,28 @@ function syncUnraidStatusAfterRecreate(
     }
   } catch (\Throwable $e) {
     logUpdate("RECREATE WARN {$image}: Unraid status update failed: " . $e->getMessage());
+  }
+}
+
+/**
+ * A dependent that was recreated may have moved to a newer build of its own
+ * tag. Mark each such tag current in Unraid's files, by the same rule as the
+ * batch image. Never throws.
+ *
+ * @param array[] $dependents the `dependents` of a recreate result
+ * @param string $skipImage the image the caller syncs itself
+ */
+function syncUnraidStatusForDependents($dockerClient, $db, array $dependents, $skipImage = '')
+{
+  $images = [];
+  foreach ($dependents as $dep) {
+    $image = (string) ($dep['image'] ?? '');
+    if (!empty($dep['imageChanged']) && $image !== '' && $image !== $skipImage && strncmp($image, 'sha256:', 7) !== 0) {
+      $images[$image] = true;
+    }
+  }
+  foreach (array_keys($images) as $image) {
+    syncUnraidStatusAfterRecreate($dockerClient, $db, $image, UNRAID_UPDATE_STATUS_PATH, UNRAID_DOCKER_WEBUI_INFO_PATH, false);
   }
 }
 
