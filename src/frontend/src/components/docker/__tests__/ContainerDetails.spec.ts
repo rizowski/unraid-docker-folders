@@ -420,9 +420,25 @@ describe('ContainerDetails volumes', () => {
     expect(texts[1]).toContain('/var/lib/docker/volumes/data/_data -> /data');
   });
 
+  it('links a bare /mnt or /boot source but not a lookalike', () => {
+    const mounts = [
+      { Source: '/mnt', Destination: '/a', Type: 'bind', RW: true },
+      { Source: '/boot', Destination: '/b', Type: 'bind', RW: true },
+      { Source: '/mntx', Destination: '/c', Type: 'bind', RW: true },
+      { Source: '/bootleg/data', Destination: '/d', Type: 'bind', RW: true },
+    ];
+    const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    const hrefs = wrapper.findAll('a[href^="/Shares/Browse"]').map((a) => a.attributes('href'));
+    expect(hrefs).toEqual([
+      `/Shares/Browse?dir=${encodeURIComponent('/mnt')}`,
+      `/Shares/Browse?dir=${encodeURIComponent('/boot')}`,
+    ]);
+  });
+
   it('shows the mount type when the source is empty', () => {
     const mounts = [{ Source: '', Destination: '/tmp', Type: 'tmpfs', RW: true }];
     const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    expect(rows(wrapper)[0].attributes('title')).toBe('tmpfs -> /tmp');
     expect(wrapper.findAll('a[href^="/Shares/Browse"]')).toHaveLength(0);
     expect(rows(wrapper)[0].text()).toContain('tmpfs -> /tmp');
   });
