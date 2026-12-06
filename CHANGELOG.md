@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.06-dev3
+### New
+- Updating a container now also rebuilds the containers that share its network, IPC or PID namespace, so they join the new container instead of being left stopped. (#43, #49, #53)
+
+### Fixed
+- Updating a container that joins another container's network no longer fails at start and leaves it exited after the parent was updated. (#43, #49, #53)
+- Batch updates no longer refuse a container whose ID changed because an earlier step in the same batch rebuilt it. (#53)
+
 ## 2026.12.06-dev2
 ### Fixed
 - The volume list in container details now links only share mounts, showing other sources like the Docker socket or named volumes as plain text and tmpfs mounts by their type. (#42, #55)
