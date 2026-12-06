@@ -7,8 +7,9 @@
 // run the backend's e2e driver against it, normalize what is left and diff it
 // with the scenario's `expect`. Objects the scenario made are removed by the
 // names it recorded.
-import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { diff } from './lib/diff.mjs';
@@ -159,15 +160,44 @@ function markerPaths(scenario, name) {
   return [...set];
 }
 
+// ---- stub registry --------------------------------------------------------
+
+const REGISTRY_PORT = 5099;
+const FIXTURE_TAGS = ['vol', 'nocmd', 'env'].flatMap((n) => [`e2e-fx/${n}:v1`, `e2e-fx/${n}:v2`]);
+
+/** Serve the fixture images from the stub registry, as a child process: the runner blocks on docker calls. */
+function startRegistry() {
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-registry-'));
+  must(run('sh', ['-c', 'docker save "$@" | tar -x -C "$0"', dir, ...FIXTURE_TAGS]), 'docker save for the registry');
+  const child = spawn('node', [join(HERE, 'stub-registry', 'server.mjs'), dir, String(REGISTRY_PORT)], { stdio: 'ignore' });
+  const stop = () => { child.kill(); rmSync(dir, { recursive: true, force: true }); };
+  process.on('exit', stop);
+  for (let i = 0; i < 50; i++) {
+    if (run('curl', ['-s', '-o', '/dev/null', `http://127.0.0.1:${REGISTRY_PORT}/v2/`]).code === 0) return;
+    run('sleep', ['0.1']);
+  }
+  throw new Error('stub registry did not start');
+}
+
+function registry(method, path, body) {
+  const r = run('curl', ['-s', '-X', method, ...(body ? ['-d', JSON.stringify(body)] : []), `http://127.0.0.1:${REGISTRY_PORT}${path}`]);
+  return r.out ? JSON.parse(r.out) : null;
+}
+
 // ---- one scenario on one daemon ------------------------------------------
 
 function runScenario(backend, v, scenario) {
   const made = { containers: [], networks: [], volumes: [], dirs: [], tags: [] };
   made.tags = (scenario.setup?.images ?? []).map((i) => i.as);
   made.tags.push(...(scenario.action?.retag ?? []).map((i) => i.as));
+  if (scenario.action?.image) made.tags.push(scenario.action.image);
   made.tags = [...new Set(made.tags)];
   const failures = [];
   try {
+    if (scenario.registry) {
+      registry('POST', '/__reset');
+      for (const rule of scenario.registry.script ?? []) registry('POST', '/__script', rule);
+    }
     setup(v, scenario.setup ?? {}, made);
     const names = (scenario.setup?.containers ?? []).map((c) => c.name);
     const before = Object.fromEntries(names.map((n) => [n, snapshot(v, n, markerPaths(scenario, n))]));
@@ -198,6 +228,14 @@ function runScenario(backend, v, scenario) {
       const now = snapshot(v, name, markerPaths(scenario, name));
       failures.push(...diff(want, now, before, [name]));
     }
+    for (const image of scenario.expect.images ?? []) {
+      if (dx(v, ['image', 'inspect', image]).code !== 0) failures.push(`image ${image}: expected on the daemon, not found`);
+    }
+    if (scenario.expect.registryScripted !== undefined) {
+      // How many requests got a scripted answer. The full request sequence differs between daemon versions.
+      const scripted = registry('GET', '/__log').filter((e) => e.scripted).length;
+      failures.push(...diff(scenario.expect.registryScripted, scripted, {}, ['registryScripted']));
+    }
     if (scenario.expect.containerNames) {
       const have = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
       failures.push(...diff([...scenario.expect.containerNames].sort(), have, {}, ['containerNames']));
@@ -227,6 +265,7 @@ function main() {
   const scenarios = loadScenarios(opts.ids);
   let failed = 0;
   const started = Date.now();
+  if (scenarios.some((s) => s.registry)) startRegistry();
   for (const v of opts.docker) {
     const server = dx(v, ['version', '--format', '{{.Server.Version}}']);
     if (server.code !== 0) { console.error(`daemon ${v} is not up: run tests/e2e/daemons.sh up ${v}`); process.exit(2); }

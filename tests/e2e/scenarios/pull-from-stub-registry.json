@@ -1,0 +1,11 @@
+{
+  "id": "pull-from-stub-registry",
+  "description": "The backend pulls an image from the stub registry through the daemon. Smoke test of the pull path.",
+  "dockerVersions": [27, 28, 29],
+  "registry": {},
+  "setup": {},
+  "action": { "type": "pull", "image": "host.docker.internal:5099/e2e-fx/vol:v1" },
+  "expect": {
+    "images": ["host.docker.internal:5099/e2e-fx/vol:v1"]
+  }
+}

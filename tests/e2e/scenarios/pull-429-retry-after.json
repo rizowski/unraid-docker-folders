@@ -1,0 +1,14 @@
+{
+  "id": "pull-429-retry-after",
+  "description": "The registry answers 429 with Retry-After twice, then serves the image. The pull retries and succeeds.",
+  "dockerVersions": [27, 28, 29],
+  "registry": {
+    "script": [{ "status": 429, "times": 2, "match": "/manifests/", "headers": { "Retry-After": "1" } }]
+  },
+  "setup": {},
+  "action": { "type": "pull", "image": "host.docker.internal:5099/e2e-fx/vol:v2" },
+  "expect": {
+    "images": ["host.docker.internal:5099/e2e-fx/vol:v2"],
+    "registryScripted": 2
+  }
+}

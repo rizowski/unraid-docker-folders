@@ -26,7 +26,8 @@ function loadTags(layoutDir) {
   if (!layoutDir) return tags;
   const index = JSON.parse(readFileSync(join(layoutDir, 'index.json'), 'utf8'));
   for (const m of index.manifests ?? []) {
-    const ref = m.annotations?.['org.opencontainers.image.ref.name'] ?? m.annotations?.['io.containerd.image.name'];
+    // `docker save` writes the full name in io.containerd.image.name and only the tag in ref.name.
+    const ref = m.annotations?.['io.containerd.image.name'] ?? m.annotations?.['org.opencontainers.image.ref.name'];
     if (!ref) continue;
     const name = ref.replace(/^docker\.io\//, '').replace(/^library\//, '');
     const at = name.lastIndexOf(':');
