@@ -249,10 +249,10 @@ describe('RecreateService', () => {
             Config: { Image: 'app:latest', ExposedPorts: { '8080/tcp': {} }, Labels: {} },
             HostConfig: { NetworkMode: 'container:abc123' },
         } as unknown as Dockerode.ContainerInspectInfo;
-        expect(buildCreateBody(inspect, NAME, null, [])).not.toHaveProperty('ExposedPorts');
+        expect(buildCreateBody(inspect, NAME, null, null, [])).not.toHaveProperty('ExposedPorts');
 
         const bridge = { ...inspect, HostConfig: { NetworkMode: 'bridge' } } as unknown as Dockerode.ContainerInspectInfo;
-        expect(buildCreateBody(bridge, NAME, null, []).ExposedPorts).toEqual({ '8080/tcp': {} });
+        expect(buildCreateBody(bridge, NAME, null, null, []).ExposedPorts).toEqual({ '8080/tcp': {} });
     });
 
     it('a stopped container is never stopped or restarted', async () => {
@@ -680,11 +680,11 @@ describe('RecreateService', () => {
         });
 
         it('keeps Config.MacAddress below API 1.44, where an endpoint MAC is ignored', () => {
-            expect(buildCreateBody(withConfigMac(), NAME, null, [], true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
+            expect(buildCreateBody(withConfigMac(), NAME, null, null, [], true, false)).toHaveProperty('MacAddress', '02:42:ac:dd:ee:47');
         });
 
         it('drops Config.MacAddress from API 1.44, the endpoint carries it', () => {
-            const body = buildCreateBody(withConfigMac(), NAME, null, [], false, true);
+            const body = buildCreateBody(withConfigMac(), NAME, null, null, [], false, true);
             expect(body).not.toHaveProperty('MacAddress');
             expect(
                 (body.NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> }).EndpointsConfig.bridge.MacAddress,
@@ -716,7 +716,7 @@ describe('RecreateService', () => {
             },
         } as unknown as Dockerode.ContainerInspectInfo;
 
-        const endpoints = (buildCreateBody(inspect, NAME, null, []).NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> })
+        const endpoints = (buildCreateBody(inspect, NAME, null, null, []).NetworkingConfig as { EndpointsConfig: Record<string, Record<string, unknown>> })
             .EndpointsConfig;
         expect(endpoints.br0.MacAddress).toBe('02:42:ac:1f:2b:01');
         expect(endpoints.none).not.toHaveProperty('MacAddress');

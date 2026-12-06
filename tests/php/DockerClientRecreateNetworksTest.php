@@ -180,8 +180,8 @@ JSON;
     public function configMacIsDroppedOnlyWhenEndpointsCarryTheMacs(): void
     {
         $inspect = ['Config' => ['Image' => 'a', 'MacAddress' => 'aa:bb:cc:dd:ee:01'], 'HostConfig' => []];
-        $old = DockerClient::buildRecreateBody($inspect, null, 'a', []);
-        $new = DockerClient::buildRecreateBody($inspect, null, 'a', [], true);
+        $old = DockerClient::buildRecreateBody($inspect, null, null, 'a', []);
+        $new = DockerClient::buildRecreateBody($inspect, null, null, 'a', [], true);
         $this->assertSame('aa:bb:cc:dd:ee:01', $old['MacAddress']);
         $this->assertArrayNotHasKey('MacAddress', $new);
     }

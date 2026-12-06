@@ -48,7 +48,7 @@ describe('recreate create body: fixtures shared with PHP', () => {
             expect(() => ownPaths(c)).toThrow(/could not be inspected/);
             return;
         }
-        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, ownPaths(c));
+        const body = buildCreateBody(c.inspect, 'app', c.oldImageConfig, c.newImageConfig, ownPaths(c));
         delete body.NetworkingConfig;
         expect(body).toEqual(c.expected);
     });
@@ -90,7 +90,7 @@ describe('buildCreateBody', () => {
     it('takes the own paths as an argument: a default of [] would drop every anonymous volume', () => {
         // tsc (yarn type-check) fails here when the argument is optional again
         // @ts-expect-error the own paths are required
-        const call = () => buildCreateBody({} as Dockerode.ContainerInspectInfo, 'app', null);
+        const call = () => buildCreateBody({} as Dockerode.ContainerInspectInfo, 'app', null, null);
         expect(typeof call).toBe('function');
     });
 });
@@ -107,7 +107,7 @@ const macCases = JSON.parse(readFileSync(macPath, 'utf8')) as MacCase[];
 
 describe('recreate endpoint MACs: fixtures shared with PHP', () => {
     it.each(macCases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const body = buildCreateBody(c.inspect, 'app', null, [], c.derivedMacs ?? false, true);
+        const body = buildCreateBody(c.inspect, 'app', null, null, [], c.derivedMacs ?? false, true);
         const endpoints = (body.NetworkingConfig as { EndpointsConfig: Record<string, { MacAddress?: string }> })
             .EndpointsConfig;
         const macs = Object.fromEntries(Object.entries(endpoints).map(([n, e]) => [n, e.MacAddress ?? null]));
