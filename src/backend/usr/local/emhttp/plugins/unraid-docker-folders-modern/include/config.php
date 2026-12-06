@@ -609,8 +609,9 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
  * parent's recreate and its dependents' recreates all run under that one lock,
  * so two requests cannot recreate a parent and its child at the same time, or
  * recreate a child while the parent's dependents step is running (issue #49).
- * Unrelated groups do not wait for each other. The group is looked up again
- * after the lock is held, and the lock is retried when it moved.
+ * Unrelated groups do not wait for each other. A container that joins two
+ * parents has two roots and holds both locks. The groups are looked up again
+ * after the locks are held, and the locks are retried when they moved.
  *
  * @param string|\Closure $id a container id or name, or a closure that gives the current one
  * @param callable|null $onWait fn(string $group, int $secondsWaited)
