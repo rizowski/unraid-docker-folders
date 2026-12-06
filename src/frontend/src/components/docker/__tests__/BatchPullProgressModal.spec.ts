@@ -317,53 +317,40 @@ describe('BatchPullProgressModal', () => {
     expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a', 'id-b', 'id-vpn']);
   });
 
-  it('does not look ids up after a recreate_error that names no other unit', async () => {
-    useSettingsStore().updateConcurrency = 1;
-
-    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
-    await settle();
-    pending[0].finish(
-      'complete',
-      'event: recreate_error\ndata: {"container":"0123456789ab","message":"Container 0123456789ab was not recreated"}\n\n',
-    );
-    await settle();
-
-    expect(pending.length).toBe(2);
-    expect(listCalls).toBe(0);
-  });
-
-  it('looks ids up again after a dependent was recreated but failed to start', async () => {
+  it('looks ids up before every unit, even one that waits on nothing', async () => {
     const settings = useSettingsStore();
     settings.updateConcurrency = 1;
 
-    await mountModal([imageUnit('img-vpn:latest', ['vpn']), imageUnit('img-app:latest', ['app'])]);
+    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
     await settle();
-    listed = [
-      { id: 'new-vpn', name: 'vpn' },
-      { id: 'new-app', name: 'app' },
-    ];
-    // db joins vpn's network: it was recreated (new id), then failed to start.
-    pending[0].finish(
-      'complete',
-      'event: recreate_error\ndata: {"container":"db","recreated":true,"message":"vpn was updated, but db was not recreated: it did not start"}\n\n',
-    );
-    await settle();
-
+    // The first unit's own id changed outside the dialog before it started.
     expect(listCalls).toBe(1);
-    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-app');
+    listed = [{ id: 'new-b', name: 'b' }];
+    pending[0].finish();
+    await settle();
+
+    expect(listCalls).toBe(2);
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-b');
   });
 
-  it('does not look ids up for a unit that waits on nothing and follows no dependent recreate', async () => {
+  it('sends the new id in the recreate pass when it changed after the pull pass', async () => {
     const settings = useSettingsStore();
     settings.updateConcurrency = 1;
+    settings.postPullAction = 'pull_and_offer_restart';
 
-    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
+    const wrapper = await mountModal([imageUnit('nginx:latest', ['web'])]);
     await settle();
     pending[0].finish();
     await settle();
 
-    expect(pending.length).toBe(2);
-    expect(listCalls).toBe(0);
+    // The container was recreated outside the dialog between the two passes.
+    listed = [{ id: 'new-web', name: 'web' }];
+    await wrapper.findAll('button').find((b) => b.text() === 'Recreate')!.trigger('click');
+    await settle();
+
+    const body = new URLSearchParams(pending[1].body);
+    expect(body.get('containers')).toBe('new-web');
+    expect(body.get('recreate_only')).toBe('1');
   });
 
   it('keeps the captured ids and leaves the app-wide error alone when the list fails', async () => {
@@ -379,7 +366,7 @@ describe('BatchPullProgressModal', () => {
     pending[0].finish();
     await settle();
 
-    expect(listCalls).toBe(1);
+    expect(listCalls).toBe(2);
     expect(pending.length).toBe(2);
     expect(new URLSearchParams(pending[1].body).get('containers')).toBe('id-app');
     expect(useDockerStore().error).toBeNull();
