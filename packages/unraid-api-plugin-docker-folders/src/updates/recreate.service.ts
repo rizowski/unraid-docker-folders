@@ -1,11 +1,11 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 
 import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
 import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
-import { defaultClock } from '../util/clock.js';
+import { type Clock, DFM_CLOCK, defaultClock } from '../util/clock.js';
 
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
@@ -191,8 +191,6 @@ export const newProbeRunId = (): string => String(randomInt(0, 1_000_000_000_000
 
 /** A probe younger than this may belong to a recreate in flight, so the sweep leaves it. */
 const PROBE_SWEEP_MIN_AGE_SECONDS = 600;
-
-const sleep = (ms: number): Promise<void> => defaultClock.sleep(ms);
 
 /**
  * The body of the probe, ported from `DockerClient::buildProbeBody`: a container
@@ -473,7 +471,11 @@ export class RecreateService {
     /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
     probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
 
-    constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
+    constructor(
+        @Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient,
+        /** Where every wait goes, so `DFM_RETRY_SCALE` or a test clock shortens them. */
+        @Optional() @Inject(DFM_CLOCK) private readonly clock: Clock = defaultClock
+    ) {}
 
     async recreateContainer(id: string): Promise<RecreateResult> {
         let inspect: Dockerode.ContainerInspectInfo;
@@ -710,7 +712,7 @@ export class RecreateService {
      */
     private async removeProbesNamed(probeName: string): Promise<void> {
         for (let attempt = 0; attempt < 2; attempt++) {
-            if (attempt > 0) await sleep(this.probeWait.lookupRetryMs);
+            if (attempt > 0) await this.clock.sleep(this.probeWait.lookupRetryMs);
             try {
                 const mine = (await this.listProbes()).filter((p) => p.name === probeName);
                 for (const probe of mine) await this.removeProbeBestEffort(probe.id, probeName);

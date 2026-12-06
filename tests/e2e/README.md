@@ -1,28 +1,84 @@
 # Local end-to-end suite
 
-Runs the plugin's backend against real Docker daemons (27, 28 and 29) and
-checks what a recreate or a pull leaves behind. It runs on a developer
+Runs both backends, the PHP one and the GraphQL one (the Unraid API plugin),
+against real Docker daemons (27, 28 and 29) and checks what a recreate or a
+pull leaves behind. It runs on a developer
 machine only. There is no CI job for it.
 
 ## Prerequisites
 
 - Docker, able to run `--privileged` containers (the daemons are Docker-in-Docker).
-- Node 22 or later. No `npm install` is needed: the suite has no dependencies.
+- Node 22 or later on the host. The runner has no dependencies.
+- The plugin backend needs the plugin's own `node_modules` (see Plugin setup).
 - The first run builds the fixture images and the PHP test image
-  (`tests/php/Dockerfile`), and pulls `docker:<version>-dind`.
+  (`tests/php/Dockerfile`), and pulls `docker:<version>-dind` and `node:22`
+  (set `E2E_NODE_IMAGE` to use another Node 22 image).
+
+## Plugin setup
+
+Once, and again when the plugin's dependencies change. This is npm, in the
+package. Do not use npm in `src/frontend`, which is yarn only.
+
+```bash
+cd packages/unraid-api-plugin-docker-folders
+./scripts/vendor-unraid-shared.sh release   # @unraid/shared is not on npm; this fetches it
+npm ci
+```
+
+`run.sh` builds the plugin (`npm run build`) before every run, because the
+driver imports the compiled services from `dist/`.
 
 ## Run
 
 ```bash
 tests/e2e/run.sh                              # every scenario on 27, 28 and 29
 tests/e2e/run.sh --docker 29 image-volume-kept
-tests/e2e/run.sh --backend php                # php is the only backend so far
+tests/e2e/run.sh --backend php                # one backend; the default is php,plugin
+tests/e2e/run.sh --backend plugin image-volume-kept
 tests/e2e/daemons.sh status                   # daemons stay up between runs
 tests/e2e/daemons.sh down                     # remove them
 node --test tests/e2e/stub-registry/          # stub registry's own test
 ```
 
-Exit code is 0 when every scenario passes (or fails as an expected failure).
+Exit code is 0 when every scenario passes on every backend (or fails as an expected failure) and
+the two backends agree.
+
+## Backends
+
+Both backends run the same scenario against the same daemon, and the runner
+normalizes what is left on the daemon the same way for both.
+
+- `php`: `scripts/e2e-driver.php` in the PHP test image, calling `recreateOneContainer()` and
+  `DockerClient::pullImage()`.
+- `plugin`: `packages/unraid-api-plugin-docker-folders/scripts/e2e-driver.mjs` in a `node:22`
+  container. The container mounts the repository read-only (the host's `node_modules` and the
+  built `dist/` come with it) and the daemon's socket volume, and sets `DFM_DOCKER_SOCKET` to it.
+  A container is used because the socket lives in a Docker volume that the host cannot open.
+  The driver builds a Nest module with `Test.createTestingModule`, with the real update and
+  recreate providers and real dockerode. A recreate calls `RecreateService.recreateContainer()`.
+  A pull calls `UpdatesResolver.pullDockerFoldersImage()`, so it passes through the resolver,
+  `UpdatesService` and the pull retry code. Its database, update log and Unraid status files go
+  to a temporary directory.
+
+What this does not cover for the plugin: the Unraid API itself. Its guards, the permission
+checks behind `@UsePermissions`, the GraphQL transport and the plugin loader are out of scope.
+The recreate scenarios call the service, not the resolver, because the resolver path reports a
+recreate failure only as an event.
+
+Waits. `DFM_RETRY_SCALE=0.01` is set for both backends. PHP scales them in `dfmSleepMs()`, the
+plugin through the injected `Clock` (`DFM_CLOCK`) that `RecreateService` and `UpdatesService`
+use, so a 429 retry wait of a second takes ten milliseconds.
+
+Schema check. Before the plugin runs, `run.sh` runs `src/__tests__/schema-rules.spec.ts`,
+which builds the plugin's whole GraphQL schema and fails on a type or root field name that
+lacks the `DockerFolders` prefix (a name the Unraid API already uses would take its GraphQL
+offline), on a resolver without `@UsePermissions` and on an input field without a validator.
+
+Backend comparison. For each scenario the runner prints one line per backend, then a `DIFF` line
+(with both states) when the two normalized states differ. The normalized state holds the
+action's success flag, every setup container's state after the action (a volume or MAC that
+changed shows as `new`, one that kept its value as `kept`), the container names left, the
+expected images and the scripted registry answers. Error text is not compared.
 
 ## What is in here
 
@@ -32,7 +88,7 @@ Exit code is 0 when every scenario passes (or fails as an expected failure).
 | `fixtures/` | Small images built `FROM` a pinned busybox digest, as `e2e-fx/<name>:v1` and `:v2`. Built on the host, then `docker save` into each daemon. The daemons never pull from a hub. |
 | `stub-registry/` | A Node registry that serves the fixture images, answers scripted responses (`POST /__script`) and logs requests (`GET /__log`). The daemons reach it as `host.docker.internal:5099`. |
 | `scenarios/` | One JSON file per case. |
-| `runner.mjs` | For each scenario and Docker version: builds the setup in the daemon, runs `scripts/e2e-driver.php` in the PHP test image, then compares the daemon's state with `expect`. Removes what it made, by name. |
+| `runner.mjs` | For each scenario, Docker version and backend: builds the setup in the daemon, runs that backend's driver, then compares the daemon's state with `expect`, and the backends with each other. Removes what it made, by name. |
 
 ## Add a scenario
 

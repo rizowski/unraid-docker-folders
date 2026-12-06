@@ -41,6 +41,7 @@
     "@nestjs/config": "4.0.2",
     "@nestjs/core": "11.1.26",
     "@nestjs/graphql": "13.4.2",
+    "@nestjs/testing": "11.1.26",
     "@types/dockerode": "3.3.43",
     "@types/node": "22.18.0",
     "@unraid/shared": "file:vendor/unraid-shared-4.25.3.tgz",

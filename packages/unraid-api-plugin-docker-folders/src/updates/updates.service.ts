@@ -24,6 +24,7 @@ import {
     stripLeadingSlash,
 } from './docker-refs.js';
 import type { DockerFoldersPullEvent } from './pull-events.js';
+import { type Clock, DFM_CLOCK, defaultClock } from '../util/clock.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
@@ -242,7 +243,9 @@ export class UpdatesService {
         private readonly socketPath: string = DOCKER_SOCKET_PATH,
         @Optional()
         @Inject(UNRAID_STATUS_PATHS_TOKEN)
-        private readonly unraidPaths: UnraidStatusPaths = UNRAID_STATUS_PATHS
+        private readonly unraidPaths: UnraidStatusPaths = UNRAID_STATUS_PATHS,
+        /** The pull retry waits go through it, so `DFM_RETRY_SCALE` or a test clock shortens them. */
+        @Optional() @Inject(DFM_CLOCK) private readonly clock: Clock = defaultClock
     ) {}
 
     /** `GET /api/updates.php`: cached results, joined with cached release notes. */
@@ -814,6 +817,8 @@ export class UpdatesService {
             },
             {
                 registry: imageRegistry(image),
+                sleep: (ms) => this.clock.sleep(ms),
+                now: () => this.clock.now(),
                 notify: (status) => {
                     noticeShown = true;
                     emit({ type: 'status', message: status });

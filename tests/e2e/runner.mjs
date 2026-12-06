@@ -1,31 +1,37 @@
 #!/usr/bin/env node
 // e2e scenario runner. Use tests/e2e/run.sh, which brings the daemons up first.
 //
-//   node runner.mjs [--docker 27,28,29] [--backend php] [scenario ids...]
+//   node runner.mjs [--docker 27,28,29] [--backend php,plugin] [scenario ids...]
 //
-// For each scenario and Docker version: build the setup inside the dind daemon,
-// run the backend's e2e driver against it, normalize what is left and diff it
-// with the scenario's `expect`. Objects the scenario made are removed by the
-// names it recorded.
+// For each scenario, Docker version and backend: build the setup inside the dind
+// daemon, run the backend's e2e driver against it, normalize what is left and
+// diff it with the scenario's `expect`. With two backends it then diffs their
+// normalized states against each other. Objects the scenario made are removed
+// by the names it recorded.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { diff } from './lib/diff.mjs';
+import { deepEqual, diff } from './lib/diff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 const PHP_IMAGE = 'unraid-php-tests';
+const NODE_IMAGE = process.env.E2E_NODE_IMAGE || 'node:22';
+const PLUGIN_DIR = '/app/packages/unraid-api-plugin-docker-folders';
+const BACKENDS = ['php', 'plugin'];
 const BIND_BASE = '/srv/e2e-';
 
 function parseArgs(argv) {
-  const opts = { docker: ['27', '28', '29'], backend: 'php', ids: [] };
+  const opts = { docker: ['27', '28', '29'], backends: [...BACKENDS], ids: [] };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--docker') opts.docker = argv[++i].split(',').map((s) => s.trim());
-    else if (argv[i] === '--backend') opts.backend = argv[++i];
+    else if (argv[i] === '--backend') opts.backends = argv[++i].split(',').map((b) => b.trim());
     else opts.ids.push(argv[i]);
   }
+  const bad = opts.backends.filter((b) => !BACKENDS.includes(b));
+  if (bad.length) throw new Error(`unknown backend: ${bad.join(', ')} (use ${BACKENDS.join(' or ')}, or both with a comma)`);
   return opts;
 }
 
@@ -49,15 +55,17 @@ function must(r, what) {
   return r.out;
 }
 
-/** Call the backend's driver in the PHP test image, against the daemon's socket. */
+/**
+ * Call the backend's driver against the daemon's socket. The php driver runs in the PHP test
+ * image, the plugin driver in a node container (the plugin built under packages/, node_modules
+ * from the host), and both read the same DFM_RETRY_SCALE.
+ */
 function driver(backend, v, request) {
-  if (backend !== 'php') throw new Error(`backend "${backend}" has no driver yet`);
-  const r = run('docker', [
-    'run', '--rm', '-i',
-    '-v', `${ROOT}:/app:ro`, '-v', `e2e-sock-${v}:/sock`, '--tmpfs', '/dfmroot',
-    '-e', 'DFM_E2E=1', '-e', 'DFM_ROOT=/dfmroot', '-e', 'DOCKER_SOCKET=/sock/docker.sock',
-    '-e', 'DFM_RETRY_SCALE=0.01', '-w', '/app', PHP_IMAGE, 'php', 'scripts/e2e-driver.php',
-  ], JSON.stringify(request));
+  const common = ['run', '--rm', '-i', '-v', `${ROOT}:/app:ro`, '-v', `e2e-sock-${v}:/sock`, '-e', 'DFM_E2E=1', '-e', 'DFM_RETRY_SCALE=0.01'];
+  const cmd = backend === 'php'
+    ? [...common, '--tmpfs', '/dfmroot', '-e', 'DFM_ROOT=/dfmroot', '-e', 'DOCKER_SOCKET=/sock/docker.sock', '-w', '/app', PHP_IMAGE, 'php', 'scripts/e2e-driver.php']
+    : [...common, '-e', 'DFM_DOCKER_SOCKET=/sock/docker.sock', '-w', PLUGIN_DIR, NODE_IMAGE, 'node', 'scripts/e2e-driver.mjs'];
+  const r = run('docker', cmd, JSON.stringify(request));
   const line = r.out.split('\n').filter(Boolean).pop() ?? '';
   try {
     return JSON.parse(line);
@@ -184,6 +192,26 @@ function registry(method, path, body) {
   return r.out ? JSON.parse(r.out) : null;
 }
 
+// ---- cross-backend comparison ---------------------------------------------
+
+/**
+ * What a backend left behind, with the values that differ on every run taken out: a volume or MAC
+ * that changed is shown as "new", one that kept its value as "kept". Both backends must give
+ * the same JSON for a scenario, so anything here that differs is a behaviour difference.
+ */
+function normalize(now, before) {
+  if (!now.exists) return { exists: false };
+  const mounts = Object.fromEntries(Object.entries(now.mounts).map(([dest, m]) => {
+    const was = before?.mounts?.[dest];
+    return [dest, m.Type === 'volume' ? { ...m, Name: was && was.Name === m.Name ? 'kept' : 'new' } : m];
+  }));
+  const networks = Object.fromEntries(Object.entries(now.networks).map(([n, e]) => {
+    const was = before?.networks?.[n];
+    return [n, { mac: was && was.mac === e.mac ? 'kept' : 'new' }];
+  }));
+  return { ...now, mounts, networks };
+}
+
 // ---- one scenario on one daemon ------------------------------------------
 
 function runScenario(backend, v, scenario) {
@@ -193,6 +221,7 @@ function runScenario(backend, v, scenario) {
   if (scenario.action?.image) made.tags.push(scenario.action.image);
   made.tags = [...new Set(made.tags)];
   const failures = [];
+  const normalized = { containers: {} };
   try {
     if (scenario.registry) {
       registry('POST', '/__reset');
@@ -217,6 +246,7 @@ function runScenario(backend, v, scenario) {
 
     const wantErr = scenario.expect.error;
     const result = res.ok ? res.result : { success: false, error: res.error };
+    normalized.success = result.success === true;
     if (wantErr !== undefined) {
       if (result.success) failures.push('expected an error, the action succeeded');
       else if (!String(result.error ?? '').includes(wantErr)) failures.push(`error: expected text "${wantErr}", got "${result.error}"`);
@@ -224,28 +254,34 @@ function runScenario(backend, v, scenario) {
       failures.push(`action failed: ${result.error}`);
     }
 
-    for (const [name, want] of Object.entries(scenario.expect.containers ?? {})) {
+    for (const name of new Set([...names, ...Object.keys(scenario.expect.containers ?? {})])) {
       const now = snapshot(v, name, markerPaths(scenario, name));
-      failures.push(...diff(want, now, before, [name]));
+      normalized.containers[name] = normalize(now, before[name]);
+      const want = scenario.expect.containers?.[name];
+      if (want) failures.push(...diff(want, now, before, [name]));
     }
+    normalized.images = {};
     for (const image of scenario.expect.images ?? []) {
-      if (dx(v, ['image', 'inspect', image]).code !== 0) failures.push(`image ${image}: expected on the daemon, not found`);
+      normalized.images[image] = dx(v, ['image', 'inspect', image]).code === 0;
+      if (!normalized.images[image]) failures.push(`image ${image}: expected on the daemon, not found`);
     }
     if (scenario.expect.registryScripted !== undefined) {
       // How many requests got a scripted answer. The full request sequence differs between daemon versions.
       const scripted = registry('GET', '/__log').filter((e) => e.scripted).length;
+      normalized.registryScripted = scripted;
       failures.push(...diff(scenario.expect.registryScripted, scripted, {}, ['registryScripted']));
     }
     if (scenario.expect.containerNames) {
       const have = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
       failures.push(...diff([...scenario.expect.containerNames].sort(), have, {}, ['containerNames']));
     }
+    normalized.containerNames = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
   } catch (e) {
     failures.push(`error: ${e.message}`);
   } finally {
     cleanup(v, made);
   }
-  return failures;
+  return { failures, normalized };
 }
 
 // ---- main ----------------------------------------------------------------
@@ -274,16 +310,30 @@ function main() {
         console.log(`SKIP   ${s.id} @${v}`);
         continue;
       }
-      const t = Date.now();
-      const failures = runScenario(opts.backend, v, s);
-      const secs = ((Date.now() - t) / 1000).toFixed(1);
-      let status;
-      if (s.xfail) status = failures.length ? 'XFAIL' : 'XPASS';
-      else status = failures.length ? 'FAIL' : 'PASS';
-      if (status === 'FAIL' || status === 'XPASS') failed++;
-      console.log(`${status.padEnd(6)} ${s.id} @${v} (${server.out}, ${secs}s)`);
-      if (status === 'FAIL') failures.forEach((f) => console.log(`         ${f}`));
-      if (status === 'XPASS') console.log(`         passes now, remove "xfail": ${JSON.stringify(s.xfail)}`);
+      const states = {};
+      for (const backend of opts.backends) {
+        const t = Date.now();
+        const { failures, normalized } = runScenario(backend, v, s);
+        states[backend] = normalized;
+        const secs = ((Date.now() - t) / 1000).toFixed(1);
+        let status;
+        if (s.xfail) status = failures.length ? 'XFAIL' : 'XPASS';
+        else status = failures.length ? 'FAIL' : 'PASS';
+        if (status === 'FAIL' || status === 'XPASS') failed++;
+        console.log(`${status.padEnd(6)} ${s.id} @${v} [${backend}] (${server.out}, ${secs}s)`);
+        if (status === 'FAIL') failures.forEach((f) => console.log(`         ${f}`));
+        if (status === 'XPASS') console.log(`         passes now, remove "xfail": ${JSON.stringify(s.xfail)}`);
+      }
+      if (opts.backends.length > 1) {
+        const [a, b] = opts.backends;
+        const same = deepEqual(states[a], states[b]);
+        if (!same) {
+          console.log(`DIFF   ${s.id} @${v}: ${a} and ${b} left different states`);
+          console.log(`         ${a}: ${JSON.stringify(states[a])}`);
+          console.log(`         ${b}: ${JSON.stringify(states[b])}`);
+          if (!s.xfail) failed++;
+        }
+      }
     }
   }
   console.log(`\n${failed === 0 ? 'OK' : `${failed} failed`} in ${((Date.now() - started) / 1000).toFixed(0)}s`);
