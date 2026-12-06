@@ -341,7 +341,7 @@ final class DockerClientVolumeProbeTest extends TestCase
         $c = new ProbeFakeClient();
         $c->failCreate = true;
         $c->createCode = 400;
-        $c->listing = [self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => '000000000001'])];
+        $c->listing = [self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe' => '1'])];
         $c->probeOwnVolumePaths([], 'app-dfm-probe-000000000001');
         $this->assertSame(0, $c->lookupCalls);
         $this->assertSame([], $c->removedIds);
@@ -353,10 +353,10 @@ final class DockerClientVolumeProbeTest extends TestCase
         $c = new ProbeFakeClient();
         $c->failCreate = true;
         $c->listing = [
-            self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => '000000000001']),
-            self::entry('other', 'app-dfm-probe-000000000002', 'created', ['net.dfm.probe.run' => '000000000002']),
+            self::entry('late', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe' => '1']),
+            self::entry('other', 'app-dfm-probe-000000000002', 'created', ['net.dfm.probe' => '1']),
         ];
-        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-000000000001', '000000000001');
+        $r = $c->probeOwnVolumePaths([], 'app-dfm-probe-000000000001');
         $this->assertStringContainsString('Could not create the volume probe container', $r['error']);
         $this->assertSame(['late'], $c->removedIds);
     }
@@ -384,13 +384,13 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
-        $run = ['net.dfm.probe' => '1', 'net.dfm.probe.run' => '000000000001'];
+        $run = ['net.dfm.probe' => '1'];
         $c->listing = [
             self::entry('old-a', 'app-dfm-probe-000000000001', 'created', $run, $now - 601),
             self::entry('old-release', 'app-dfm-probe-1700000000', 'created', [], $now - 100000),
             self::entry('running', 'app-dfm-probe-000000000002', 'running', $run, $now - 100000),
-            self::entry('real', 'app', 'created', ['net.dfm.probe' => '1'], $now - 100000),
-            self::entry('no-run-label', 'app-dfm-probe-000000000003', 'created', [], $now - 100000),
+            self::entry('no-label', 'app-dfm-probe-000000000003', 'created', [], $now - 100000),
+            self::entry('old-form-running', 'app-dfm-probe-1700000002', 'running', [], $now - 100000),
             self::entry('fresh', 'app-dfm-probe-000000000004', 'created', $run, $now - 30),
             self::entry('no-age', 'app-dfm-probe-000000000005', 'created', $run, 0),
             self::entry('stuck-removing', 'app-dfm-probe-000000000006', 'removing', $run, $now - 601),
@@ -410,7 +410,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
-        $c->listing = [self::entry('going', 'app-dfm-probe-000000000001', 'removing', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->listing = [self::entry('going', 'app-dfm-probe-000000000001', 'removing', ['net.dfm.probe' => '1'], $now - 700)];
         $c->sweepProbes($now);
         $this->assertSame([], $c->removedIds);
     }
@@ -420,7 +420,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
-        $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->listing = [self::entry('stuck', 'app-dfm-probe-000000000001', 'dead', ['net.dfm.probe' => '1'], $now - 700)];
         $c->removeScript = [500, 'timeout'];
         $this->logOf(function () use ($c, $now) {
             $c->sweepProbes($now);
@@ -432,7 +432,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     #[Test]
     public function theProbeRuleIsSettled(): void
     {
-        $run = ['net.dfm.probe.run' => '1'];
+        $run = ['net.dfm.probe' => '1'];
         foreach (['created', 'exited', 'removing', 'dead'] as $state) {
             $this->assertTrue(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', $state, $run)), $state);
         }
@@ -440,6 +440,7 @@ final class DockerClientVolumeProbeTest extends TestCase
             $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', $state, $run)), $state);
         }
         $this->assertTrue(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', 'created', [])));
+        $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-000000000001', 'created', [])), 'an unlabelled 12-digit name is no probe');
         foreach (['exited', 'running', 'removing', 'dead'] as $state) {
             $this->assertFalse(DockerClient::isProbeContainer(self::entry('x', 'app-dfm-probe-1700000000', $state, [])), $state);
         }
@@ -456,7 +457,7 @@ final class DockerClientVolumeProbeTest extends TestCase
     {
         $c = new ProbeFakeClient();
         $now = 1700001000;
-        $c->listing = [self::entry('old', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe.run' => 'x'], $now - 700)];
+        $c->listing = [self::entry('old', 'app-dfm-probe-000000000001', 'created', ['net.dfm.probe' => '1'], $now - 700)];
         $c->removeScript = ['timeout'];
         $text = $this->logOf(fn() => $c->sweepProbes($now));
         $this->assertSame(['create' => 0, 'removes' => 1], ['create' => count(array_filter($c->log, fn($l) => $l === 'create')), 'removes' => count($c->removedIds)]);
@@ -481,20 +482,20 @@ final class DockerClientVolumeProbeTest extends TestCase
     #[Test]
     public function aContainerListHidesOnlyTheProbesTheStrictRuleAccepts(): void
     {
-        $run = ['net.dfm.probe' => '1', 'net.dfm.probe.run' => '000000000001'];
+        $run = ['net.dfm.probe' => '1'];
         $list = [
             self::entry('a', 'app', 'running', ['x' => 'y']),
             self::entry('probe', 'app-dfm-probe-000000000001', 'created', $run),
             self::entry('old-release', 'app-dfm-probe-1700000000', 'created', []),
             self::entry('labelled-real', 'real', 'running', $run),
-            self::entry('labelled-created', 'real2', 'created', ['net.dfm.probe' => '1']),
             self::entry('running-probe-name', 'app-dfm-probe-000000000009', 'running', $run),
             self::entry('named-no-label', 'app-dfm-probe-000000000009', 'created', []),
+            self::entry('old-form-running', 'app-dfm-probe-1700000003', 'running', []),
             self::entry('removing-probe', 'app-dfm-probe-000000000008', 'removing', $run),
             self::entry('dead-probe', 'app-dfm-probe-000000000007', 'dead', $run),
             ['Id' => 'bare'],
         ];
-        $this->assertSame(['a', 'labelled-real', 'labelled-created', 'running-probe-name', 'named-no-label', 'bare'], array_column(DockerClient::withoutProbes($list), 'Id'));
+        $this->assertSame(['a', 'labelled-real', 'running-probe-name', 'named-no-label', 'old-form-running', 'bare'], array_column(DockerClient::withoutProbes($list), 'Id'));
     }
 
     #[Test]

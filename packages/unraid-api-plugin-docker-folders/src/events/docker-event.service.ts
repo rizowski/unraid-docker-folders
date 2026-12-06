@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 
 import { DOCKER_CLIENT_TOKEN, type DockerClient } from '../containers/docker-client.js';
-import { isProbeShaped } from '../updates/docker-refs.js';
+import { isProbeContainer } from '../updates/docker-refs.js';
 import { EventBusService } from './event-bus.service.js';
 
 /**
@@ -138,7 +138,7 @@ export class DockerEventService implements OnModuleInit, OnModuleDestroy {
                 // A destroy passes (the refetch absorbs it), and so does any
                 // other action of a container with such a name.
                 const attributes = event.Actor?.Attributes;
-                if (action === 'create' && attributes && isProbeShaped({ Names: [attributes.name ?? ''], Labels: attributes })) continue;
+                if (action === 'create' && attributes && isProbeContainer({ Names: [attributes.name ?? ''], State: 'created', Labels: attributes })) continue;
                 this.schedule(action);
             } catch {
                 // A line we cannot read is not worth failing the stream over.

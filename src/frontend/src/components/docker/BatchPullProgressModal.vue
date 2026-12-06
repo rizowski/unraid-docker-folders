@@ -58,6 +58,7 @@ import { useBackend } from '@/backends';
 import { SseHttpError, SseNoStreamError } from '@/backends/sse';
 import { useParentModal } from '@/composables/useParentModal';
 import { useSettingsStore } from '@/stores/settings';
+import { useDockerStore } from '@/stores/docker';
 import BaseModal from '@/components/BaseModal.vue';
 import { unitLabel, type UpdateUnit } from '@/utils/updateUnits';
 
@@ -83,6 +84,7 @@ interface LayerProgress {
 type UnitResult = 'success' | 'error' | 'cancelled';
 
 const settingsStore = useSettingsStore();
+const dockerStore = useDockerStore();
 
 // All per-unit state is keyed by unit id — several units run at once, so
 // nothing here can be a single in-flight value.
@@ -346,6 +348,18 @@ function applyEvent(
   return null;
 }
 
+/**
+ * The ids of a unit's containers as they are now, found by name. An earlier
+ * unit may have recreated one of them as the dependent of its parent (a
+ * `container:` network, ipc or pid child), which gives it a new id, and the
+ * backend refuses an id that no longer exists. A name that is gone keeps the
+ * id the dialog captured, so the backend reports it as before.
+ */
+async function currentIds(unit: Extract<UpdateUnit, { kind: 'image' }>): Promise<string[]> {
+  await dockerStore.fetchContainers(true);
+  return unit.containers.map((c) => dockerStore.containersByName.get(c.name)?.id ?? c.id);
+}
+
 async function runUnit(unit: UpdateUnit, recreate = false): Promise<UnitResult> {
   unitRunning.value = { ...unitRunning.value, [unit.id]: true };
   setStatus(unit.id, 'Preparing...');
@@ -372,7 +386,7 @@ async function runUnit(unit: UpdateUnit, recreate = false): Promise<UnitResult> 
     } else {
       // Send the exact container set the confirm dialog listed, so the
       // backend recreates those and nothing else.
-      const containerIds = unit.containers.map((c) => c.id);
+      const containerIds = await currentIds(unit);
       await useBackend().streams.pull(
         unit.image,
         // The recreate pass applies the image just pulled, so no second pull.
