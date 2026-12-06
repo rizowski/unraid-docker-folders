@@ -635,12 +635,12 @@ export class RecreateService {
     }
 
     /** `DockerClient::findContainersByLabels`: every container, stopped too, that has all the labels. */
-    private async findContainersByLabels(labels: Record<string, string>): Promise<{ id: string; name: string }[]> {
+    private async findContainersByLabels(labels: Record<string, string>): Promise<{ id: string; name: string; created: number }[]> {
         const list = await this.docker.listContainers({
             all: true,
             filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) },
         });
-        return list.map((c) => ({ id: c.Id, name: stripLeadingSlash(c.Names?.[0] ?? '') }));
+        return list.map((c) => ({ id: c.Id, name: stripLeadingSlash(c.Names?.[0] ?? ''), created: Number(c.Created ?? 0) }));
     }
 
     /**

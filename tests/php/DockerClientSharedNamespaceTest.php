@@ -23,9 +23,13 @@ final class DockerClientSharedNamespaceTest extends TestCase
     private const OLD = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     private const NEW = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
+    // The child was created at 1767225610 (unix seconds).
+    private const NEWER = 1767225710;
+    private const OLDER = 1767225510;
+
     private static function child(array $host, array $labels = []): array
     {
-        return ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
+        return ['Id' => 'cccc', 'Created' => '2026-01-01T00:00:10.123456789Z', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
     }
 
     private static function inspectOf(array $known): callable
@@ -95,7 +99,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
             self::inspectOf([]),
             function (array $labels) use (&$asked): array {
                 $asked = $labels;
-                return [['id' => self::NEW, 'name' => 'stack-vpn-1']];
+                return [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]];
             }
         );
         $this->assertNull($plan['error']);
@@ -151,62 +155,123 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $this->assertStringContainsString('NetworkMode joins container aaaaaaaaaaaa, which no longer exists', $plan['error']);
     }
 
-    #[Test]
-    public function staleIdIsNotMovedOntoAnExplicitDependsOnService(): void
+    /** A finder that answers per Compose service: service => list of ['id', 'name', 'created']. */
+    private static function byService(array $perService, ?array &$asked = null): callable
     {
-        // network_mode: container:<other> with depends_on: [db]. Compose marks db
-        // restart=false, so the dead id was not a container of this project.
+        return function (array $labels) use ($perService, &$asked): array {
+            $asked[] = $labels['com.docker.compose.service'];
+            return $perService[$labels['com.docker.compose.service']] ?? [];
+        };
+    }
+
+    private static function composeChild(string $dependsOn): array
+    {
+        return self::child(
+            ['NetworkMode' => 'container:' . self::OLD],
+            ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => $dependsOn]
+        );
+    }
+
+    #[Test]
+    public function serviceModeWithAnExplicitDependsOnOnTheSameServiceResolves(): void
+    {
+        // network_mode: service:vpn plus depends_on on vpn: Compose writes restart false.
         $plan = DockerClient::planSharedNamespaces(
-            self::child(
-                ['NetworkMode' => 'container:' . self::OLD],
-                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false']
-            ),
+            self::composeChild('vpn:service_healthy:false'),
             self::inspectOf([]),
-            fn(array $l): array => [['id' => self::NEW, 'name' => 'stack-db-1']]
+            self::byService(['vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]]])
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function externalParentWithDependsOnOnAnOlderServiceIsRefused(): void
+    {
+        // network_mode: container:<other> with depends_on: [db]. db was created before the child.
+        $plan = DockerClient::planSharedNamespaces(
+            self::composeChild('db:service_started:false'),
+            self::inspectOf([]),
+            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => self::OLDER]]])
         );
         $this->assertSame([], $plan['modes']);
         $this->assertStringContainsString('NetworkMode joins container', $plan['error']);
     }
 
     #[Test]
-    public function staleIdUsesTheImplicitServiceDependencyBesideAnExplicitOne(): void
+    public function externalParentWithRestartTrueOnAnOlderServiceIsRefused(): void
     {
-        $asked = null;
         $plan = DockerClient::planSharedNamespaces(
-            self::child(
-                ['NetworkMode' => 'container:' . self::OLD],
-                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false,vpn:service_started:true']
-            ),
+            self::composeChild('db:service_started:true'),
             self::inspectOf([]),
-            function (array $labels) use (&$asked): array {
-                $asked = $labels;
-                return [['id' => self::NEW, 'name' => 'stack-vpn-1']];
-            }
+            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => self::OLDER]]])
         );
-        $this->assertNull($plan['error']);
-        $this->assertSame('vpn', $asked['com.docker.compose.service']);
+        $this->assertSame([], $plan['modes']);
+        $this->assertNotNull($plan['error']);
     }
 
     #[Test]
-    public function staleIdWithSeveralDependenciesIsAnError(): void
+    public function aCreationTimeEqualToTheChildsIsNotNewer(): void
     {
         $plan = DockerClient::planSharedNamespaces(
-            self::child(
-                ['IpcMode' => 'container:' . self::OLD],
-                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true,db:service_started:true']
-            ),
+            self::composeChild('db:service_started:false'),
             self::inspectOf([]),
-            self::noLabels()
+            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => 1767225610]]])
         );
         $this->assertNotNull($plan['error']);
-        $this->assertStringContainsString('IpcMode', $plan['error']);
+    }
+
+    #[Test]
+    public function twoNewerCandidatesAreRefused(): void
+    {
+        $asked = [];
+        $plan = DockerClient::planSharedNamespaces(
+            self::composeChild('vpn:service_started:true,db:service_healthy:false'),
+            self::inspectOf([]),
+            self::byService([
+                'vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]],
+                'db' => [['id' => self::OLD, 'name' => 'stack-db-1', 'created' => self::NEWER]],
+            ], $asked)
+        );
+        $this->assertSame([], $plan['modes']);
+        $this->assertStringContainsString('NetworkMode joins container', $plan['error']);
+        $this->assertSame(['vpn', 'db'], $asked);
+    }
+
+    #[Test]
+    public function oneNewerCandidateAmongSeveralServicesResolves(): void
+    {
+        $plan = DockerClient::planSharedNamespaces(
+            self::composeChild('db:service_started:false,vpn:service_started:true'),
+            self::inspectOf([]),
+            self::byService([
+                'db' => [['id' => self::OLD, 'name' => 'stack-db-1', 'created' => self::OLDER]],
+                'vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]],
+            ])
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function aChildWithoutACreatedTimeIsRefused(): void
+    {
+        $child = self::composeChild('vpn:service_started:true');
+        unset($child['Created']);
+        $plan = DockerClient::planSharedNamespaces(
+            $child,
+            self::inspectOf([]),
+            self::byService(['vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]]])
+        );
+        $this->assertNotNull($plan['error']);
     }
 
     #[Test]
     public function staleIdWithNoOrManyMatchingContainersIsAnError(): void
     {
         $labels = ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true'];
-        foreach ([[], [['id' => 'x', 'name' => 'a'], ['id' => 'y', 'name' => 'b']]] as $found) {
+        $two = [['id' => 'x', 'name' => 'a', 'created' => self::NEWER], ['id' => 'y', 'name' => 'b', 'created' => self::NEWER]];
+        foreach ([[], $two] as $found) {
             $plan = DockerClient::planSharedNamespaces(
                 self::child(['PidMode' => 'container:' . self::OLD], $labels),
                 self::inspectOf([]),

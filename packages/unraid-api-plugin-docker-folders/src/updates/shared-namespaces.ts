@@ -37,41 +37,68 @@ export function parseSharedModes(extraParams: string): Partial<Record<SharedFiel
     return modes;
 }
 
-type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string }[]>;
+/** `created` is the container list's `Created`, in unix seconds. */
+type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; created: number }[]>;
+
+/** Whole unix seconds of an inspect `Created` (RFC 3339, nanoseconds), or null. Same as PHP `createdSeconds`. */
+function createdSeconds(created: unknown): number | null {
+    if (typeof created !== 'string' || created === '') return null;
+    const ms = Date.parse(created.replace(/\.\d+/, ''));
+    return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+}
 
 /**
- * The name of the one container a Compose child joins through a `service:`
- * mode, or null. Compose labels a dependency `service:condition:restart` and
- * sets restart to true on the one it adds for `network_mode: service:X`
- * (also ipc, pid), false on one the user wrote under `depends_on`. Only the
- * first kind says the dead id was a container of this project.
+ * The name of the one container a Compose child joined through a `service:`
+ * mode, or null.
+ *
+ * Docker stores `container:<full id>` for those modes and no record maps a
+ * dead id to a name, so the parent is inferred. The `depends_on` label
+ * (`service:condition:restart,...`) cannot tell the implicit dependency of
+ * `network_mode: service:p` from a user-written one: its restart flag changes
+ * with the user's other settings. So the flag is ignored and this rule is used.
+ *
+ * Candidates are the containers of every service named in the child's
+ * `depends_on` label that run in the child's Compose project (the lookup
+ * matches `com.docker.compose.project`) and were created LATER than the
+ * child. A parent the child joined was recreated after the child was
+ * created, so an older container cannot be the dead parent. Exactly one
+ * candidate gives its name. Zero or several give null, and the caller refuses.
  */
 async function composeParentName(inspect: Raw, findByLabels: FindByLabels): Promise<string | null> {
     const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
     const project = String(labels['com.docker.compose.project'] ?? '');
     const dependsOn = String(labels['com.docker.compose.depends_on'] ?? '');
-    if (project === '' || dependsOn === '') return null;
+    const childCreated = createdSeconds(inspect.Created);
+    if (project === '' || dependsOn === '' || childCreated === null) return null;
     const services = new Set<string>();
     for (const entry of dependsOn.split(',')) {
-        const [service, , restart] = entry.trim().split(':');
-        if (service !== '' && restart === 'true') services.add(service);
+        const service = entry.trim().split(':')[0];
+        if (service !== '') services.add(service);
     }
-    if (services.size !== 1) return null;
-    const found = await findByLabels({
-        'com.docker.compose.project': project,
-        'com.docker.compose.service': [...services][0],
-    });
     const selfId = String(inspect.Id ?? '');
-    const others = found.filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '');
-    return others.length === 1 ? others[0].name : null;
+    const candidates: string[] = [];
+    for (const service of services) {
+        const found = await findByLabels({
+            'com.docker.compose.project': project,
+            'com.docker.compose.service': service,
+        });
+        for (const c of found) {
+            if ((c.id ?? '') !== selfId && (c.name ?? '') !== '' && Number(c.created ?? 0) > childCreated) {
+                candidates.push(c.name);
+            }
+        }
+    }
+    return candidates.length === 1 ? candidates[0] : null;
 }
 
 /**
  * Point NetworkMode, IpcMode and PidMode that join another container at that
  * container's current name. `inspectRef` gives null for a parent that is gone.
- * When it is gone, the Unraid template's name for it is tried, then a Compose
- * `depends_on` label. Otherwise the result carries an error, so the caller
- * fails before it stops or renames anything.
+ * When it is gone, the Unraid template's name for it is tried, then the
+ * Compose rule of `composeParentName`: of the containers of the services in the
+ * child's `depends_on` label (restart flag ignored), in its project, exactly one
+ * must have been created later than the child. Otherwise the result carries an
+ * error, so the caller fails before it stops or renames anything.
  */
 export async function planSharedNamespaces(
     inspect: Raw,

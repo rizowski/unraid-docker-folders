@@ -89,7 +89,10 @@ $addPlan = function (string $name, array $inspect, array $known = [], array $lab
         'labelsAsked' => array_map('obj', $asked),
     ];
 };
-$child = fn(array $host, array $labels = []) => ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
+$child = fn(array $host, array $labels = []) => ['Id' => 'cccc', 'Created' => '2026-01-01T00:00:10.123456789Z', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
+// Container list `Created` is in unix seconds. The child was created at 1767225610.
+$NEWER = 1767225710;
+$OLDER = 1767225510;
 $addPlan('no shared modes', $child(['NetworkMode' => 'bridge']));
 $addPlan('parent still there by id', $child(['NetworkMode' => 'container:' . $P]), [$P => ['Id' => $P, 'Name' => '/vpn']]);
 $addPlan('parent still there by name', $child(['PidMode' => 'container:vpn']), ['vpn' => ['Id' => $P, 'Name' => '/vpn']]);
@@ -99,13 +102,18 @@ $addPlan('ref resolves to the child itself', $child(['NetworkMode' => 'container
 $addPlan('stale id, template names the parent', $child(['NetworkMode' => 'container:' . $A]), ['vpn' => ['Id' => $P, 'Name' => '/vpn']], [], ['NetworkMode' => 'vpn']);
 $addPlan('stale id, template parent is gone too', $child(['NetworkMode' => 'container:' . $A]), [], [], ['NetworkMode' => 'vpn']);
 $labels = ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true'];
-$addPlan('stale id, compose depends_on finds one', $child(['NetworkMode' => 'container:' . $A], $labels), [], [['id' => $P, 'name' => 'stack-vpn-1']]);
-$addPlan('stale id, compose finds two', $child(['NetworkMode' => 'container:' . $A], $labels), [], [['id' => $P, 'name' => 'a'], ['id' => $B, 'name' => 'b']]);
-$addPlan('stale id, compose finds only itself', $child(['NetworkMode' => 'container:' . $A], $labels), [], [['id' => 'cccc', 'name' => 'me']]);
-$addPlan('stale id, depends_on names two services', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true,db:service_healthy:true']), [], [['id' => $P, 'name' => 'x']]);
-// An explicit depends_on (restart false) says nothing about what the dead id was.
-$addPlan('stale id, explicit depends_on is not the dead parent', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false']), [], [['id' => $P, 'name' => 'stack-db-1']]);
-$addPlan('stale id, explicit depends_on beside the implicit parent', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false,vpn:service_started:true']), [], [['id' => $P, 'name' => 'stack-vpn-1']]);
+$stale = ['NetworkMode' => 'container:' . $A];
+$addPlan('stale id, compose depends_on finds one', $child($stale, $labels), [], [['id' => $P, 'name' => 'stack-vpn-1', 'created' => $NEWER]]);
+$addPlan('stale id, compose finds two', $child($stale, $labels), [], [['id' => $P, 'name' => 'a', 'created' => $NEWER], ['id' => $B, 'name' => 'b', 'created' => $NEWER]]);
+$addPlan('stale id, compose finds only itself', $child($stale, $labels), [], [['id' => 'cccc', 'name' => 'me', 'created' => $NEWER]]);
+$addPlan('stale id, the one match is older than the child', $child($stale, $labels), [], [['id' => $P, 'name' => 'stack-vpn-1', 'created' => $OLDER]]);
+$addPlan('stale id, child has no Created', ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $stale], [], [['id' => $P, 'name' => 'stack-vpn-1', 'created' => $NEWER]]);
+// service:p with an explicit depends_on on p too: Compose writes restart false, the parent is still p.
+$addPlan('stale id, service:p with explicit depends_on resolves', $child($stale, ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_healthy:false']), [], [['id' => $P, 'name' => 'stack-vpn-1', 'created' => $NEWER]]);
+// network_mode: container:<external> with depends_on db: db was created before the child.
+$addPlan('stale id, external parent, depends_on db older than child', $child($stale, ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false']), [], [['id' => $P, 'name' => 'stack-db-1', 'created' => $OLDER]]);
+$addPlan('stale id, external parent, depends_on db restart true, older', $child($stale, ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:true']), [], [['id' => $P, 'name' => 'stack-db-1', 'created' => $OLDER]]);
+$addPlan('stale id, two newer candidates in two services', $child($stale, ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true,db:service_healthy:false']), [], [['id' => $P, 'name' => 'x', 'created' => $NEWER]]);
 $addPlan('stale id, no labels, no template', $child(['IpcMode' => 'container:' . $A]));
 $addPlan('one field fine, another stale', $child(['NetworkMode' => 'container:' . $P, 'PidMode' => 'container:' . $A]), [$P => ['Id' => $P, 'Name' => '/vpn']]);
 $addPlan('parent inspect without a name', $child(['NetworkMode' => 'container:' . $P]), [$P => ['Id' => $P, 'Name' => '']]);

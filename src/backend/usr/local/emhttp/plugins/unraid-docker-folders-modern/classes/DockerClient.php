@@ -2734,16 +2734,17 @@ class DockerClient
    * makes the child's start fail with "No such container" (issue #49). Unraid's
    * own templates store the name, which survives later parent recreates.
    *
-   * When <ref> no longer exists, a Compose child names its parent in the
-   * `com.docker.compose.depends_on` label (service:condition:restart, ...).
-   * That is used only when it names exactly one service of the child's
-   * project and exactly one container runs it. Anything else is an error, so
-   * the caller fails before it stops or renames anything.
+   * When <ref> no longer exists (and the template does not name it), a Compose
+   * child's parent is inferred by composeParentName(): of the containers of the
+   * services in its `com.docker.compose.depends_on` label (restart flag
+   * ignored) that are in its project, exactly one must have been created later
+   * than the child. Zero or several is an error, so the caller fails before it
+   * stops or renames anything.
    *
    * Pure apart from the two lookups, so the tests can feed them.
    *
    * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
-   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created']
    * @param array $templateModes HostConfig field => parent ref the Unraid template names
    * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
    */
@@ -2811,42 +2812,64 @@ class DockerClient
   }
 
   /**
-   * The name of the one container a Compose child joins through a `service:`
+   * The name of the one container a Compose child joined through a `service:`
    * mode, or null.
    *
-   * Compose labels a dependency as `service:condition:restart`. It sets
-   * restart to true on the dependency it adds for `network_mode: service:X`
-   * (and `ipc`, `pid`), and to false on one the user wrote under
-   * `depends_on`. Only the first kind says the dead id was a container of this
-   * project. A child with `network_mode: container:<other>` and
-   * `depends_on: [db]` must not be moved onto db's network.
+   * Docker stores `container:<full id>` for those modes and no record maps a
+   * dead id to a name, so the parent is inferred. The `depends_on` label
+   * (`service:condition:restart,...`) cannot tell the implicit dependency of
+   * `network_mode: service:p` from a user-written one: its restart flag changes
+   * with the user's other settings. So the flag is ignored and this rule is used.
+   *
+   * Candidates are the containers of every service named in the child's
+   * `depends_on` label that run in the child's Compose project (the lookup
+   * matches `com.docker.compose.project`) and were created LATER than the
+   * child. A parent the child joined was recreated after the child was
+   * created, so an older container cannot be the dead parent. Exactly one
+   * candidate gives its name. Zero or several give null, and the caller refuses.
+   *
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created' (unix seconds)]
    */
   private static function composeParentName(array $inspect, callable $findByLabels): ?string
   {
     $labels = $inspect['Config']['Labels'] ?? [];
     $project = (string) ($labels['com.docker.compose.project'] ?? '');
     $dependsOn = (string) ($labels['com.docker.compose.depends_on'] ?? '');
-    if ($project === '' || $dependsOn === '') {
+    $childCreated = self::createdSeconds($inspect['Created'] ?? null);
+    if ($project === '' || $dependsOn === '' || $childCreated === null) {
       return null;
     }
     $services = [];
     foreach (explode(',', $dependsOn) as $entry) {
-      $parts = explode(':', trim($entry));
-      $service = $parts[0];
-      if ($service !== '' && ($parts[2] ?? '') === 'true') {
+      $service = explode(':', trim($entry))[0];
+      if ($service !== '') {
         $services[$service] = true;
       }
     }
-    if (count($services) !== 1) {
+    $selfId = (string) ($inspect['Id'] ?? '');
+    $candidates = [];
+    foreach (array_keys($services) as $service) {
+      $found = $findByLabels([
+        'com.docker.compose.project' => $project,
+        'com.docker.compose.service' => (string) $service,
+      ]);
+      foreach ($found as $c) {
+        if (($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== '' && (int) ($c['created'] ?? 0) > $childCreated) {
+          $candidates[] = $c['name'];
+        }
+      }
+    }
+    return count($candidates) === 1 ? $candidates[0] : null;
+  }
+
+  /** Whole unix seconds of an inspect `Created` (RFC 3339, nanoseconds), or null. */
+  private static function createdSeconds($created): ?int
+  {
+    if (!is_string($created) || $created === '') {
       return null;
     }
-    $found = $findByLabels([
-      'com.docker.compose.project' => $project,
-      'com.docker.compose.service' => (string) array_key_first($services),
-    ]);
-    $selfId = (string) ($inspect['Id'] ?? '');
-    $found = array_values(array_filter($found, fn($c) => ($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== ''));
-    return count($found) === 1 ? $found[0]['name'] : null;
+    $t = strtotime(preg_replace('/\.\d+/', '', $created));
+    return $t === false ? null : $t;
   }
 
   /**

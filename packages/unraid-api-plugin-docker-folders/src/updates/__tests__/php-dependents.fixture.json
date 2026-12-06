@@ -46,6 +46,7 @@
             "name": "no shared modes",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -66,6 +67,7 @@
             "name": "parent still there by id",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -93,6 +95,7 @@
             "name": "parent still there by name",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -120,6 +123,7 @@
             "name": "all three fields",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -151,6 +155,7 @@
             "name": "empty ref",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -171,6 +176,7 @@
             "name": "ref resolves to the child itself",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -196,6 +202,7 @@
             "name": "stale id, template names the parent",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -225,6 +232,7 @@
             "name": "stale id, template parent is gone too",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -247,6 +255,7 @@
             "name": "stale id, compose depends_on finds one",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -261,7 +270,8 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1"
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
                 }
             ],
             "templateModes": {},
@@ -282,6 +292,7 @@
             "name": "stale id, compose finds two",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -296,11 +307,13 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "a"
+                    "name": "a",
+                    "created": 1767225710
                 },
                 {
                     "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                    "name": "b"
+                    "name": "b",
+                    "created": 1767225710
                 }
             ],
             "templateModes": {},
@@ -319,6 +332,7 @@
             "name": "stale id, compose finds only itself",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -333,7 +347,8 @@
             "labelMatches": [
                 {
                     "id": "cccc",
-                    "name": "me"
+                    "name": "me",
+                    "created": 1767225710
                 }
             ],
             "templateModes": {},
@@ -349,13 +364,14 @@
             ]
         },
         {
-            "name": "stale id, depends_on names two services",
+            "name": "stale id, the one match is older than the child",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true,db:service_healthy:true"
+                        "com.docker.compose.depends_on": "vpn:service_started:true"
                     }
                 },
                 "HostConfig": {
@@ -366,7 +382,42 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "x"
+                    "name": "stack-vpn-1",
+                    "created": 1767225510
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ]
+        },
+        {
+            "name": "stale id, child has no Created",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
                 }
             ],
             "templateModes": {},
@@ -377,13 +428,14 @@
             "labelsAsked": []
         },
         {
-            "name": "stale id, explicit depends_on is not the dead parent",
+            "name": "stale id, service:p with explicit depends_on resolves",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "db:service_started:false"
+                        "com.docker.compose.depends_on": "vpn:service_healthy:false"
                     }
                 },
                 "HostConfig": {
@@ -394,35 +446,8 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-db-1"
-                }
-            ],
-            "templateModes": {},
-            "expected": {
-                "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
-            },
-            "labelsAsked": []
-        },
-        {
-            "name": "stale id, explicit depends_on beside the implicit parent",
-            "inspect": {
-                "Id": "cccc",
-                "Config": {
-                    "Labels": {
-                        "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "db:service_started:false,vpn:service_started:true"
-                    }
-                },
-                "HostConfig": {
-                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-            },
-            "known": {},
-            "labelMatches": [
-                {
-                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1"
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
                 }
             ],
             "templateModes": {},
@@ -440,9 +465,119 @@
             ]
         },
         {
+            "name": "stale id, external parent, depends_on db older than child",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "db:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-db-1",
+                    "created": 1767225510
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "db"
+                }
+            ]
+        },
+        {
+            "name": "stale id, external parent, depends_on db restart true, older",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "db:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-db-1",
+                    "created": 1767225510
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "db"
+                }
+            ]
+        },
+        {
+            "name": "stale id, two newer candidates in two services",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "vpn:service_started:true,db:service_healthy:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "x",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                },
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "db"
+                }
+            ]
+        },
+        {
             "name": "stale id, no labels, no template",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -463,6 +598,7 @@
             "name": "one field fine, another stale",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -489,6 +625,7 @@
             "name": "parent inspect without a name",
             "inspect": {
                 "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
