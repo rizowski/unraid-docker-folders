@@ -112,9 +112,7 @@ $addPlan = function (string $name, array $inspect, array $known = [], array $lab
         'composeAsked' => $composeAsked,
     ]);
 };
-$child = fn(array $host, array $labels = []) => ['Id' => 'cccc', 'Created' => '2026-01-01T00:00:10.123456789Z', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
-$NEWER = 1767225710;
-$OLDER = 1767225510;
+$child = fn(array $host, array $labels = []) => ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
 $addPlan('no shared modes', $child(['NetworkMode' => 'bridge']));
 $addPlan('parent still there by id', $child(['NetworkMode' => 'container:' . $P]), [$P => ['Id' => $P, 'Name' => '/vpn']]);
 $addPlan('parent still there by name', $child(['PidMode' => 'container:vpn']), ['vpn' => ['Id' => $P, 'Name' => '/vpn']]);
@@ -131,17 +129,17 @@ $cl = fn(array $extra = []) => $extra + [
     'com.docker.compose.project.config_files' => $tmp . '/compose.yaml,' . $tmp . '/override.yaml',
     'com.docker.compose.depends_on' => 'vpn:service_started:false',
 ];
-$svcVpn = [['id' => $P, 'name' => 'stack-vpn-1', 'created' => $NEWER]];
+$svcVpn = [['id' => $P, 'name' => 'stack-vpn-1']];
 $cfg = fn(string $key, string $value) => ['services' => ['app' => [$key => $value]]];
 $addPlan('compose: service:vpn with depends_on vpn resolves', $child($stale, $cl()), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: service:vpn with depends_on db, db newer, resolves to vpn', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
-$addPlan('compose: container:ext with depends_on db is refused', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], [['id' => $P, 'name' => 'stack-db-1', 'created' => $NEWER]], [], $cfg('network_mode', 'container:ext'));
+$addPlan('compose: container:ext with depends_on db is refused', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], [['id' => $P, 'name' => 'stack-db-1']], [], $cfg('network_mode', 'container:ext'));
 $addPlan('compose: container:ext that exists resolves', $child($stale, $cl()), ['ext' => ['Id' => $B, 'Name' => '/ext']], [], [], $cfg('network_mode', 'container:ext'));
 $addPlan('compose: ipc service:vpn resolves', $child(['IpcMode' => 'container:' . $A], $cl()), [], $svcVpn, [], $cfg('ipc', 'service:vpn'));
 $addPlan('compose: pid service:vpn resolves', $child(['PidMode' => 'container:' . $A], $cl()), [], $svcVpn, [], $cfg('pid', 'service:vpn'));
-$addPlan('compose: service has two containers is refused', $child($stale, $cl()), [], [['id' => $P, 'name' => 'a', 'created' => $NEWER], ['id' => $B, 'name' => 'b', 'created' => $NEWER]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: service has two containers is refused', $child($stale, $cl()), [], [['id' => $P, 'name' => 'a'], ['id' => $B, 'name' => 'b']], [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: service has no container is refused', $child($stale, $cl()), [], [], [], $cfg('network_mode', 'service:vpn'));
-$addPlan('compose: only the child itself is refused', $child($stale, $cl()), [], [['id' => 'cccc', 'name' => 'me', 'created' => $NEWER]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: only the child itself is refused', $child($stale, $cl()), [], [['id' => 'cccc', 'name' => 'me']], [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: other mode is refused', $child($stale, $cl()), [], $svcVpn, [], $cfg('network_mode', 'host'));
 $addPlan('compose: no mode for the service is refused', $child($stale, $cl()), [], $svcVpn, [], ['services' => ['app' => []]]);
 $addPlan('compose: failing compose is refused', $child($stale, $cl()), [], $svcVpn, [], false);
@@ -155,8 +153,8 @@ $addPlan('compose: paths are normalized before compose', $child($stale, $cl([
 ])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: no service label is refused', $child($stale, $cl(['com.docker.compose.service' => ''])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: no project label skips compose', $child($stale, ['com.docker.compose.depends_on' => 'vpn:service_started:false']), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
-$addPlan('compose: a one-off leftover is never the parent', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'created' => $NEWER, 'oneoff' => true]], [], $cfg('network_mode', 'service:vpn'));
-$addPlan('compose: a one-off beside the real service resolves to the real one', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'created' => $NEWER, 'oneoff' => true], ['id' => $B, 'name' => 'stack-vpn-1', 'created' => $OLDER, 'oneoff' => false]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a one-off leftover is never the parent', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'oneoff' => true]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a one-off beside the real service resolves to the real one', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'oneoff' => true], ['id' => $B, 'name' => 'stack-vpn-1', 'oneoff' => false]], [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: env files go to compose', $child($stale, $cl(['com.docker.compose.project.environment_file' => $tmp . '/app.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: a missing env file is refused', $child($stale, $cl(['com.docker.compose.project.environment_file' => $tmp . '/gone.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: a relative env file is refused', $child($stale, $cl(['com.docker.compose.project.environment_file' => 'app.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));

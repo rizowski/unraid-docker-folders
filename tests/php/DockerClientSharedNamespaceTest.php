@@ -23,13 +23,9 @@ final class DockerClientSharedNamespaceTest extends TestCase
     private const OLD = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     private const NEW = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-    // The child was created at 1767225610 (unix seconds).
-    private const NEWER = 1767225710;
-    private const OLDER = 1767225510;
-
     private static function child(array $host, array $labels = []): array
     {
-        return ['Id' => 'cccc', 'Created' => '2026-01-01T00:00:10.123456789Z', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
+        return ['Id' => 'cccc', 'Config' => ['Labels' => $labels], 'HostConfig' => $host];
     }
 
     private static function inspectOf(array $known): callable
@@ -189,9 +185,36 @@ final class DockerClientSharedNamespaceTest extends TestCase
         );
     }
 
-    private static function svc(string $name, int $created = self::NEWER): array
+    #[Test]
+    public function aFailedComposeConfigNamesTheProjectAndPointsAtComposeUp(): void
     {
-        return [['id' => self::NEW, 'name' => $name, 'created' => $created]];
+        $plan = $this->plan($this->composeChild(), null);
+
+        $this->assertStringContainsString('(docker compose config failed for project stack)', (string) $plan['error']);
+        $this->assertStringContainsString('Run `docker compose up -d` for the stack stack', (string) $plan['error']);
+        $this->assertStringNotContainsString('from its template', (string) $plan['error']);
+    }
+
+    #[Test]
+    public function aServiceWithNoUsableModeGivesAReasonAndPointsAtComposeUp(): void
+    {
+        $plan = $this->plan($this->composeChild(), ['services' => ['app' => []]]);
+
+        $this->assertStringContainsString('(docker compose config for project stack gives app no usable network_mode parent)', (string) $plan['error']);
+        $this->assertStringContainsString('docker compose up -d', (string) $plan['error']);
+    }
+
+    #[Test]
+    public function aChildThatIsNotFromComposeStillPointsAtItsTemplate(): void
+    {
+        $plan = $this->plan(self::child(['NetworkMode' => 'container:' . self::OLD]), null);
+
+        $this->assertStringContainsString('Recreate this container from its template', (string) $plan['error']);
+    }
+
+    private static function svc(string $name): array
+    {
+        return [['id' => self::NEW, 'name' => $name]];
     }
 
     #[Test]
@@ -217,7 +240,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $plan = $this->plan(
             $this->composeChild('NetworkMode', ['com.docker.compose.depends_on' => 'db:service_started:false']),
             ['services' => ['app' => ['network_mode' => 'service:vpn']]],
-            ['vpn' => self::svc('stack-vpn-1', self::OLDER), 'db' => self::svc('stack-db-1', self::NEWER)]
+            ['vpn' => self::svc('stack-vpn-1'), 'db' => self::svc('stack-db-1')]
         );
         $this->assertNull($plan['error']);
         $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
@@ -230,7 +253,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $plan = $this->plan(
             $this->composeChild('NetworkMode', ['com.docker.compose.depends_on' => 'db:service_started:false']),
             ['services' => ['app' => ['network_mode' => 'container:ext']]],
-            ['db' => self::svc('stack-db-1', self::NEWER)]
+            ['db' => self::svc('stack-db-1')]
         );
         $this->assertSame([], $plan['modes']);
         $this->assertStringContainsString('NetworkMode joins container aaaaaaaaaaaa, which no longer exists', $plan['error']);
@@ -275,7 +298,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
     #[Test]
     public function serviceWithNoOrSeveralContainersIsRefused(): void
     {
-        $two = [['id' => 'x', 'name' => 'a', 'created' => 1], ['id' => 'y', 'name' => 'b', 'created' => 1]];
+        $two = [['id' => 'x', 'name' => 'a'], ['id' => 'y', 'name' => 'b']];
         foreach ([[], $two] as $found) {
             $plan = $this->plan(
                 $this->composeChild(),
@@ -355,8 +378,8 @@ final class DockerClientSharedNamespaceTest extends TestCase
     public function aOneOffLeftoverIsNeverTheParent(): void
     {
         $config = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
-        $oneoff = ['id' => self::NEW, 'name' => 'stack-vpn-run-1', 'created' => self::NEWER, 'oneoff' => true];
-        $real = ['id' => 'dddd', 'name' => 'stack-vpn-1', 'created' => self::OLDER, 'oneoff' => false];
+        $oneoff = ['id' => self::NEW, 'name' => 'stack-vpn-run-1', 'oneoff' => true];
+        $real = ['id' => 'dddd', 'name' => 'stack-vpn-1', 'oneoff' => false];
 
         $plan = $this->plan($this->composeChild(), $config, ['vpn' => [$oneoff]]);
         $this->assertNotNull($plan['error']);
@@ -384,7 +407,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
 
     private static function listed(string $id, string $name, ?string $oneoff): array
     {
-        return ['Id' => $id, 'Names' => ['/' . $name], 'Created' => self::NEWER, 'Labels' => $oneoff === null ? [] : ['com.docker.compose.oneoff' => $oneoff]];
+        return ['Id' => $id, 'Names' => ['/' . $name], 'Labels' => $oneoff === null ? [] : ['com.docker.compose.oneoff' => $oneoff]];
     }
 
     #[Test]

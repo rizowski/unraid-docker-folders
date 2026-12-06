@@ -1755,7 +1755,7 @@ class DockerClient
    * autostart and facts maps, which a lookup by label does not need.
    *
    * @param array $labels label => value
-   * @return array[] ['id' => string, 'name' => string, 'created' => int, 'oneoff' => bool]
+   * @return array[] ['id' => string, 'name' => string, 'oneoff' => bool]
    */
   public function findContainersByLabels(array $labels)
   {
@@ -1770,7 +1770,6 @@ class DockerClient
       $found[] = [
         'id' => $c['Id'],
         'name' => ltrim($c['Names'][0] ?? '', '/'),
-        'created' => (int) ($c['Created'] ?? 0),
         // `docker compose run` leaves one of these behind. It is never a parent.
         'oneoff' => strcasecmp((string) ($c['Labels']['com.docker.compose.oneoff'] ?? ''), 'true') === 0,
       ];
@@ -2774,7 +2773,7 @@ class DockerClient
    * Pure apart from the lookups, so the tests can feed them.
    *
    * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
-   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created']
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
    * @param array $templateModes HostConfig field => parent ref the Unraid template names
    * @param callable|null $composeConfig fn(string $project, string $workingDir, string[] $files, string[] $envFiles): ?array
    *        the decoded `docker compose config --format json`, null on any failure.
@@ -2823,11 +2822,20 @@ class DockerClient
         }
       }
       $why = null;
+      $fromCompose = $name === null;
       $name ??= self::composeParentName($inspect, $field, $inspectRef, $findByLabels, $readConfig, $why);
       if ($name === null) {
         $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
         $reason = $why === null ? '' : " ({$why})";
-        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found{$reason}. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"];
+        $labels = $inspect['Config']['Labels'] ?? [];
+        $stack = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
+        $fix = $stack !== null && ($labels['com.docker.compose.service'] ?? '') !== ''
+          ? "Run `docker compose up -d` for the stack {$stack} instead"
+          : "Recreate this container from its template with the parent's name instead of its id";
+        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found{$reason}. Nothing was changed. {$fix}"];
+      }
+      if ($fromCompose) {
+        error_log("Shared namespaces: {$field} of " . ltrim((string) ($inspect['Name'] ?? ''), '/') . " now joins {$name}, chosen through docker compose config");
       }
       $modes[$field] = 'container:' . $name;
     }
@@ -2887,7 +2895,7 @@ class DockerClient
    * not on this host: $why then says so. There is no fallback guess.
    *
    * @param callable $inspectRef fn(string $ref): ?array
-   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created', 'oneoff'?]
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'oneoff'?]
    * @param callable $composeConfig fn(string $project, string $workingDir, string[] $files, string[] $envFiles): ?array
    * @param string|null $why set to the reason when the answer is null and a label is the cause
    */
@@ -2933,7 +2941,12 @@ class DockerClient
     }
 
     $config = $composeConfig($project, $workingDir, $files, $envFiles);
-    $value = is_array($config) ? ($config['services'][$service][$key] ?? null) : null;
+    if (!is_array($config)) {
+      $why = "docker compose config failed for project {$project}";
+      return null;
+    }
+    $why = "docker compose config for project {$project} gives {$service} no usable {$key} parent";
+    $value = $config['services'][$service][$key] ?? null;
     if (!is_string($value)) {
       return null;
     }
@@ -2967,7 +2980,7 @@ class DockerClient
    * `docker compose config --format json` for a project, decoded, or null on
    * a non-zero exit, a timeout, a missing binary or invalid JSON. Arguments
    * are already validated by composeParentName(). They go in an argv array, so
-   * no shell runs and a timeout kills compose itself. All profiles are on.
+   * no shell runs. A timeout sends SIGTERM, then SIGKILL after 2 seconds. All profiles are on.
    *
    * @param string[] $files
    * @param string[] $envFiles
@@ -2991,7 +3004,16 @@ class DockerClient
     $deadline = time() + self::COMPOSE_CONFIG_TIMEOUT;
     while (!feof($pipes[1])) {
       if (time() >= $deadline) {
-        proc_terminate($process, 9);
+        // SIGTERM first: the docker CLI forwards it to the compose plugin, but
+        // not SIGKILL, which would leave the plugin running.
+        proc_terminate($process, 15);
+        $grace = microtime(true) + 2;
+        while (microtime(true) < $grace && (proc_get_status($process)['running'] ?? false)) {
+          usleep(50000);
+        }
+        if (proc_get_status($process)['running'] ?? false) {
+          proc_terminate($process, 9);
+        }
         fclose($pipes[1]);
         proc_close($process);
         return null;

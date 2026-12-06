@@ -46,7 +46,6 @@
             "name": "no shared modes",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -69,7 +68,6 @@
             "name": "parent still there by id",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -99,7 +97,6 @@
             "name": "parent still there by name",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -129,7 +126,6 @@
             "name": "all three fields",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -163,7 +159,6 @@
             "name": "empty ref",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -186,7 +181,6 @@
             "name": "ref resolves to the child itself",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -214,7 +208,6 @@
             "name": "stale id, template names the parent",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -246,7 +239,6 @@
             "name": "stale id, template parent is gone too",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -271,7 +263,6 @@
             "name": "compose: service:vpn with depends_on vpn resolves",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -289,8 +280,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -329,7 +319,6 @@
             "name": "compose: service:vpn with depends_on db, db newer, resolves to vpn",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.depends_on": "db:service_started:false",
@@ -347,8 +336,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -387,7 +375,6 @@
             "name": "compose: container:ext with depends_on db is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.depends_on": "db:service_started:false",
@@ -405,8 +392,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-db-1",
-                    "created": 1767225710
+                    "name": "stack-db-1"
                 }
             ],
             "templateModes": {},
@@ -419,7 +405,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": [
@@ -438,7 +424,6 @@
             "name": "compose: container:ext that exists resolves",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -490,7 +475,6 @@
             "name": "compose: ipc service:vpn resolves",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -508,8 +492,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -548,7 +531,6 @@
             "name": "compose: pid service:vpn resolves",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -566,8 +548,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -606,7 +587,6 @@
             "name": "compose: service has two containers is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -624,13 +604,11 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "a",
-                    "created": 1767225710
+                    "name": "a"
                 },
                 {
                     "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                    "name": "b",
-                    "created": 1767225710
+                    "name": "b"
                 }
             ],
             "templateModes": {},
@@ -643,7 +621,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -667,7 +645,6 @@
             "name": "compose: service has no container is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -693,7 +670,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -717,7 +694,6 @@
             "name": "compose: only the child itself is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -735,8 +711,7 @@
             "labelMatches": [
                 {
                     "id": "cccc",
-                    "name": "me",
-                    "created": 1767225710
+                    "name": "me"
                 }
             ],
             "templateModes": {},
@@ -749,7 +724,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -773,7 +748,6 @@
             "name": "compose: other mode is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -791,8 +765,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -805,7 +778,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": [
@@ -824,7 +797,6 @@
             "name": "compose: no mode for the service is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -842,8 +814,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -854,7 +825,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": [
@@ -873,7 +844,6 @@
             "name": "compose: failing compose is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -891,15 +861,14 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
             "compose": false,
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config failed for project stack). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": [
@@ -918,7 +887,6 @@
             "name": "compose: relative file is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.config_files": "compose.yaml",
@@ -936,8 +904,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -950,7 +917,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -959,7 +926,6 @@
             "name": "compose: missing file is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.config_files": "{TMP}/nope.yaml",
@@ -977,8 +943,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -991,7 +956,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1000,7 +965,6 @@
             "name": "compose: relative working dir is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.working_dir": "stack",
@@ -1018,8 +982,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1032,7 +995,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1041,7 +1004,6 @@
             "name": "compose: bad project name is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "a b",
@@ -1059,8 +1021,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1082,7 +1043,6 @@
             "name": "compose: paths are normalized before compose",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.working_dir": "{TMP}/./x/..",
@@ -1100,8 +1060,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1140,7 +1099,6 @@
             "name": "compose: no service label is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.service": "",
@@ -1158,8 +1116,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1181,7 +1138,6 @@
             "name": "compose: no project label skips compose",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.depends_on": "vpn:service_started:false"
@@ -1195,8 +1151,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1218,7 +1173,6 @@
             "name": "compose: a one-off leftover is never the parent",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -1237,7 +1191,6 @@
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
                     "name": "stack-vpn-run-1",
-                    "created": 1767225710,
                     "oneoff": true
                 }
             ],
@@ -1251,7 +1204,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -1275,7 +1228,6 @@
             "name": "compose: a one-off beside the real service resolves to the real one",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -1294,13 +1246,11 @@
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
                     "name": "stack-vpn-run-1",
-                    "created": 1767225710,
                     "oneoff": true
                 },
                 {
                     "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                     "name": "stack-vpn-1",
-                    "created": 1767225510,
                     "oneoff": false
                 }
             ],
@@ -1340,7 +1290,6 @@
             "name": "compose: env files go to compose",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.environment_file": "{TMP}/app.env",
@@ -1359,8 +1308,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1401,7 +1349,6 @@
             "name": "compose: a missing env file is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.environment_file": "{TMP}/gone.env",
@@ -1420,8 +1367,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1434,7 +1380,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1443,7 +1389,6 @@
             "name": "compose: a relative env file is refused",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.environment_file": "app.env",
@@ -1462,8 +1407,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1476,7 +1420,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1485,7 +1429,6 @@
             "name": "compose: files that are not on this host say so",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project.working_dir": "/data/compose/3",
@@ -1503,8 +1446,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1517,7 +1459,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1526,7 +1468,6 @@
             "name": "compose: two stale fields ask compose once",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
@@ -1545,8 +1486,7 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225710
+                    "name": "stack-vpn-1"
                 }
             ],
             "templateModes": {},
@@ -1591,7 +1531,6 @@
             "name": "stale id, no labels, no template",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -1614,7 +1553,6 @@
             "name": "one field fine, another stale",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },
@@ -1643,7 +1581,6 @@
             "name": "parent inspect without a name",
             "inspect": {
                 "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": []
                 },

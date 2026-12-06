@@ -25,7 +25,7 @@ interface Fixture {
         name: string;
         inspect: Raw;
         known: Record<string, Raw>;
-        labelMatches: { id: string; name: string; created: number; oneoff?: boolean }[];
+        labelMatches: { id: string; name: string; oneoff?: boolean }[];
         templateModes: Raw;
         compose: Raw | false;
         expected: { modes: Raw; error: string | null };

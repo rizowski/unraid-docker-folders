@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 
 import { type ComposeRunner } from '../compose/compose-runner.js';
 import { normalizePath, safeProjectName } from '../paths/paths.js';
@@ -42,9 +42,8 @@ export function parseSharedModes(extraParams: string): Partial<Record<SharedFiel
     return modes;
 }
 
-/** `created` is the container list's `Created`, in unix seconds. */
 /** `oneoff` is set for a `docker compose run` leftover (label `com.docker.compose.oneoff=True`). */
-type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; created: number; oneoff?: boolean }[]>;
+type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; oneoff?: boolean }[]>;
 
 /** The validated arguments of one `docker compose config` run. */
 export interface ComposeConfigRequest {
@@ -82,10 +81,10 @@ export function composeConfigReader(runner: ComposeRunner): ComposeConfigReader 
     };
 }
 
-const isKind = (path: string, kind: 'file' | 'directory'): boolean => {
+const isKind = async (path: string, kind: 'file' | 'directory'): Promise<boolean> => {
     try {
-        const stat = statSync(path);
-        return kind === 'file' ? stat.isFile() : stat.isDirectory();
+        const info = await stat(path);
+        return kind === 'file' ? info.isFile() : info.isDirectory();
     } catch {
         return false;
     }
@@ -134,14 +133,14 @@ async function composeParentName(
     if (project === null || service === '') return null;
     const workingDir = normalizePath(String(labels['com.docker.compose.project.working_dir'] ?? ''));
     const notHere = "the stack's Compose files are not on this host; a stack managed from inside another container keeps them there";
-    if (workingDir === null || !isKind(workingDir, 'directory')) {
+    if (workingDir === null || !(await isKind(workingDir, 'directory'))) {
         why.text = notHere;
         return null;
     }
     const files: string[] = [];
     for (const raw of String(labels['com.docker.compose.project.config_files'] ?? '').split(',')) {
         const file = normalizePath(raw.trim());
-        if (file === null || !isKind(file, 'file')) {
+        if (file === null || !(await isKind(file, 'file'))) {
             why.text = notHere;
             return null;
         }
@@ -155,7 +154,7 @@ async function composeParentName(
     for (const raw of String(labels['com.docker.compose.project.environment_file'] ?? '').split(',')) {
         if (raw.trim() === '') continue;
         const file = normalizePath(raw.trim());
-        if (file === null || !isKind(file, 'file')) {
+        if (file === null || !(await isKind(file, 'file'))) {
             why.text = 'an env file the stack was started with is not on this host';
             return null;
         }
@@ -163,7 +162,12 @@ async function composeParentName(
     }
 
     const config = await composeConfig({ project, workingDir, files, envFiles });
-    const value = config?.services?.[service]?.[COMPOSE_KEYS[field]];
+    if (config === null) {
+        why.text = `docker compose config failed for project ${project}`;
+        return null;
+    }
+    why.text = `docker compose config for project ${project} gives ${service} no usable ${COMPOSE_KEYS[field]} parent`;
+    const value = config.services?.[service]?.[COMPOSE_KEYS[field]];
     if (typeof value !== 'string') return null;
     const selfId = String(inspect.Id ?? '');
     if (value.startsWith('service:')) {
@@ -196,6 +200,7 @@ export async function planSharedNamespaces(
     findByLabels: FindByLabels,
     templateModes: Partial<Record<SharedField, string>> = {},
     composeConfig: ComposeConfigReader,
+    log: (message: string) => void = () => {},
 ): Promise<PlanResult> {
     const modes: PlanResult['modes'] = {};
     const hostConfig = (inspect.HostConfig ?? {}) as Raw;
@@ -227,15 +232,23 @@ export async function planSharedNamespaces(
             }
         }
         const why: { text: string | null } = { text: null };
+        const fromCompose = name === null;
         name ??= await composeParentName(inspect, field, inspectRef, findByLabels, readOnce, why);
         if (name === null) {
             const shown = ref.length > 12 ? ref.slice(0, 12) : ref;
             const reason = why.text === null ? '' : ` (${why.text})`;
+            const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
+            const stack = safeProjectName(String(labels['com.docker.compose.project'] ?? ''));
+            const fix =
+                stack !== null && String(labels['com.docker.compose.service'] ?? '') !== ''
+                    ? `Run \`docker compose up -d\` for the stack ${stack} instead`
+                    : "Recreate this container from its template with the parent's name instead of its id";
             return {
                 modes: {},
-                error: `${field} joins container ${shown}, which no longer exists, and its replacement cannot be found${reason}. Nothing was changed. Recreate this container from its template with the parent's name instead of its id`,
+                error: `${field} joins container ${shown}, which no longer exists, and its replacement cannot be found${reason}. Nothing was changed. ${fix}`,
             };
         }
+        if (fromCompose) log(`Shared namespaces: ${field} of ${trimSlashes(inspect.Name)} now joins ${name}, chosen through docker compose config`);
         modes[field] = `container:${name}`;
     }
     return { modes, error: null };

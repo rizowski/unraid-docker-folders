@@ -883,7 +883,6 @@ describe('RecreateService.findContainersByLabels: a docker compose run leftover'
     const entry = (Id: string, name: string, oneoff: string | undefined) => ({
         Id,
         Names: [`/${name}`],
-        Created: 1767225710,
         Labels: oneoff === undefined ? {} : { 'com.docker.compose.oneoff': oneoff },
     });
 

@@ -534,6 +534,7 @@ export class RecreateService {
             (labels) => this.findContainersByLabels(labels),
             this.templateSharedModes(containerName),
             (request) => this.composeConfig(request),
+            (message) => this.logger.log(message),
         );
         if (shared.error !== null) {
             return { success: false, newId: null, error: `Cannot recreate ${containerName}: ${shared.error}` };
@@ -647,7 +648,7 @@ export class RecreateService {
     }
 
     /** `DockerClient::findContainersByLabels`: every container, stopped too, that has all the labels. */
-    private async findContainersByLabels(labels: Record<string, string>): Promise<{ id: string; name: string; created: number }[]> {
+    private async findContainersByLabels(labels: Record<string, string>): Promise<{ id: string; name: string; oneoff: boolean }[]> {
         const list = await this.docker.listContainers({
             all: true,
             filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) },
@@ -655,7 +656,6 @@ export class RecreateService {
         return list.map((c) => ({
             id: c.Id,
             name: stripLeadingSlash(c.Names?.[0] ?? ''),
-            created: Number(c.Created ?? 0),
             oneoff: String(c.Labels?.['com.docker.compose.oneoff'] ?? '').toLowerCase() === 'true',
         }));
     }
