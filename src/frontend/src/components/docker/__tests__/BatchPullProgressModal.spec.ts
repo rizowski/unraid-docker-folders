@@ -270,6 +270,68 @@ describe('BatchPullProgressModal', () => {
     expect(pending.length).toBe(2);
   });
 
+  it.each(['ipcMode', 'pidMode'] as const)('holds a unit back until the owner of its %s parent has finished', async (field) => {
+    useSettingsStore().updateConcurrency = 3;
+    const app = imageUnit('img-app:latest', ['app']);
+    app.containers[0] = makeContainer({ id: 'id-app', name: 'app', [field]: 'container:id-vpn' });
+
+    await mountModal([app, imageUnit('img-vpn:latest', ['vpn'])]);
+    await settle();
+    expect(pending.length).toBe(1);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
+  it('waits through a container that is in no unit', async () => {
+    useSettingsStore().updateConcurrency = 3;
+    // c joins b, b joins a. Only a and c are selected.
+    useDockerStore().containers = [
+      makeContainer({ id: 'id-a', name: 'a' }),
+      makeContainer({ id: 'id-b', name: 'b', networkMode: 'container:id-a' }),
+      makeContainer({ id: 'id-c', name: 'c', networkMode: 'container:id-b' }),
+    ];
+
+    await mountModal([imageUnit('img-c:latest', ['c'], { c: 'container:id-b' }), imageUnit('img-a:latest', ['a'])]);
+    await settle();
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a']);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
+  it('keeps an unrelated wait when two other units form a cycle', async () => {
+    useSettingsStore().updateConcurrency = 3;
+
+    await mountModal([
+      imageUnit('img-a:latest', ['a'], { a: 'container:id-b' }),
+      imageUnit('img-b:latest', ['b'], { b: 'container:id-a' }),
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+    ]);
+    await settle();
+
+    // a and b start together, vpn starts at once, and app waits for vpn.
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a', 'id-b', 'id-vpn']);
+  });
+
+  it('does not look ids up after a recreate_error that names no other unit', async () => {
+    useSettingsStore().updateConcurrency = 1;
+
+    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
+    await settle();
+    pending[0].finish(
+      'complete',
+      'event: recreate_error\ndata: {"container":"0123456789ab","message":"Container 0123456789ab was not recreated"}\n\n',
+    );
+    await settle();
+
+    expect(pending.length).toBe(2);
+    expect(listCalls).toBe(0);
+  });
+
   it('does not look ids up for a unit that waits on nothing and follows no dependent recreate', async () => {
     const settings = useSettingsStore();
     settings.updateConcurrency = 1;

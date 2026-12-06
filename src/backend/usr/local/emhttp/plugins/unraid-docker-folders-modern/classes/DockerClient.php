@@ -66,7 +66,10 @@ class DockerClient
   // And to v4, when configImage joined it. A v3 entry carries none, so a
   // container whose tag moved to a newer image would show a bare sha256 id and
   // never report that the pulled image is waiting to be applied.
-  const FACTS_CACHE_PATH = '/tmp/unraid-docker-container-facts-v4.json';
+  //
+  // And to v5, when ipcMode and pidMode joined it. A v4 entry carries neither,
+  // so a container sharing a parent's ipc or pid would not show it.
+  const FACTS_CACHE_PATH = '/tmp/unraid-docker-container-facts-v5.json';
 
   // State.OOMKilled for containers whose last exit was 137, exited or
   // restarting. That code is both a `docker stop` that timed out and a kill
@@ -202,6 +205,10 @@ class DockerClient
     foreach ($response as $container) {
       $facts = $factsMap[$container['Id']] ?? [];
       $formatted = $this->formatContainer($container, $facts['configImage'] ?? '');
+      // Docker's list carries only NetworkMode, so the other two joins come
+      // from inspect. The update dialog reads all three to order its units.
+      $formatted['ipcMode'] = $facts['ipcMode'] ?? '';
+      $formatted['pidMode'] = $facts['pidMode'] ?? '';
       $autostartInfo = $autostartMap[$formatted['name']] ?? null;
       $formatted['autostart'] = $autostartInfo ? $autostartInfo['autostart'] : false;
       $formatted['autostartDelay'] = $autostartInfo ? $autostartInfo['autostartDelay'] : 0;
@@ -266,6 +273,7 @@ class DockerClient
         // the container id, unlike the list's Image, which turns into a bare
         // sha256 id once that reference moves to a newer image.
         $facts['configImage'] = (string) ($inspect['Config']['Image'] ?? '');
+        $facts += self::extractNamespaceModes($inspect);
         // Asked for whenever the container states a user at all. Docker copies
         // the image's own USER into Config.User, so the value alone cannot say
         // whether anybody chose it. Gating on "looks like root" here instead
@@ -488,6 +496,21 @@ class DockerClient
     }
 
     return $fresh;
+  }
+
+  /**
+   * HostConfig.IpcMode and PidMode from one inspect payload. Docker's list
+   * reports only NetworkMode, and these two can also be `container:<ref>`.
+   *
+   * @param array $inspect Raw /containers/{id}/json payload
+   * @return array {ipcMode, pidMode}
+   */
+  public static function extractNamespaceModes(array $inspect)
+  {
+    return [
+      'ipcMode' => (string) ($inspect['HostConfig']['IpcMode'] ?? ''),
+      'pidMode' => (string) ($inspect['HostConfig']['PidMode'] ?? ''),
+    ];
   }
 
   /**
