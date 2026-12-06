@@ -159,8 +159,8 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
             sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}" . dependentImageNote($dep)]);
           } else {
             sendSSE('recreate_error', [
-              'container' => $dep['name'],
-              'message' => "{$dep['parent']} was updated, but {$dep['name']} (it joins {$dep['parent']}) was not recreated: {$dep['error']}",
+              'container' => $dep['name'] ?: $dep['parent'],
+              'message' => dependentFailureMessage($dep),
             ]);
           }
         }

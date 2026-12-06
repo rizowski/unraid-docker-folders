@@ -754,7 +754,7 @@ function recreateWithDependents($dockerClient, $name, $id)
   if ($lookupError !== null) {
     // The parent is done. Say why its dependents were not looked at.
     logUpdate("RECREATE WARN {$name}: dependents lookup failed: {$lookupError}");
-    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'recreated' => false, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $lookupError];
+    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'recreated' => false, 'success' => false, 'error' => $lookupError];
   }
   $renames = [$topId => $name];
   foreach ($plan as $dep) {
@@ -817,6 +817,17 @@ function recreateDependent($dockerClient, array $dep, array &$renames): array
   logUpdate("RECREATE FAIL {$dep['name']}: {$entry['error']}");
   restartIfDied($dockerClient, $dep);
   return $entry;
+}
+
+/**
+ * The message for a failed entry of `dependents`. The entry with id '' stands
+ * for the lookup of the dependents, which failed, and has no name of its own.
+ */
+function dependentFailureMessage(array $dep): string
+{
+  return $dep['id'] === ''
+    ? "{$dep['parent']} was updated, but its dependents could not be looked up: {$dep['error']}"
+    : "{$dep['parent']} was updated, but {$dep['name']} (it joins {$dep['parent']}) was not recreated: {$dep['error']}";
 }
 
 /**

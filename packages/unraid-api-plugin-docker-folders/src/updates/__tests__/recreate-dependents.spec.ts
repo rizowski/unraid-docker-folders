@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult } from '../recreate-dependents.js';
+import { dependentFailureMessage, dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult } from '../recreate-dependents.js';
 import { orderParentsFirst } from '../shared-namespaces.js';
 
 type Field = 'NetworkMode' | 'IpcMode' | 'PidMode';
@@ -251,5 +251,25 @@ describe('recreateWithDependents: a parent whose recreate fails', () => {
         const { client, logged } = build(true);
         await recreateWithDependents(client, (l) => logged.push(l), 'parent', 'P');
         expect(logged.some((l) => l.startsWith('RECREATE WARN ran') && l.includes('cannot start'))).toBe(true);
+    });
+});
+
+describe('dependentFailureMessage', () => {
+    it('names a dependent that was not recreated', () => {
+        const dep = { id: 'A', name: 'child', parent: 'parent', recreated: false, success: false, error: 'boom' };
+        expect(dependentFailureMessage(dep)).toBe('parent was updated, but child (it joins parent) was not recreated: boom');
+    });
+
+    it('says the lookup failed, without a blank name, for the entry with no id', async () => {
+        const client = {
+            inspectOrNull: async (id: string) => ({ Id: id, Name: '/parent', State: { Running: true } }) as never,
+            inspectAll: async () => {
+                throw new Error('daemon busy');
+            },
+            recreateContainer: async () => ({ success: true, newId: 'new-P', error: null }),
+            startContainer: async () => {},
+        };
+        const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
+        expect(result.dependents.map(dependentFailureMessage)).toEqual(['parent was updated, but its dependents could not be looked up: daemon busy']);
     });
 });

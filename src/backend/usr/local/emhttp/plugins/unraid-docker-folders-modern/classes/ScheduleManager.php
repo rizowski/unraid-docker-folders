@@ -840,7 +840,7 @@ class ScheduleManager
     foreach ($recreated['dependents'] as $dep) {
       $message .= $dep['success']
         ? ". Recreated {$dep['name']}, which joins it" . dependentImageNote($dep)
-        : ". {$dep['name']}, which joins it, was not recreated: {$dep['error']}";
+        : ($dep['id'] === '' ? '. ' . dependentFailureMessage($dep) : ". {$dep['name']}, which joins it, was not recreated: {$dep['error']}");
     }
     return ['success' => true, 'message' => $message];
   }

@@ -144,7 +144,7 @@ export async function recreateWithDependents(
             parent: name,
             recreated: false,
             success: false,
-            error: `Could not look for containers that depend on it: ${lookupError}`,
+            error: lookupError,
         });
     }
     const renames: Record<string, string> = { [topId]: name };
@@ -199,6 +199,16 @@ async function recreateDependent(
     log(`RECREATE FAIL ${dep.name}: ${entry.error}`);
     await restartIfDied(recreate, log, dep);
     return entry;
+}
+
+/**
+ * The message for a failed entry of `dependents`. The entry with id '' stands
+ * for the lookup of the dependents, which failed, and has no name of its own.
+ */
+export function dependentFailureMessage(dep: DependentResult): string {
+    return dep.id === ''
+        ? `${dep.parent} was updated, but its dependents could not be looked up: ${dep.error}`
+        : `${dep.parent} was updated, but ${dep.name} (it joins ${dep.parent}) was not recreated: ${dep.error}`;
 }
 
 /** What to add to a recreated dependent's message when the recreate also moved it to a newer build of its tag. */

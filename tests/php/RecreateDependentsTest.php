@@ -77,8 +77,13 @@ final class RecreateDependentsTest extends TestCase
                 return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
             }
 
+            public ?string $lookupError = null;
+
             public function inspectAll(): array
             {
+                if ($this->lookupError !== null) {
+                    throw new \RuntimeException($this->lookupError);
+                }
                 $all = [];
                 foreach ($this->dependents as $parent => $kids) {
                     $all[] = ['Id' => $parent, 'Name' => '/parent', 'State' => ['Running' => true]];
@@ -239,6 +244,23 @@ final class RecreateDependentsTest extends TestCase
         $result = recreateOneContainer($client, 'parent', self::P);
         $this->assertFalse($result['success']);
         $this->assertSame([self::A], $client->started);
+    }
+
+    #[Test]
+    public function a_failed_lookup_of_the_dependents_gets_its_own_message_not_a_blank_name(): void
+    {
+        $client = self::client([]);
+        $client->lookupError = 'daemon busy';
+        $result = recreateOneContainer($client, 'parent', self::P);
+        $this->assertTrue($result['success']);
+        $this->assertSame(
+            ['parent was updated, but its dependents could not be looked up: daemon busy'],
+            array_map('dependentFailureMessage', $result['dependents'])
+        );
+        $this->assertSame(
+            'parent was updated, but child (it joins parent) was not recreated: boom',
+            dependentFailureMessage(['id' => 'A', 'name' => 'child', 'parent' => 'parent', 'error' => 'boom'])
+        );
     }
 
     #[Test]

@@ -26,7 +26,7 @@ import {
 import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
-import { dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
+import { dependentFailureMessage, dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
 import { withRecreateLock } from './recreate-lock.js';
 import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
@@ -477,7 +477,9 @@ export class UpdatesService {
         for (const dep of recreated.dependents) {
             message += dep.success
                 ? `. Recreated ${dep.name}, which joins it${dependentImageNote(dep)}`
-                : `. ${dep.name}, which joins it, was not recreated: ${dep.error}`;
+                : dep.id === ''
+                  ? `. ${dependentFailureMessage(dep)}`
+                  : `. ${dep.name}, which joins it, was not recreated: ${dep.error}`;
         }
         return { success: true, message };
     }
@@ -1216,8 +1218,8 @@ export class UpdatesService {
                         } else {
                             emit({
                                 type: 'recreate_error',
-                                container: dep.name,
-                                message: `${dep.parent} was updated, but ${dep.name} (it joins ${dep.parent}) was not recreated: ${dep.error}`,
+                                container: dep.name || dep.parent,
+                                message: dependentFailureMessage(dep),
                             });
                         }
                     }
