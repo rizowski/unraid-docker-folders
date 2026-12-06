@@ -560,12 +560,51 @@ function recreateLockDir()
 }
 
 /**
- * Take an exclusive flock on $path, waiting for it. Polls rather than blocks,
- * so `$onWait` can tell the caller (an SSE stream) it is queued: once when the
- * lock is first found busy, then every $heartbeat seconds.
+ * Is a live waiter queued ahead of the ticket named $mine? A ticket is a file
+ * `<lock>.q.<ns>.<pid>.<rand>` its waiter holds an flock on until it has the
+ * lock, so a ticket whose flock is free belongs to a process that died: remove it.
+ */
+function recreateTicketAhead($dir, $prefix, $mine): bool
+{
+  $ahead = false;
+  foreach (scandir($dir) ?: [] as $name) {
+    if (strncmp($name, $prefix, strlen($prefix)) !== 0 || strcmp($name, $mine) >= 0) {
+      continue;
+    }
+    $fh = @fopen($dir . '/' . $name, 'r');
+    if ($fh === false) {
+      continue; // its waiter just took the lock and removed it
+    }
+    if (flock($fh, LOCK_SH | LOCK_NB)) {
+      @unlink($dir . '/' . $name); // owner died
+    } else {
+      $ahead = true;
+    }
+    fclose($fh);
+  }
+  return $ahead;
+}
+
+/**
+ * Take an exclusive flock on $path, waiting for it, first come first served.
+ *
+ * A plain `flock(LOCK_NB)` poll is not fair: a process that releases and
+ * retakes the lock at once (pull.php recreating several containers) always
+ * beats a waiter that only looks every $pollMicros. So each waiter first queues
+ * a ticket file (see recreateTicketAhead()) and only tries the lock when no live
+ * ticket is older than its own. The kernel still guards the lock itself, so a
+ * crashed holder frees it, and a crashed waiter's ticket is swept.
+ *
+ * The timeout counts from the last time the holder changed, not from the first
+ * wait, so a long queue of legitimate work does not time out: it fails only when
+ * one holder keeps the lock for $timeout seconds. Each holder writes a token
+ * into the lock file for waiters to compare.
+ *
+ * `$onWait` tells the caller (an SSE stream) it is queued: at once, then every
+ * $heartbeat seconds, with the whole time waited.
  *
  * @return resource the open handle; fclose() it to release
- * @throws \RuntimeException when the lock is still busy after $timeout seconds
+ * @throws \RuntimeException when one holder keeps the lock for $timeout seconds
  */
 function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $heartbeat = 15, $pollMicros = 200000)
 {
@@ -573,21 +612,48 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
   if ($fh === false) {
     throw new \RuntimeException("Cannot open the recreate lock {$path}");
   }
-  $start = microtime(true);
-  $lastBeat = null;
-  while (!flock($fh, LOCK_EX | LOCK_NB)) {
-    $now = microtime(true);
-    if ($now - $start >= $timeout) {
-      fclose($fh);
-      throw new \RuntimeException('Gave up after ' . (int) round($timeout) . 's waiting for another update to finish');
-    }
-    if ($onWait !== null && ($lastBeat === null || $now - $lastBeat >= $heartbeat)) {
-      $lastBeat = $now;
-      $onWait((int) ($now - $start));
-    }
-    usleep($pollMicros);
+  $dir = dirname($path);
+  $prefix = basename($path) . '.q.';
+  $mine = $prefix . sprintf('%020d.%d.%s', hrtime(true), getmypid(), bin2hex(random_bytes(3)));
+  $ticket = fopen($dir . '/' . $mine, 'c');
+  if ($ticket === false) {
+    fclose($fh);
+    throw new \RuntimeException("Cannot queue for the recreate lock {$path}");
   }
-  return $fh;
+  flock($ticket, LOCK_EX);
+  try {
+    $first = $holderSince = microtime(true);
+    $lastBeat = null;
+    $holder = null;
+    while (true) {
+      if (!recreateTicketAhead($dir, $prefix, $mine) && flock($fh, LOCK_EX | LOCK_NB)) {
+        ftruncate($fh, 0);
+        fwrite($fh, hrtime(true) . '.' . getmypid());
+        fflush($fh);
+        return $fh;
+      }
+      $now = microtime(true);
+      $seen = (string) @file_get_contents($path);
+      if ($seen !== $holder) {
+        $holder = $seen; // the holder changed: the queue moves
+        $holderSince = $now;
+      }
+      if ($now - $holderSince >= $timeout) {
+        throw new \RuntimeException('Gave up after ' . (int) round($timeout) . 's waiting for another update to finish');
+      }
+      if ($onWait !== null && ($lastBeat === null || $now - $lastBeat >= $heartbeat)) {
+        $lastBeat = $now;
+        $onWait((int) ($now - $first));
+      }
+      usleep($pollMicros);
+    }
+  } catch (\Throwable $e) {
+    fclose($fh);
+    throw $e;
+  } finally {
+    @unlink($dir . '/' . $mine);
+    fclose($ticket);
+  }
 }
 
 /**
@@ -729,11 +795,12 @@ function recreateWithDependents($dockerClient, $name, $id)
 
 /**
  * Start $id when the planned dependent $dep ran before the top recreate and
- * $now, its inspect, says it is stopped. Returns the error, or null.
+ * $now, its inspect, does not say it runs. A missing inspect (null) counts as
+ * not running: the start is harmless on a running container. Returns the error, or null.
  */
 function startIfDied($dockerClient, array $dep, $id, $now): ?string
 {
-  if (!$dep['running'] || !is_array($now) || ($now['State']['Running'] ?? false) === true) {
+  if (!$dep['running'] || (is_array($now) && ($now['State']['Running'] ?? false) === true)) {
     return null;
   }
   return $dockerClient->startContainer($id) ? null : (string) $dockerClient->getLastError();
@@ -742,7 +809,11 @@ function startIfDied($dockerClient, array $dep, $id, $now): ?string
 /** Start a dependent that ran before and died, after a recreate that did not replace it. Best effort. */
 function restartIfDied($dockerClient, array $dep): void
 {
-  $error = startIfDied($dockerClient, $dep, $dep['id'], $dockerClient->inspectContainerRaw($dep['id']));
+  $now = $dockerClient->inspectContainerRaw($dep['id']);
+  if (!is_array($now)) {
+    return; // still the old container, or gone: nothing to start
+  }
+  $error = startIfDied($dockerClient, $dep, $dep['id'], $now);
   if ($error !== null) {
     logUpdate("RECREATE WARN {$dep['name']} ran before its parent's recreate failed and could not be started again: {$error}");
   }

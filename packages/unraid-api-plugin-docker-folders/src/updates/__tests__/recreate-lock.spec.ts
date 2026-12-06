@@ -81,6 +81,23 @@ describe('KeyedMutex', () => {
         await expect(third).resolves.toBe('third');
         await p1;
     });
+
+    it('counts the timeout from the last time the queue moved, so a long queue does not time out', async () => {
+        vi.useFakeTimers();
+        const mutex = new KeyedMutex();
+        const log: string[] = [];
+        const heads = [task(log, 'h1'), task(log, 'h2'), task(log, 'h3')];
+        const runs = heads.map((h) => mutex.run('a', h.fn));
+        const last = mutex.run('a', async () => 'last', undefined, { timeoutMs: 1000 });
+        // Each earlier run holds for 800ms: 2.4s in all, over the 1s timeout, but the queue moves inside it.
+        for (const h of heads) {
+            await vi.advanceTimersByTimeAsync(800);
+            h.finish();
+        }
+        await vi.advanceTimersByTimeAsync(10);
+        await expect(last).resolves.toBe('last');
+        await Promise.all(runs);
+    });
 });
 
 describe('withRecreateLock', () => {

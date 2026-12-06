@@ -83,9 +83,9 @@ export function planDependents(top: { id: string; name: string }, inspects: Raw[
     return order;
 }
 
-/** Start `id` when it ran before the top recreate and is stopped now. Returns the error, or null. */
+/** Start `id` when it ran before the top recreate and does not run now (a missing inspect counts as not running). Returns the error, or null. */
 async function startIfDied(recreate: DependentsClient, dep: PlannedDependent, id: string, now: Raw | null): Promise<string | null> {
-    if (!dep.running || !now || now.State?.Running === true) return null;
+    if (!dep.running || now?.State?.Running === true) return null;
     try {
         await recreate.startContainer(id);
         return null;
@@ -156,7 +156,9 @@ export async function recreateWithDependents(
 async function restartIfDied(recreate: DependentsClient, log: (line: string) => void, dep: PlannedDependent): Promise<void> {
     let error: string | null;
     try {
-        error = await startIfDied(recreate, dep, dep.id, await recreate.inspectOrNull(dep.id));
+        const now = await recreate.inspectOrNull(dep.id);
+        if (!now) return; // still the old container, or gone: nothing to start
+        error = await startIfDied(recreate, dep, dep.id, now);
     } catch (e) {
         error = errorMessage(e);
     }

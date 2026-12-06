@@ -2888,10 +2888,18 @@ class DockerClient
     return $found;
   }
 
-  /** Every container's inspect, one call each. A container that fails is left out. */
+  /**
+   * Every container's inspect, one call each. A container that fails is left out.
+   *
+   * @throws \RuntimeException when the container list cannot be read
+   */
   public function inspectAll(): array
   {
-    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $this->listContainersRaw() ?? []));
+    $list = $this->listContainersRaw();
+    if ($list === null) {
+      throw new \RuntimeException($this->getLastError() ?: 'Could not list containers');
+    }
+    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $list));
     return array_values(array_filter($this->inspectMany(array_values($ids))));
   }
 

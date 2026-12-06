@@ -150,6 +150,42 @@ describe('recreateWithDependents: the image a dependent moved to', () => {
     });
 });
 
+describe('recreateWithDependents: a dependent whose inspect fails after its recreate', () => {
+    it('starts one that ran before, since a missing inspect proves nothing, and leaves a stopped one alone', async () => {
+        const started: string[] = [];
+        const kids = [
+            { id: 'A', name: 'ran', running: true },
+            { id: 'B', name: 'stopped', running: false },
+        ];
+        const client = {
+            // The recreated dependents cannot be inspected; the parent and the old ones can.
+            inspectOrNull: async (id: string) =>
+                (id === 'new-A' || id === 'new-B'
+                    ? null
+                    : { Id: id, Name: '/parent', Image: 'sha256:p', State: { Running: true } }) as never,
+            inspectAll: async () =>
+                [
+                    { Id: 'P', Name: '/parent', State: { Running: true } },
+                    ...kids.map((k) => ({
+                        Id: k.id,
+                        Name: `/${k.name}`,
+                        HostConfig: { NetworkMode: 'container:P' },
+                        State: { Running: k.running },
+                    })),
+                ] as never,
+            recreateContainer: async (id: string) => ({ success: true, newId: `new-${id}`, error: null }),
+            startContainer: async (id: string) => {
+                started.push(id);
+            },
+        };
+
+        const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
+
+        expect(started).toEqual(['new-A']);
+        expect(result.dependents.map((d) => d.success)).toEqual([true, true]);
+    });
+});
+
 describe('recreatedDependentIds', () => {
     it('lists every dependent the recreate tried, so a batch does not retry one without its parent renames', () => {
         const dep = (id: string, recreated: boolean, success: boolean) => ({

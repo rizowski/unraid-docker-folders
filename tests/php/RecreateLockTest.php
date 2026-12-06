@@ -84,4 +84,42 @@ final class RecreateLockTest extends TestCase
         }
         $this->assertSame('ran', withRecreateLock(fn() => 'ran', null, $this->dir, 0.3));
     }
+
+    /**
+     * Fairness needs two real processes: one that holds the lock, releases and
+     * retakes it at once (as pull.php does between two containers), and one
+     * that queued while it was held. The holder is a child too, because a
+     * child spawned while this process held the lock would inherit it.
+     */
+    #[Test]
+    public function a_waiter_gets_the_lock_before_a_holder_that_retakes_it_at_once(): void
+    {
+        $path = $this->dir . '/x.lock';
+        $config = realpath(__DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php');
+        $holder = 'require_once $argv[1]; $h = acquireRecreateLock($argv[2], null, 20, 15, 20000);'
+            . ' echo "held\n"; fgets(STDIN); fclose($h);'
+            . ' $h = acquireRecreateLock($argv[2], null, 20, 15, 20000); echo microtime(true); fclose($h);';
+        $waiter = 'require_once $argv[1]; $h = acquireRecreateLock($argv[2], null, 20, 15, 20000); echo microtime(true); fclose($h);';
+        $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $h = proc_open([PHP_BINARY, '-r', $holder, $config, $path], $spec, $hp);
+        $this->assertSame("held\n", fgets($hp[1]));
+        $w = proc_open([PHP_BINARY, '-r', $waiter, $config, $path], $spec, $wp);
+        try {
+            $deadline = microtime(true) + 10;
+            while (!glob($path . '.q.*') && microtime(true) < $deadline) {
+                usleep(10000);
+            }
+            $this->assertNotEmpty(glob($path . '.q.*'), 'the waiter queued');
+            fwrite($hp[0], "go\n");
+            fflush($hp[0]);
+            $retook = (float) stream_get_contents($hp[1]);
+            $waiterGot = (float) stream_get_contents($wp[1]);
+        } finally {
+            proc_close($h);
+            proc_close($w);
+        }
+        $this->assertGreaterThan(0.0, $waiterGot, 'the waiter got the lock');
+        $this->assertGreaterThan(0.0, $retook, 'the holder got it again');
+        $this->assertLessThan($retook, $waiterGot, 'the waiter took its turn before the retake');
+    }
 }

@@ -66,9 +66,14 @@ final class RecreateDependentsTest extends TestCase
             public array $started = [];
             /** ids that report stopped after their recreate, as a PID child does */
             public array $dead = [];
+            /** ids whose inspect fails (null), as when the daemon drops the call */
+            public array $missing = [];
 
             public function inspectContainerRaw($id)
             {
+                if (in_array($id, $this->missing, true)) {
+                    return null;
+                }
                 return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
             }
 
@@ -165,6 +170,30 @@ final class RecreateDependentsTest extends TestCase
         // The one that ran is started again. The one that was stopped stays stopped.
         $this->assertSame(['new-' . self::A], $client->started);
         $this->assertSame([true, true], array_column($result['dependents'], 'success'));
+    }
+
+    #[Test]
+    public function starts_a_dependent_that_ran_when_the_inspect_after_its_recreate_fails(): void
+    {
+        $client = self::client([self::P => [self::dep(self::A, 'pidchild'), self::dep(self::B, 'quiet', false)]]);
+        $client->missing = ['new-' . self::A, 'new-' . self::B];
+        $result = recreateOneContainer($client, 'parent', self::P);
+        // No inspect means no proof it runs: the one that ran is started, the stopped one is not.
+        $this->assertSame(['new-' . self::A], $client->started);
+        $this->assertSame([true, true], array_column($result['dependents'], 'success'));
+    }
+
+    #[Test]
+    public function inspect_all_throws_when_the_container_list_cannot_be_read(): void
+    {
+        $client = new class extends DockerClient {
+            public function listContainersRaw()
+            {
+                return null;
+            }
+        };
+        $this->expectException(\RuntimeException::class);
+        $client->inspectAll();
     }
 
     #[Test]
