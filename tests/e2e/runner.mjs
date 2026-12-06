@@ -271,11 +271,10 @@ function runScenario(backend, v, scenario) {
       normalized.registryScripted = scripted;
       failures.push(...diff(scenario.expect.registryScripted, scripted, {}, ['registryScripted']));
     }
-    if (scenario.expect.containerNames) {
-      const have = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
-      failures.push(...diff([...scenario.expect.containerNames].sort(), have, {}, ['containerNames']));
-    }
     normalized.containerNames = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
+    if (scenario.expect.containerNames) {
+      failures.push(...diff([...scenario.expect.containerNames].sort(), normalized.containerNames, {}, ['containerNames']));
+    }
   } catch (e) {
     failures.push(`error: ${e.message}`);
   } finally {
