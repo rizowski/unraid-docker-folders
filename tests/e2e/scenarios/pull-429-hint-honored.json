@@ -1,0 +1,38 @@
+{
+  "id": "pull-429-hint-honored",
+  "description": "The registry's 429 text names a wait of 8 s, which is above the 5 s floor. The first notice tells the caller 8 s, the retry then succeeds. Docker 29 (containerd) leaves the registry's text out of its error, so no hint reaches the plugin there and only the floor applies (see pull-429-first-attempt-floor).",
+  "dockerVersions": [
+    27,
+    28
+  ],
+  "registry": {
+    "script": [
+      {
+        "status": 429,
+        "match": "/manifests/",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"errors\": [{\"code\": \"TOOMANYREQUESTS\", \"message\": \"You have reached your pull rate limit. retry-after: 8s\"}]}",
+        "attempts": 1
+      }
+    ]
+  },
+  "setup": {},
+  "action": {
+    "type": "pull",
+    "image": "host.docker.internal:5099/e2e-fx/vol:v2"
+  },
+  "expect": {
+    "images": [
+      "host.docker.internal:5099/e2e-fx/vol:v2"
+    ],
+    "pulls": [
+      {
+        "success": true,
+        "firstNotice": "Rate limited by the registry, retrying in 8s"
+      }
+    ],
+    "registryAttempts": 1
+  }
+}

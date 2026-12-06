@@ -1,0 +1,53 @@
+{
+  "id": "pull-429-batch-shared-deadline",
+  "description": "Three pulls from one registry start 700 ms apart. The first is rate limited and sets the shared deadline. The other two have not been limited, but they wait for the deadline and say so.",
+  "dockerVersions": [
+    27,
+    28,
+    29
+  ],
+  "registry": {
+    "script": [
+      {
+        "status": 429,
+        "match": "/manifests/",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"errors\": [{\"code\": \"TOOMANYREQUESTS\", \"message\": \"You have reached your pull rate limit.\"}]}",
+        "attempts": 1
+      }
+    ]
+  },
+  "setup": {},
+  "action": {
+    "type": "pull",
+    "images": [
+      "host.docker.internal:5099/e2e-fx/vol:v2",
+      "host.docker.internal:5099/e2e-fx/env:v2",
+      "host.docker.internal:5099/e2e-fx/nocmd:v2"
+    ],
+    "staggerMs": 700
+  },
+  "expect": {
+    "pulls": [
+      {
+        "success": true,
+        "firstNotice": "Rate limited by the registry, retrying in 5s"
+      },
+      {
+        "success": true,
+        "noticeKinds": [
+          "Waiting for a registry rate limit"
+        ]
+      },
+      {
+        "success": true,
+        "noticeKinds": [
+          "Waiting for a registry rate limit"
+        ]
+      }
+    ],
+    "registryAttempts": 1
+  }
+}

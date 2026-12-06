@@ -1,0 +1,39 @@
+{
+  "id": "pull-429-first-attempt-floor",
+  "description": "A hint of a few microseconds means now, but the first retry still waits the 5 s floor.",
+  "dockerVersions": [
+    27,
+    28,
+    29
+  ],
+  "registry": {
+    "script": [
+      {
+        "status": 429,
+        "match": "/manifests/",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"errors\": [{\"code\": \"TOOMANYREQUESTS\", \"message\": \"You have reached your pull rate limit. retry-after: 102.996\\u00b5s\"}]}",
+        "attempts": 2
+      }
+    ]
+  },
+  "setup": {},
+  "action": {
+    "type": "pull",
+    "image": "host.docker.internal:5099/e2e-fx/vol:v2"
+  },
+  "expect": {
+    "images": [
+      "host.docker.internal:5099/e2e-fx/vol:v2"
+    ],
+    "pulls": [
+      {
+        "success": true,
+        "firstNotice": "Rate limited by the registry, retrying in 5s"
+      }
+    ],
+    "registryAttempts": 2
+  }
+}

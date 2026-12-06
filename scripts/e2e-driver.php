@@ -8,6 +8,10 @@
  *   list      args: {all?: bool}                 -> DockerClient::listContainers()
  *   recreate  args: {id: string, name?: string}  -> recreateOneContainer()
  *   pull      args: {image: string}              -> DockerClient::pullImage()
+ *             args: {images: string[], staggerMs?: int}   a batch, one process per
+ *                  image (as separate pull.php requests are), started staggerMs apart
+ *             result: {success, error, pulls: [{image, success, error, notices: string[]}]}.
+ *             notices are the rate limit wait notices the caller was given.
  *
  * Test use only. It lives outside the packaged plugin tree, so build.sh never
  * ships it and no web request can reach it, and it refuses to run unless
@@ -45,16 +49,61 @@ function dfmE2eHandle(array $request, $client = null)
       if ($id === '') return ['ok' => false, 'error' => 'recreate needs args.id'];
       return ['ok' => true, 'result' => recreateOneContainer($client, (string) ($args['name'] ?? $id), $id)];
     case 'pull':
+      if (is_array($args['images'] ?? null)) return ['ok' => true, 'result' => dfmE2eBatch($args['images'], (int) ($args['staggerMs'] ?? 0))];
       $image = (string) ($args['image'] ?? '');
       if ($image === '') return ['ok' => false, 'error' => 'pull needs args.image'];
-      $events = [];
-      $success = $client->pullImage($image, function ($event) use (&$events) {
-        $events[] = $event;
-      });
-      return ['ok' => true, 'result' => ['success' => (bool) $success, 'events' => $events]];
+      return ['ok' => true, 'result' => dfmE2ePull($client, $image)];
     default:
       return ['ok' => false, 'error' => 'Unknown action'];
   }
+}
+
+/** The failure text as pull.php sends it in its terminal `error` event. */
+function dfmE2ePullError($client, ?string $chunkError): string
+{
+  $reason = $client->getLastError();
+  return 'Pull failed' . ($reason !== '' ? ": {$reason}" : ($chunkError !== null ? ": {$chunkError}" : ''));
+}
+
+/** One pull, with the wait notices and the last error line the callback saw. */
+function dfmE2ePull($client, string $image): array
+{
+  $notices = [];
+  $error = null;
+  $success = (bool) $client->pullImage($image, function ($event) use (&$notices, &$error) {
+    if (!empty($event['notice'])) $notices[] = (string) $event['status'];
+    if (isset($event['error'])) $error = (string) $event['error'];
+  });
+  $pull = ['image' => $image, 'success' => $success, 'error' => $success ? null : dfmE2ePullError($client, $error), 'notices' => $notices];
+  return ['success' => $success, 'error' => $pull['error'], 'pulls' => [$pull]];
+}
+
+/**
+ * Pull several images at once, each in its own process: the pulls of a batch are separate
+ * requests in production, and they share the rate limit wait only through a file.
+ */
+function dfmE2eBatch(array $images, int $staggerMs): array
+{
+  $running = [];
+  foreach ($images as $i => $image) {
+    if ($i > 0) usleep($staggerMs * 1000);
+    $proc = proc_open([PHP_BINARY, __FILE__], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    fwrite($pipes[0], json_encode(['action' => 'pull', 'args' => ['image' => (string) $image]]));
+    fclose($pipes[0]);
+    $running[] = [$proc, $pipes, (string) $image];
+  }
+  $pulls = [];
+  foreach ($running as [$proc, $pipes, $image]) {
+    $out = trim((string) stream_get_contents($pipes[1]));
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($proc);
+    $lines = array_values(array_filter(explode("\n", $out)));
+    $one = json_decode((string) end($lines), true);
+    $pulls[] = $one['result']['pulls'][0] ?? ['image' => $image, 'success' => false, 'error' => $one['error'] ?? 'driver gave no JSON', 'notices' => []];
+  }
+  $failed = array_values(array_filter($pulls, fn($p) => !$p['success']));
+  return ['success' => $failed === [], 'error' => $failed[0]['error'] ?? null, 'pulls' => $pulls];
 }
 
 function dfmE2eMain()

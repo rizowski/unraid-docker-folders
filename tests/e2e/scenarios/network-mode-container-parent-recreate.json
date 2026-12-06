@@ -1,0 +1,79 @@
+{
+  "id": "network-mode-container-parent-recreate",
+  "xfail": "folders#73: a recreated parent leaves its children on the old parent id",
+  "description": "A parent that two children join (--network container:<parent>) is recreated on a new image. The children are rebuilt to join the new parent and come back running.",
+  "dockerVersions": [
+    27,
+    28,
+    29
+  ],
+  "setup": {
+    "images": [
+      {
+        "from": "e2e-fx/net:v1",
+        "as": "e2e/net:latest"
+      }
+    ],
+    "containers": [
+      {
+        "name": "parent",
+        "image": "e2e/net:latest",
+        "args": [
+          "--hostname",
+          "e2e-shared-host"
+        ]
+      },
+      {
+        "name": "child-a",
+        "image": "e2e/net:latest",
+        "args": [
+          "--network",
+          "container:parent"
+        ]
+      },
+      {
+        "name": "child-b",
+        "image": "e2e/net:latest",
+        "args": [
+          "--network",
+          "container:parent"
+        ]
+      }
+    ]
+  },
+  "action": {
+    "type": "recreate",
+    "target": "parent",
+    "retag": [
+      {
+        "from": "e2e-fx/vol:v2",
+        "as": "e2e/net:latest"
+      }
+    ]
+  },
+  "expect": {
+    "containerNames": [
+      "child-a",
+      "child-b",
+      "parent"
+    ],
+    "containers": {
+      "parent": {
+        "running": true,
+        "recreated": true
+      },
+      "child-a": {
+        "running": true,
+        "networkMode": "container:parent",
+        "hostname": "e2e-shared-host",
+        "recreated": true
+      },
+      "child-b": {
+        "running": true,
+        "networkMode": "container:parent",
+        "hostname": "e2e-shared-host",
+        "recreated": true
+      }
+    }
+  }
+}

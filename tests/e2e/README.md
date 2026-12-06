@@ -56,14 +56,14 @@ normalizes what is left on the daemon the same way for both.
   A container is used because the socket lives in a Docker volume that the host cannot open.
   The driver builds a Nest module with `Test.createTestingModule`, with the real update and
   recreate providers and real dockerode. A recreate calls `RecreateService.recreateContainer()`.
-  A pull calls `UpdatesResolver.pullDockerFoldersImage()`, so it passes through the resolver,
-  `UpdatesService` and the pull retry code. Its database, update log and Unraid status files go
+  A pull calls `UpdatesService.pullImageEvents()`, so it passes through `UpdatesService` and the
+  pull retry code, and the driver sees the wait notices as status events. Its database, update log and Unraid status files go
   to a temporary directory.
 
 What this does not cover for the plugin: the Unraid API itself. Its guards, the permission
 checks behind `@UsePermissions`, the GraphQL transport and the plugin loader are out of scope.
-The recreate scenarios call the service, not the resolver, because the resolver path reports a
-recreate failure only as an event.
+No scenario calls the resolver: it reports a recreate failure only as an event, and its pull
+mutation returns no events, so the wait notice would go unseen.
 
 Waits. `DFM_RETRY_SCALE=0.01` is set for both backends. PHP scales them in `dfmSleepMs()`, the
 plugin through the injected `Clock` (`DFM_CLOCK`) that `RecreateService` and `UpdatesService`
@@ -125,6 +125,17 @@ Add `tests/e2e/scenarios/<id>.json`:
   (destinations in `HostConfig.Mounts`), `volumesFrom`, `networks` (`mac`), `healthcheck` and
   `markers` (file contents read back). Other expect keys: `containerNames` (the exact set left on the
   daemon), `images`, `registryScripted` (how many requests got a scripted answer), `error` (text the action's error must contain).
+- A pull scenario can set `"images": [...]` and `"staggerMs"` on the action: a batch, started that far
+  apart, one process per image for PHP and one process for the plugin, as in production.
+  A rule in `registry.script` can say `"attempts": N` instead of `"times"`: N whole pull attempts,
+  whatever the daemon's own retries are (2 requests on Docker 27 and 28, 5 on 29, whose containerd
+  resolver retries a 429 itself). `expect.registryAttempts` counts them the same way. Docker 29 also
+  leaves the registry's error text out of its message, so a `retry-after:` hint reaches the backend
+  on 27 and 28 only. `expect.pulls` has one entry per pull, a subset of `success`, `noticeKinds` and
+  `firstNotice` (the exact text of the first wait notice, which is what the caller is told).
+  `expect.error` may be a list of texts, any one of which matches.
+- A recreate scenario can expect `recreated` (a new container id), `hostname` and `networkMode`
+  (`container:<name of the container it joins>`, or `container:<gone>` when that id no longer exists).
 - Three tokens stand for a value: `"$before"` (equals the value from before the action), `"$absent"`
   and `"$any"`.
 - A container that must show its data survived needs a marker: the runner writes the file in
@@ -134,4 +145,5 @@ Add `tests/e2e/scenarios/<id>.json`:
 
 Add `"xfail": "<reason>"` to a scenario that fails for a known bug. It then reports `XFAIL` and does not
 fail the run. When it starts to pass it reports `XPASS` and fails the run, so the marker gets
-removed with the fix.
+removed with the fix. `network-mode-container-parent-recreate` carries one for folders#73: a recreated
+parent leaves the containers that join its network on the old parent id.

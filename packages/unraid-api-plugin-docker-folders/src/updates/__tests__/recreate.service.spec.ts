@@ -507,6 +507,21 @@ describe('RecreateService', () => {
             expect(docker.listCalls).toHaveLength(2);
         });
 
+        it('every wait goes through the injected clock, with the configured length', async () => {
+            const sleeps: number[] = [];
+            const clock = { now: () => 0, sleep: vi.fn(async (ms: number) => void sleeps.push(ms)) };
+            service = new RecreateService(docker.client, clock);
+            service.probeWait = { removeTimeoutMs: 30, sweepRemoveTimeoutMs: 30, lookupRetryMs: 1234 };
+            docker.failProbeCreate(new Error('timeout'));
+            docker.listProbes([]);
+
+            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1', '111111111111')).rejects.toThrow(/Could not create/);
+
+            // The second lookup waits `lookupRetryMs` on the clock, not on a real timer.
+            expect(sleeps).toEqual([1234]);
+            expect(docker.listCalls).toHaveLength(2);
+        });
+
         it('the probe body carries the label and a placeholder command', async () => {
             await service.recreateContainer(OLD_ID);
 

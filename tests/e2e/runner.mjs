@@ -22,6 +22,10 @@ const NODE_IMAGE = process.env.E2E_NODE_IMAGE || 'node:22';
 const PLUGIN_DIR = '/app/packages/unraid-api-plugin-docker-folders';
 const BACKENDS = ['php', 'plugin'];
 const BIND_BASE = '/srv/e2e-';
+// How many times a daemon asks the registry for one failed pull before it reports the 429.
+// Docker 27 and 28 ask twice (a HEAD, then a GET). Docker 29 uses containerd, whose resolver retries
+// a 429 itself, five times in all. A rule with `attempts` is scripted for that many whole pulls.
+const REQUESTS_PER_PULL_ATTEMPT = { 27: 2, 28: 2, 29: 5 };
 
 function parseArgs(argv) {
   const opts = { docker: ['27', '28', '29'], backends: [...BACKENDS], ids: [] };
@@ -127,6 +131,13 @@ function cleanup(v, made) {
 
 // ---- normalized state ---------------------------------------------------
 
+/** A `container:<id>` network mode, shown with the name of the container it points at, or `container:<gone>`. */
+function sharedNetworkMode(v, mode) {
+  if (!String(mode).startsWith('container:')) return mode;
+  const r = dx(v, ['inspect', '-f', '{{.Name}}', mode.slice('container:'.length)]);
+  return `container:${r.code === 0 ? r.out.replace(/^\//, '') : '<gone>'}`;
+}
+
 function snapshot(v, name, markers) {
   const r = dx(v, ['inspect', name]);
   if (r.code !== 0) return { exists: false };
@@ -140,6 +151,7 @@ function snapshot(v, name, markers) {
   for (const [n, e] of Object.entries(c.NetworkSettings?.Networks ?? {})) networks[n] = { mac: e.MacAddress };
   const snap = {
     exists: true,
+    id: c.Id,
     running: c.State.Running === true,
     image: c.Config.Image,
     cmd: c.Config.Cmd ?? null,
@@ -151,6 +163,8 @@ function snapshot(v, name, markers) {
     pinned: (c.HostConfig.Mounts ?? []).map((m) => m.Target).sort(),
     volumesFrom: c.HostConfig.VolumesFrom ?? null,
     networks,
+    hostname: c.Config.Hostname,
+    networkMode: sharedNetworkMode(v, c.HostConfig.NetworkMode),
     healthcheck: c.Config.Healthcheck ?? null,
     markers: {},
   };
@@ -171,7 +185,7 @@ function markerPaths(scenario, name) {
 // ---- stub registry --------------------------------------------------------
 
 const REGISTRY_PORT = 5099;
-const FIXTURE_TAGS = ['vol', 'nocmd', 'env'].flatMap((n) => [`e2e-fx/${n}:v1`, `e2e-fx/${n}:v2`]);
+const FIXTURE_TAGS = ['vol', 'nocmd', 'env', 'net'].flatMap((n) => [`e2e-fx/${n}:v1`, `e2e-fx/${n}:v2`]);
 
 /** Serve the fixture images from the stub registry, as a child process: the runner blocks on docker calls. */
 function startRegistry() {
@@ -209,7 +223,10 @@ function normalize(now, before) {
     const was = before?.networks?.[n];
     return [n, { mac: was && was.mac === e.mac ? 'kept' : 'new' }];
   }));
-  return { ...now, mounts, networks };
+  const { id: _id, ...rest } = now;
+  // A generated hostname is the container's id, which differs on every run.
+  const hostname = /^[0-9a-f]{12}$/.test(now.hostname) ? '<generated>' : now.hostname;
+  return { ...rest, hostname, mounts, networks };
 }
 
 // ---- one scenario on one daemon ------------------------------------------
@@ -219,13 +236,16 @@ function runScenario(backend, v, scenario) {
   made.tags = (scenario.setup?.images ?? []).map((i) => i.as);
   made.tags.push(...(scenario.action?.retag ?? []).map((i) => i.as));
   if (scenario.action?.image) made.tags.push(scenario.action.image);
+  made.tags.push(...(scenario.action?.images ?? []));
   made.tags = [...new Set(made.tags)];
   const failures = [];
   const normalized = { containers: {} };
   try {
     if (scenario.registry) {
       registry('POST', '/__reset');
-      for (const rule of scenario.registry.script ?? []) registry('POST', '/__script', rule);
+      for (const { attempts, ...rule } of scenario.registry.script ?? []) {
+        registry('POST', '/__script', attempts ? { ...rule, times: attempts * REQUESTS_PER_PULL_ATTEMPT[v] } : rule);
+      }
     }
     setup(v, scenario.setup ?? {}, made);
     const names = (scenario.setup?.containers ?? []).map((c) => c.name);
@@ -238,7 +258,8 @@ function runScenario(backend, v, scenario) {
       const id = dx(v, ['inspect', '-f', '{{.Id}}', a.target]).out;
       request = { action: 'recreate', args: { id, name: a.target } };
     } else if (a.type === 'pull') {
-      request = { action: 'pull', args: { image: a.image } };
+      // `images` is a batch: the driver starts the pulls `staggerMs` apart and runs them together.
+      request = { action: 'pull', args: a.images ? { images: a.images, staggerMs: a.staggerMs ?? 0 } : { image: a.image } };
     } else {
       throw new Error(`unknown action type ${a.type}`);
     }
@@ -249,16 +270,33 @@ function runScenario(backend, v, scenario) {
     normalized.success = result.success === true;
     if (wantErr !== undefined) {
       if (result.success) failures.push('expected an error, the action succeeded');
-      else if (!String(result.error ?? '').includes(wantErr)) failures.push(`error: expected text "${wantErr}", got "${result.error}"`);
+      else if (![wantErr].flat().some((w) => String(result.error ?? '').includes(w))) failures.push(`error: expected text "${[wantErr].flat().join('" or "')}", got "${result.error}"`);
     } else if (!result.success) {
       failures.push(`action failed: ${result.error}`);
     }
 
     for (const name of new Set([...names, ...Object.keys(scenario.expect.containers ?? {})])) {
       const now = snapshot(v, name, markerPaths(scenario, name));
+      // True when the daemon's container is another one than before the action.
+      now.recreated = before[name]?.exists === true && before[name].id !== now.id;
       normalized.containers[name] = normalize(now, before[name]);
       const want = scenario.expect.containers?.[name];
       if (want) failures.push(...diff(want, now, before, [name]));
+    }
+    if (a.type === 'pull') {
+      // The wait notices the caller got, per pull. Only the kind is compared between backends: the
+      // seconds in the text depend on the clock (the first notice's seconds are asserted as firstNotice).
+      const pulls = (res.ok ? res.result.pulls : null) ?? [];
+      normalized.pulls = pulls.map((p) => ({ success: p.success === true, noticeKinds: [...new Set(p.notices.map((n) => n.split(', retrying in')[0]))].sort() }));
+      if (scenario.expect.pulls) {
+        // One entry per pull, each a subset of {success, noticeKinds, firstNotice}.
+        const want = scenario.expect.pulls;
+        if (want.length !== pulls.length) failures.push(`pulls: expected ${want.length}, got ${pulls.length}`);
+        want.forEach((w, i) => {
+          if (!pulls[i]) return;
+          failures.push(...diff(w, { ...normalized.pulls[i], firstNotice: pulls[i].notices[0] ?? null }, {}, ['pulls', i]));
+        });
+      }
     }
     normalized.images = {};
     for (const image of scenario.expect.images ?? []) {
@@ -270,6 +308,12 @@ function runScenario(backend, v, scenario) {
       const scripted = registry('GET', '/__log').filter((e) => e.scripted).length;
       normalized.registryScripted = scripted;
       failures.push(...diff(scenario.expect.registryScripted, scripted, {}, ['registryScripted']));
+    }
+    if (scenario.expect.registryAttempts !== undefined) {
+      // The scripted answers as whole pull attempts, which does not depend on the daemon version.
+      const attempts = registry('GET', '/__log').filter((e) => e.scripted).length / REQUESTS_PER_PULL_ATTEMPT[v];
+      normalized.registryAttempts = attempts;
+      failures.push(...diff(scenario.expect.registryAttempts, attempts, {}, ['registryAttempts']));
     }
     normalized.containerNames = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
     if (scenario.expect.containerNames) {
