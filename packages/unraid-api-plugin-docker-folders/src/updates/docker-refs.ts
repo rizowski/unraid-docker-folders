@@ -118,7 +118,7 @@ export const PROBE_NAME_FILTER = '-dfm-probe-';
 /**
  * True when a Docker list entry is a volume probe: it carries `PROBE_LABEL=1`
  * and its state is anything but running, paused or restarting (a probe that
- * was started and exited stays a probe). The dev3 and dev4 releases made probes
+ * was started and exited stays a probe). The dev1 to dev3 releases made probes
  * without a label: a name ending in `-dfm-probe-<10 digits>` in state
  * `created` is one too. Same rule as PHP's `DockerClient::isProbeContainer`.
  */
