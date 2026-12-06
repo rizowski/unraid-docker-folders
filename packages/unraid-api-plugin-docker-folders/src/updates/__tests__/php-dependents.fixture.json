@@ -30,9 +30,9 @@
             }
         },
         {
-            "extraParams": "--restart=always --network=container:gluetun-1 --pid container:x_y",
+            "extraParams": "--restart=always --network=container:vpnparent-1 --pid container:x_y",
             "modes": {
-                "NetworkMode": "gluetun-1",
+                "NetworkMode": "vpnparent-1",
                 "PidMode": "x_y"
             }
         },

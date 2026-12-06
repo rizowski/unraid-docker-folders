@@ -59,7 +59,7 @@ $parseInputs = [
     '--pid=container:app.1 --cpus=2',
     '--net=host',
     '--net=container:a --net=container:b',
-    '--restart=always --network=container:gluetun-1 --pid container:x_y',
+    '--restart=always --network=container:vpnparent-1 --pid container:x_y',
     '',
 ];
 $parse = [];
