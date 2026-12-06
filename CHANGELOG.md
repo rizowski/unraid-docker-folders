@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.06-dev2
+### Fixed
+- The volume list in container details now links only share mounts, showing other sources like the Docker socket or named volumes as plain text and tmpfs mounts by their type. (#42, #55)
+
 ## 2026.12.06-dev1
 ### Fixed
 - The container details pane now lists every volume mount instead of only the first two. (#42, #54)
