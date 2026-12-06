@@ -665,10 +665,22 @@ export class RecreateService {
         }
     }
 
-    /** Every container's inspect, one call each. A container that fails is left out. */
+    /**
+     * Every container's inspect, one call each. Throws when one fails, so a
+     * dependent is never skipped unseen; a 404 (removed since the list) is left out.
+     */
     async inspectAll(): Promise<Dockerode.ContainerInspectInfo[]> {
         const list = await this.docker.listContainers({ all: true });
-        const inspects = await Promise.all(list.map((c) => this.inspectOrNull(c.Id)));
+        const inspects = await Promise.all(
+            list.map(async (c) => {
+                try {
+                    return await this.docker.inspectContainerRaw(c.Id);
+                } catch (error) {
+                    if ((error as { statusCode?: number } | null)?.statusCode === 404) return null;
+                    throw error;
+                }
+            })
+        );
         return inspects.filter((i): i is Dockerode.ContainerInspectInfo => i !== null);
     }
 

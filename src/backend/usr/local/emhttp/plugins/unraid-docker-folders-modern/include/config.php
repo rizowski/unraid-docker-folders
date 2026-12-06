@@ -779,11 +779,8 @@ function startIfDied($dockerClient, array $dep, $id, $now): ?string
 /** Start a dependent that ran before and died, after a recreate that did not replace it. Best effort. */
 function restartIfDied($dockerClient, array $dep): void
 {
-  $now = $dockerClient->inspectContainerRaw($dep['id']);
-  if (!is_array($now)) {
-    return; // still the old container, or gone: nothing to start
-  }
-  $error = startIfDied($dockerClient, $dep, $dep['id'], $now);
+  // A failed inspect counts as not running: the start is harmless on a running container.
+  $error = startIfDied($dockerClient, $dep, $dep['id'], $dockerClient->inspectContainerRaw($dep['id']));
   if ($error !== null) {
     logUpdate("RECREATE WARN {$dep['name']} ran before its parent's recreate failed and could not be started again: {$error}");
   }
