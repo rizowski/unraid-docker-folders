@@ -9,8 +9,11 @@
  * ("retry-after: 102.996µs"); Docker Hub's text has none. The wait is that
  * hint when present, never below a floor that grows with each attempt.
  *
- * The file only declares constants and functions and requires nothing.
+ * The file only declares constants and functions. It loads env.php for the
+ * default sleep.
  */
+
+require_once __DIR__ . '/env.php';
 
 // Waits per attempt are capped, and so are the attempts, so a batch cannot
 // hang. MAX_ATTEMPTS counts the first try: 4 means up to 3 retries.
@@ -100,7 +103,9 @@ function dfmPullRateLimitStatePath($registry = 'docker.io')
  */
 function dfmRunPullWithRateLimitRetry(callable $attempt, callable $getError, callable $onProgress, $sleep = null, $statePath = null, $now = null, $registry = 'docker.io')
 {
-  $sleep = $sleep ?? 'sleep';
+  $sleep = $sleep ?? function ($seconds) {
+    dfmSleepMs($seconds * 1000);
+  };
   $now = $now ?? 'time';
   $statePath = $statePath ?? dfmPullRateLimitStatePath($registry);
 

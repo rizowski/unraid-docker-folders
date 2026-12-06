@@ -5,6 +5,7 @@ import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
 import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
+import { defaultClock } from '../util/clock.js';
 
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
@@ -191,7 +192,7 @@ export const newProbeRunId = (): string => String(randomInt(0, 1_000_000_000_000
 /** A probe younger than this may belong to a recreate in flight, so the sweep leaves it. */
 const PROBE_SWEEP_MIN_AGE_SECONDS = 600;
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => defaultClock.sleep(ms);
 
 /**
  * The body of the probe, ported from `DockerClient::buildProbeBody`: a container

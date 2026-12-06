@@ -10,6 +10,8 @@
  * with each attempt.
  */
 
+import { defaultClock } from '../util/clock.js';
+
 /** Counts the first try: 4 means up to 3 retries. */
 export const PULL_RATE_LIMIT_MAX_ATTEMPTS = 4;
 const PULL_RATE_LIMIT_MAX_WAIT_SECONDS = 300;
@@ -108,7 +110,7 @@ export async function runWithPullRateLimitRetry(
     attempt: (hold: boolean) => Promise<string | null>,
     hooks: PullRateLimitHooks
 ): Promise<string | null> {
-    const sleep = hooks.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const sleep = hooks.sleep ?? defaultClock.sleep;
     const now = hooks.now ?? Date.now;
     const registry = hooks.registry ?? 'docker.io';
 

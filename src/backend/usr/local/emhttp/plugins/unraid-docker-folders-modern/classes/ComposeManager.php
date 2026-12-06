@@ -8,6 +8,7 @@
  * @package UnraidDockerModern
  */
 
+require_once dirname(__DIR__) . '/include/env.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/ComposeProjectName.php';
 
@@ -442,7 +443,7 @@ class ComposeManager
 
   protected function waitBeforeRetry($seconds)
   {
-    sleep($seconds);
+    dfmSleepMs($seconds * 1000);
   }
 
   protected function notifyBootInstallFailed($attempts, $error)
@@ -1211,7 +1212,7 @@ class ComposeManager
       $write = null;
       $except = null;
       if (empty($read)) {
-        usleep(100000);
+        dfmSleepMs(100);
       } elseif (@stream_select($read, $write, $except, 1) === false) {
         break;
       }

@@ -5,14 +5,21 @@
  * @package UnraidDockerModern
  */
 
+require_once __DIR__ . '/env.php';
+
+// DFM_ROOT moves every plugin path under a scratch directory (end-to-end tests).
+$dfmRoot = dfmRootPrefix();
+$dfmRun = $dfmRoot . '/var/run';
+dfmDefineOnce('DFM_RUN_DIR', $dfmRun);
+
 // Plugin information
 define('PLUGIN_NAME', 'unraid-docker-folders-modern');
 define('PLUGIN_VERSION', '1.0.0');
 define('PLUGIN_AUTHOR', 'rizowski');
 
 // Paths
-define('PLUGIN_DIR', '/usr/local/emhttp/plugins/' . PLUGIN_NAME);
-define('CONFIG_DIR', '/boot/config/plugins/' . PLUGIN_NAME);
+dfmDefineOnce('PLUGIN_DIR', $dfmRoot . '/usr/local/emhttp/plugins/' . PLUGIN_NAME);
+dfmDefineOnce('CONFIG_DIR', $dfmRoot . '/boot/config/plugins/' . PLUGIN_NAME);
 define('DATA_DIR', CONFIG_DIR . '/data');
 define('BACKUP_DIR', CONFIG_DIR . '/backups');
 
@@ -27,9 +34,9 @@ define('COMPOSE_STACKS_DIR', CONFIG_DIR . '/compose-stacks');
 //
 // A stack's own working_dir is allowed in addition to COMPOSE_ALLOWED_ROOTS, but
 // it is passed per-call rather than listed here because it varies per stack.
-define('COMPOSE_ALLOWED_ROOTS', ['/mnt', COMPOSE_STACKS_DIR]);
-define('EXPORT_ALLOWED_ROOTS', ['/mnt', CONFIG_DIR]);
-define('BACKUP_ALLOWED_ROOTS', ['/mnt', '/boot/config/plugins']);
+define('COMPOSE_ALLOWED_ROOTS', [$dfmRoot . '/mnt', COMPOSE_STACKS_DIR]);
+define('EXPORT_ALLOWED_ROOTS', [$dfmRoot . '/mnt', CONFIG_DIR]);
+define('BACKUP_ALLOWED_ROOTS', [$dfmRoot . '/mnt', $dfmRoot . '/boot/config/plugins']);
 
 // Sort modes for folders and folder contents. Must match SortMode in
 // src/frontend/src/types/folder.ts.
@@ -43,8 +50,8 @@ define('MEMORY_CALCULATION_MODES', ['docker', 'raw']);
 // memory. Only the frontend reads it. src/frontend/src/utils/memoryPercent.ts.
 define('MEMORY_PERCENT_BASES', ['limit', 'host']);
 define('GRAPHQL_PLUGIN_NAME', 'unraid-api-plugin-docker-folders');
-define('UNRAID_API_DIR', '/usr/local/unraid-api');
-define('UNRAID_API_SOCKET', '/var/run/unraid-api.sock');
+define('UNRAID_API_DIR', $dfmRoot . '/usr/local/unraid-api');
+define('UNRAID_API_SOCKET', $dfmRun . '/unraid-api.sock');
 
 // Database
 define('DB_PATH', CONFIG_DIR . '/data.db');
@@ -54,7 +61,7 @@ define('DB_PATH', CONFIG_DIR . '/data.db');
 // the user when the runner stopped firing. /var/run is in RAM on purpose —
 // DB_PATH lives on the USB flash device, and a heartbeat row would write to it
 // every 60 seconds forever.
-define('SCHEDULER_TICK_FILE', '/var/run/' . PLUGIN_NAME . '.tick');
+define('SCHEDULER_TICK_FILE', $dfmRun . '/' . PLUGIN_NAME . '.tick');
 // Older than this and the runner counts as stale. Two missed minutes, so a
 // single slow tick does not raise a warning.
 define('SCHEDULER_TICK_STALE_SECONDS', 300);
@@ -62,7 +69,7 @@ define('SCHEDULER_TICK_STALE_SECONDS', 300);
 // The repair writes to CONFIG_DIR, which is the USB flash device, so a box
 // where the repair cannot succeed must not write flash on every load of the
 // schedules screen. One attempt per stale window is enough.
-define('SCHEDULER_REPAIR_FILE', '/var/run/' . PLUGIN_NAME . '.repair');
+define('SCHEDULER_REPAIR_FILE', $dfmRun . '/' . PLUGIN_NAME . '.repair');
 
 // Logging
 define('UPDATE_LOG_PATH', CONFIG_DIR . '/update-check.log');
@@ -73,7 +80,9 @@ define('UPDATE_LOG_MAX_BYTES', 64 * 1024); // 64 KB max
 // directly so the class can be exercised in isolation), so config.php must not
 // redefine them when both end up in the same process.
 if (!defined('DOCKER_SOCKET')) {
-  define('DOCKER_SOCKET', '/var/run/docker.sock');
+  // DOCKER_SOCKET or DFM_DOCKER_SOCKET points the plugin at another daemon.
+  $dfmSocket = getenv('DOCKER_SOCKET') ?: getenv('DFM_DOCKER_SOCKET');
+  define('DOCKER_SOCKET', is_string($dfmSocket) && $dfmSocket !== '' ? $dfmSocket : '/var/run/docker.sock');
 }
 if (!defined('DOCKER_API_VERSION')) {
   define('DOCKER_API_VERSION', 'v1.41');
@@ -92,7 +101,7 @@ if (!defined('DOCKER_API_VERSION')) {
 //
 // `/usr/local/emhttp/plugins/dynamix/include/publish.php` is Unraid's own
 // publisher and is where this shape comes from.
-define('NCHAN_SOCKET_PATH', '/var/run/nginx.socket');
+define('NCHAN_SOCKET_PATH', $dfmRun . '/nginx.socket');
 define('NCHAN_PUB_URL', 'http://localhost/pub/docker-modern?buffer_length=1');
 define('NCHAN_SUB_PATH', '/sub/docker-modern');
 
@@ -1080,7 +1089,7 @@ function dfmWriteBackendMode($db, $mode)
  * poll DFM_API_PLUGIN_STATE_FILE instead of waiting.
  */
 define('DFM_API_PLUGIN_SCRIPT', PLUGIN_DIR . '/scripts/api-plugin.sh');
-define('DFM_API_PLUGIN_STATE_FILE', '/var/run/' . PLUGIN_NAME . '.api-plugin.state');
+define('DFM_API_PLUGIN_STATE_FILE', $dfmRun . '/' . PLUGIN_NAME . '.api-plugin.state');
 // Written by the watchdog when it switches back to PHP. On /boot so the
 // reason survives a reboot, and so a rollback that restarted the API cannot
 // repeat until the user picks GraphQL again, which deletes it.
@@ -1342,7 +1351,7 @@ function dfmApiVersionReason($version, $range)
  * A file rather than a GraphQL probe: cron has no session, so every probe
  * logged two authentication errors in the API log, once a minute.
  */
-define('DFM_RUNNER_ALIVE_FILE', '/var/run/' . PLUGIN_NAME . '.graphql-runner');
+define('DFM_RUNNER_ALIVE_FILE', $dfmRun . '/' . PLUGIN_NAME . '.graphql-runner');
 define('DFM_RUNNER_ALIVE_STALE_SECONDS', 150);
 
 function dfmPhpOwnsSchedules()

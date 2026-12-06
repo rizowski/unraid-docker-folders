@@ -13,6 +13,7 @@ require_once __DIR__ . '/DockerStreamDemuxer.php';
 // file only declares constants and functions and requires nothing.
 require_once dirname(__DIR__) . '/include/unraidUpdateStatus.php';
 // Retry for a registry rate limit, used by pullImage(). Declares functions only.
+require_once dirname(__DIR__) . '/include/env.php';
 require_once dirname(__DIR__) . '/include/pullRateLimit.php';
 
 class DockerClient
@@ -1849,7 +1850,7 @@ class DockerClient
     // stream ends. Wait a few seconds for the real code.
     $inspect = $this->request('GET', '/exec/' . rawurlencode($execId) . '/json');
     for ($i = 0; $i < 50 && is_array($inspect) && !empty($inspect['Running']); $i++) {
-      usleep(100000);
+      dfmSleepMs(100);
       $inspect = $this->request('GET', '/exec/' . rawurlencode($execId) . '/json');
     }
     if (!is_array($inspect) || !array_key_exists('ExitCode', $inspect)) {
@@ -2701,7 +2702,7 @@ class DockerClient
   {
     for ($try = 0; $try < 2; $try++) {
       if ($try > 0) {
-        usleep((int) ($this->probeLookupRetryDelay * 1000000));
+        dfmSleepMs((int) ($this->probeLookupRetryDelay * 1000));
       }
       $mine = array_filter($this->listProbeCandidates() ?? [], fn($c) => ltrim((string) ($c['Names'][0] ?? ''), '/') === $probeName);
       foreach ($mine as $found) {

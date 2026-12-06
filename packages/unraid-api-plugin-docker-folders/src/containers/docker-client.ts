@@ -16,6 +16,7 @@ import { isProbeContainer, PROBE_NAME_FILTER } from '../updates/docker-refs.js';
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
 import type { DockerFoldersExtraDockerClient } from './extras-docker-client.js';
+import { resolveDockerSocketPath } from '../util/clock.js';
 
 /** What `inspect` answers with, narrowed to the fields this plugin reads. */
 export interface DockerInspectInfo {
@@ -166,7 +167,7 @@ export interface DockerClient {
 }
 
 /** Same socket `DockerClient.php` talks to, and the same one the API uses. */
-export const DOCKER_SOCKET_PATH = '/var/run/docker.sock';
+export const DOCKER_SOCKET_PATH = resolveDockerSocketPath();
 
 export const DOCKER_CLIENT_TOKEN = 'DOCKER_FOLDERS_DOCKER_CLIENT';
 

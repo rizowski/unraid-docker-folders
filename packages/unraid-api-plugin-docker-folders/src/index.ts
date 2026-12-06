@@ -39,6 +39,7 @@ import { UpdatesResolver } from './updates/updates.resolver.js';
 import { UpdatesService } from './updates/updates.service.js';
 import { SettingsResolver } from './settings/settings.resolver.js';
 import { SettingsService } from './settings/settings.service.js';
+import { clockProvider, dockerSocketProvider } from './util/clock.js';
 
 /**
  * The plugin contract. PluginService validates this shape with zod and
@@ -92,6 +93,8 @@ const scheduleExecutorsProvider = {
         FolderService,
         FolderResolver,
         dockerClientProvider,
+        clockProvider,
+        dockerSocketProvider,
         ContainerService,
         ContainerResolver,
         ContainerListService,

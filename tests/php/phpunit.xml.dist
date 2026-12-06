@@ -39,6 +39,10 @@
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>
     </testsuite>
+    <testsuite name="E2eInjection">
+      <file>EnvOverridesTest.php</file>
+      <file>E2eDriverTest.php</file>
+    </testsuite>
     <testsuite name="UpdateCheck">
       <file>UpdateCheckTest.php</file>
       <file>PickLocalDigestTest.php</file>

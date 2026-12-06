@@ -30,7 +30,7 @@ class BackendWatchdog
    * {since, checked}: when the heartbeat went stale, and when the costly
    * checks last ran. In RAM, so a reboot starts over.
    */
-  const STALE_SINCE_FILE = '/var/run/' . PLUGIN_NAME . '.backend-stale';
+  const STALE_SINCE_FILE = DFM_RUN_DIR . '/' . PLUGIN_NAME . '.backend-stale';
   /** Cron runs jobs with PATH=/bin:/sbin:/usr/bin:/usr/sbin. */
   const PATH_ENV = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 

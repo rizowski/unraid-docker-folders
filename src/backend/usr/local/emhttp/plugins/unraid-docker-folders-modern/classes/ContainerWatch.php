@@ -43,7 +43,7 @@ require_once __DIR__ . '/AdoptBuilder.php';
 class ContainerWatch
 {
   /** In RAM, so a reboot starts over. containers.php reads it. */
-  const STATE_PATH = '/var/run/' . PLUGIN_NAME . '.container-watch.json';
+  const STATE_PATH = DFM_RUN_DIR . '/' . PLUGIN_NAME . '.container-watch.json';
   const LOCK_PATH = '/tmp/unraid-docker-container-watch.lock';
   /** An older sweep is not compared with: cron or the runner has stopped. */
   const STALE_SECONDS = 180;
