@@ -1,0 +1,16 @@
+{
+  "id": "no-cmd-user-command",
+  "description": "An image with no CMD and no ENTRYPOINT: the command the user gave is kept.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/nocmd:v1", "as": "e2e/app:latest" }],
+    "containers": [{ "name": "app", "image": "e2e/app:latest", "cmd": ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"] }]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/nocmd:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app"],
+    "containers": {
+      "app": { "running": true, "cmd": ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"], "labels": { "org.e2e.version": "v2" } }
+    }
+  }
+}

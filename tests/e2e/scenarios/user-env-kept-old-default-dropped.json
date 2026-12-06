@@ -1,0 +1,19 @@
+{
+  "id": "user-env-kept-old-default-dropped",
+  "description": "An env var the user set is kept. The old image's defaults go, and the new image's defaults apply.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/env:v1", "as": "e2e/app:latest" }],
+    "containers": [{ "name": "app", "image": "e2e/app:latest", "args": ["-e", "USER_VAR=mine"] }]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/env:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app"],
+    "containers": {
+      "app": {
+        "running": true,
+        "env": { "USER_VAR": "mine", "IMG_DEFAULT": "v2", "IMG_ONLY_v2": "1", "IMG_ONLY_v1": "$absent" }
+      }
+    }
+  }
+}

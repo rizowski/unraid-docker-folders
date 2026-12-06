@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+// e2e scenario runner. Use tests/e2e/run.sh, which brings the daemons up first.
+//
+//   node runner.mjs [--docker 27,28,29] [--backend php] [scenario ids...]
+//
+// For each scenario and Docker version: build the setup inside the dind daemon,
+// run the backend's e2e driver against it, normalize what is left and diff it
+// with the scenario's `expect`. Objects the scenario made are removed by the
+// names it recorded.
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { diff } from './lib/diff.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '../..');
+const PHP_IMAGE = 'unraid-php-tests';
+const BIND_BASE = '/srv/e2e-';
+
+function parseArgs(argv) {
+  const opts = { docker: ['27', '28', '29'], backend: 'php', ids: [] };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--docker') opts.docker = argv[++i].split(',').map((s) => s.trim());
+    else if (argv[i] === '--backend') opts.backend = argv[++i];
+    else opts.ids.push(argv[i]);
+  }
+  return opts;
+}
+
+function run(cmd, args, input) {
+  const r = spawnSync(cmd, args, { input, encoding: 'utf8', timeout: 240000, maxBuffer: 64 * 1024 * 1024 });
+  return { code: r.status ?? 1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
+}
+
+/** `docker <args>` inside the dind daemon for one Docker version. */
+function dx(v, args, input) {
+  return run('docker', ['exec', ...(input !== undefined ? ['-i'] : []), `e2e-dind-${v}`, 'docker', ...args], input);
+}
+
+/** A command in the dind container itself (not `docker` inside it): the daemon's own filesystem. */
+function inDind(v, args) {
+  return run('docker', ['exec', `e2e-dind-${v}`, ...args]);
+}
+
+function must(r, what) {
+  if (r.code !== 0) throw new Error(`${what} failed: ${r.err || r.out}`);
+  return r.out;
+}
+
+/** Call the backend's driver in the PHP test image, against the daemon's socket. */
+function driver(backend, v, request) {
+  if (backend !== 'php') throw new Error(`backend "${backend}" has no driver yet`);
+  const r = run('docker', [
+    'run', '--rm', '-i',
+    '-v', `${ROOT}:/app:ro`, '-v', `e2e-sock-${v}:/sock`, '--tmpfs', '/dfmroot',
+    '-e', 'DFM_E2E=1', '-e', 'DFM_ROOT=/dfmroot', '-e', 'DOCKER_SOCKET=/sock/docker.sock',
+    '-e', 'DFM_RETRY_SCALE=0.01', '-w', '/app', PHP_IMAGE, 'php', 'scripts/e2e-driver.php',
+  ], JSON.stringify(request));
+  const line = r.out.split('\n').filter(Boolean).pop() ?? '';
+  try {
+    return JSON.parse(line);
+  } catch {
+    return { ok: false, error: `driver gave no JSON (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}` };
+  }
+}
+
+// ---- setup and cleanup --------------------------------------------------
+
+function setup(v, s, made) {
+  for (const img of s.images ?? []) must(dx(v, ['tag', img.from, img.as]), `tag ${img.as}`);
+  for (const d of s.dirs ?? []) {
+    if (!d.path.startsWith(BIND_BASE)) throw new Error(`dir ${d.path} must start with ${BIND_BASE}`);
+    made.dirs.push(d.path);
+    must(inDind(v, ['sh', '-c', 'mkdir -p "$1"', '_', d.path]), `mkdir ${d.path}`);
+    for (const [name, content] of Object.entries(d.files ?? {})) {
+      must(inDind(v, ['sh', '-c', 'printf %s "$3" > "$1/$2"', '_', d.path, name, content]), `write ${name}`);
+    }
+  }
+  for (const n of s.networks ?? []) {
+    made.networks.push(n.name);
+    must(dx(v, ['network', 'create', '--subnet', n.subnet, ...(n.args ?? []), n.name]), `network ${n.name}`);
+  }
+  for (const vol of s.volumes ?? []) {
+    made.volumes.push(vol.name);
+    must(dx(v, ['volume', 'create', ...(vol.args ?? []), vol.name]), `volume ${vol.name}`);
+  }
+  for (const c of s.containers ?? []) {
+    made.containers.push(c.name);
+    must(dx(v, ['create', '--name', c.name, ...(c.args ?? []), c.image, ...(c.cmd ?? [])]), `create ${c.name}`);
+    for (const extra of c.connect ?? []) {
+      must(dx(v, ['network', 'connect', ...(extra.args ?? []), extra.network, c.name]), `connect ${c.name}`);
+    }
+    if (c.start !== false) must(dx(v, ['start', c.name]), `start ${c.name}`);
+    for (const m of c.markers ?? []) {
+      must(dx(v, ['exec', c.name, 'sh', '-c', 'printf %s "$2" > "$1"', '_', m.path, m.content]), `marker ${m.path}`);
+    }
+  }
+}
+
+/** Remove what the scenario made, by recorded name. Never prunes. */
+function cleanup(v, made) {
+  // The recreate leaves its own helper names around on failure: <name>-recreating-*, <name>-dfm-probe-*.
+  const all = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean);
+  const mine = all.filter((n) => made.containers.some((c) => n === c || n.startsWith(`${c}-recreating-`) || n.startsWith(`${c}-dfm-probe-`)));
+  const volumes = new Set(made.volumes);
+  for (const n of mine) {
+    const r = dx(v, ['inspect', '-f', '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', n]);
+    r.out.split(' ').filter(Boolean).forEach((x) => volumes.add(x));
+  }
+  for (const n of mine) dx(v, ['rm', '-f', n]);
+  for (const x of volumes) dx(v, ['volume', 'rm', '-f', x]);
+  for (const n of made.networks) dx(v, ['network', 'rm', n]);
+  for (const p of made.dirs) inDind(v, ['rm', '-rf', p]);
+  // Image tags the scenario made (setup.images "as" names).
+  for (const t of made.tags) dx(v, ['rmi', t]);
+}
+
+// ---- normalized state ---------------------------------------------------
+
+function snapshot(v, name, markers) {
+  const r = dx(v, ['inspect', name]);
+  if (r.code !== 0) return { exists: false };
+  const c = JSON.parse(r.out)[0];
+  const env = Object.fromEntries((c.Config.Env ?? []).map((e) => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)]));
+  const mounts = {};
+  for (const m of c.Mounts ?? []) {
+    mounts[m.Destination] = { Type: m.Type, RW: m.RW, ...(m.Type === 'volume' ? { Name: m.Name } : { Source: m.Source }) };
+  }
+  const networks = {};
+  for (const [n, e] of Object.entries(c.NetworkSettings?.Networks ?? {})) networks[n] = { mac: e.MacAddress };
+  const snap = {
+    exists: true,
+    running: c.State.Running === true,
+    image: c.Config.Image,
+    cmd: c.Config.Cmd ?? null,
+    entrypoint: c.Config.Entrypoint ?? null,
+    env,
+    labels: c.Config.Labels ?? {},
+    mounts,
+    // Mounts the plugin pinned in HostConfig.Mounts, which the daemon keeps apart from -v.
+    pinned: (c.HostConfig.Mounts ?? []).map((m) => m.Target).sort(),
+    volumesFrom: c.HostConfig.VolumesFrom ?? null,
+    networks,
+    healthcheck: c.Config.Healthcheck ?? null,
+    markers: {},
+  };
+  for (const m of markers ?? []) {
+    const f = dx(v, ['exec', name, 'cat', m]);
+    snap.markers[m] = f.code === 0 ? f.out : null;
+  }
+  return snap;
+}
+
+function markerPaths(scenario, name) {
+  const set = new Set();
+  for (const c of scenario.setup?.containers ?? []) if (c.name === name) (c.markers ?? []).forEach((m) => set.add(m.path));
+  for (const m of Object.keys(scenario.expect?.containers?.[name]?.markers ?? {})) set.add(m);
+  return [...set];
+}
+
+// ---- one scenario on one daemon ------------------------------------------
+
+function runScenario(backend, v, scenario) {
+  const made = { containers: [], networks: [], volumes: [], dirs: [], tags: [] };
+  made.tags = (scenario.setup?.images ?? []).map((i) => i.as);
+  made.tags.push(...(scenario.action?.retag ?? []).map((i) => i.as));
+  made.tags = [...new Set(made.tags)];
+  const failures = [];
+  try {
+    setup(v, scenario.setup ?? {}, made);
+    const names = (scenario.setup?.containers ?? []).map((c) => c.name);
+    const before = Object.fromEntries(names.map((n) => [n, snapshot(v, n, markerPaths(scenario, n))]));
+
+    for (const r of scenario.action.retag ?? []) must(dx(v, ['tag', r.from, r.as]), `retag ${r.as}`);
+    const a = scenario.action;
+    let request;
+    if (a.type === 'recreate') {
+      const id = dx(v, ['inspect', '-f', '{{.Id}}', a.target]).out;
+      request = { action: 'recreate', args: { id, name: a.target } };
+    } else if (a.type === 'pull') {
+      request = { action: 'pull', args: { image: a.image } };
+    } else {
+      throw new Error(`unknown action type ${a.type}`);
+    }
+    const res = driver(backend, v, request);
+
+    const wantErr = scenario.expect.error;
+    const result = res.ok ? res.result : { success: false, error: res.error };
+    if (wantErr !== undefined) {
+      if (result.success) failures.push('expected an error, the action succeeded');
+      else if (!String(result.error ?? '').includes(wantErr)) failures.push(`error: expected text "${wantErr}", got "${result.error}"`);
+    } else if (!result.success) {
+      failures.push(`action failed: ${result.error}`);
+    }
+
+    for (const [name, want] of Object.entries(scenario.expect.containers ?? {})) {
+      const now = snapshot(v, name, markerPaths(scenario, name));
+      failures.push(...diff(want, now, before, [name]));
+    }
+    if (scenario.expect.containerNames) {
+      const have = dx(v, ['ps', '-a', '--format', '{{.Names}}']).out.split('\n').filter(Boolean).sort();
+      failures.push(...diff([...scenario.expect.containerNames].sort(), have, {}, ['containerNames']));
+    }
+  } catch (e) {
+    failures.push(`error: ${e.message}`);
+  } finally {
+    cleanup(v, made);
+  }
+  return failures;
+}
+
+// ---- main ----------------------------------------------------------------
+
+function loadScenarios(ids) {
+  const dir = join(HERE, 'scenarios');
+  const all = readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
+    .map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')));
+  if (ids.length === 0) return all;
+  const unknown = ids.filter((id) => !all.some((s) => s.id === id));
+  if (unknown.length) throw new Error(`unknown scenario: ${unknown.join(', ')}`);
+  return all.filter((s) => ids.includes(s.id));
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const scenarios = loadScenarios(opts.ids);
+  let failed = 0;
+  const started = Date.now();
+  for (const v of opts.docker) {
+    const server = dx(v, ['version', '--format', '{{.Server.Version}}']);
+    if (server.code !== 0) { console.error(`daemon ${v} is not up: run tests/e2e/daemons.sh up ${v}`); process.exit(2); }
+    for (const s of scenarios) {
+      if (s.dockerVersions && !s.dockerVersions.map(String).includes(String(v))) {
+        console.log(`SKIP   ${s.id} @${v}`);
+        continue;
+      }
+      const t = Date.now();
+      const failures = runScenario(opts.backend, v, s);
+      const secs = ((Date.now() - t) / 1000).toFixed(1);
+      let status;
+      if (s.xfail) status = failures.length ? 'XFAIL' : 'XPASS';
+      else status = failures.length ? 'FAIL' : 'PASS';
+      if (status === 'FAIL' || status === 'XPASS') failed++;
+      console.log(`${status.padEnd(6)} ${s.id} @${v} (${server.out}, ${secs}s)`);
+      if (status === 'FAIL') failures.forEach((f) => console.log(`         ${f}`));
+      if (status === 'XPASS') console.log(`         passes now, remove "xfail": ${JSON.stringify(s.xfail)}`);
+    }
+  }
+  console.log(`\n${failed === 0 ? 'OK' : `${failed} failed`} in ${((Date.now() - started) / 1000).toFixed(0)}s`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main();

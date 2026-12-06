@@ -1,0 +1,32 @@
+{
+  "id": "static-mac-user-network",
+  "description": "A static MAC on a user network and a generated MAC on a second network both survive a recreate.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/vol:v1", "as": "e2e/app:latest" }],
+    "networks": [
+      { "name": "net-a", "subnet": "172.31.41.0/24" },
+      { "name": "net-b", "subnet": "172.31.42.0/24" }
+    ],
+    "containers": [
+      {
+        "name": "app", "image": "e2e/app:latest",
+        "args": ["--network", "net-a", "--mac-address", "02:42:ac:1f:29:0a"],
+        "connect": [{ "network": "net-b" }]
+      }
+    ]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/vol:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app"],
+    "containers": {
+      "app": {
+        "running": true,
+        "networks": {
+          "net-a": { "mac": "02:42:ac:1f:29:0a" },
+          "net-b": { "mac": "$before" }
+        }
+      }
+    }
+  }
+}

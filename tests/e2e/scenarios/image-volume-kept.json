@@ -1,0 +1,26 @@
+{
+  "id": "image-volume-kept",
+  "description": "A volume the image declares keeps its data across a recreate on a new image build.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/vol:v1", "as": "e2e/app:latest" }],
+    "containers": [
+      { "name": "app", "image": "e2e/app:latest", "markers": [{ "path": "/data/note", "content": "kept" }] }
+    ]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/vol:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app"],
+    "containers": {
+      "app": {
+        "running": true,
+        "labels": { "org.e2e.version": "v2" },
+        "mounts": {
+          "/data": { "Type": "volume", "Name": "$before" },
+          "/cache": { "Type": "volume", "Name": "$before" }
+        },
+        "markers": { "/data/note": "kept" }
+      }
+    }
+  }
+}

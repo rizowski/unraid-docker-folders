@@ -1,0 +1,31 @@
+{
+  "id": "volumes-from-not-pinned",
+  "description": "A container with --volumes-from keeps following its source's volume and its own -v volume. The source's volume is not pinned onto the container.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/vol:v1", "as": "e2e/app:latest" }],
+    "containers": [
+      { "name": "src", "image": "e2e-fx/vol:v1", "markers": [{ "path": "/data/note", "content": "from-source" }] },
+      {
+        "name": "app", "image": "e2e/app:latest", "args": ["--volumes-from", "src", "-v", "/own"], "cmd": ["sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"],
+        "markers": [{ "path": "/own/note", "content": "own" }]
+      }
+    ]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/vol:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app", "src"],
+    "containers": {
+      "app": {
+        "running": true,
+        "volumesFrom": ["src"],
+        "mounts": {
+          "/data": { "Type": "volume", "Name": "$before" },
+          "/own": { "Type": "volume", "Name": "$before" }
+        },
+        "pinned": ["/own"],
+        "markers": { "/data/note": "from-source", "/own/note": "own" }
+      }
+    }
+  }
+}

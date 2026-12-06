@@ -1,0 +1,24 @@
+{
+  "id": "user-bind-kept",
+  "description": "A bind mount the user added is kept with its data, next to the image's own volume.",
+  "dockerVersions": [27, 28, 29],
+  "setup": {
+    "images": [{ "from": "e2e-fx/vol:v1", "as": "e2e/app:latest" }],
+    "dirs": [{ "path": "/srv/e2e-bind", "files": { "note": "bound" } }],
+    "containers": [{ "name": "app", "image": "e2e/app:latest", "args": ["-v", "/srv/e2e-bind:/mnt/b"] }]
+  },
+  "action": { "type": "recreate", "target": "app", "retag": [{ "from": "e2e-fx/vol:v2", "as": "e2e/app:latest" }] },
+  "expect": {
+    "containerNames": ["app"],
+    "containers": {
+      "app": {
+        "running": true,
+        "mounts": {
+          "/mnt/b": { "Type": "bind", "Source": "/srv/e2e-bind", "RW": true },
+          "/data": { "Type": "volume", "Name": "$before" }
+        },
+        "markers": { "/mnt/b/note": "bound" }
+      }
+    }
+  }
+}
