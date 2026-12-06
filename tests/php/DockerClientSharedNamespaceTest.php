@@ -367,6 +367,44 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
     }
 
+    /** A client whose list call answers $list, so the real findContainersByLabels runs over it. */
+    private static function clientListing(array $list): DockerClient
+    {
+        return new class($list) extends DockerClient {
+            public function __construct(private array $list)
+            {
+            }
+
+            protected function request($method, $path, $data = null, $timeout = 5, $apiVersion = null)
+            {
+                return $this->list;
+            }
+        };
+    }
+
+    private static function listed(string $id, string $name, ?string $oneoff): array
+    {
+        return ['Id' => $id, 'Names' => ['/' . $name], 'Created' => self::NEWER, 'Labels' => $oneoff === null ? [] : ['com.docker.compose.oneoff' => $oneoff]];
+    }
+
+    #[Test]
+    public function theRealLabelLookupSkipsAOneOffWhenPickingAServiceParent(): void
+    {
+        $config = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
+        $find = fn(array $labels): array => self::clientListing([
+            self::listed(self::NEW, 'stack-vpn-run-1', 'True'),
+            self::listed('dddd', 'stack-vpn-1', 'False'),
+        ])->findContainersByLabels($labels);
+
+        $plan = DockerClient::planSharedNamespaces($this->composeChild(), self::inspectOf([]), $find, [], self::composeSays($config));
+        $this->assertNull($plan['error']);
+        $this->assertSame('container:stack-vpn-1', $plan['modes']['NetworkMode']);
+
+        $onlyOneOff = fn(array $labels): array => self::clientListing([self::listed(self::NEW, 'stack-vpn-run-1', 'true')])->findContainersByLabels($labels);
+        $plan = DockerClient::planSharedNamespaces($this->composeChild(), self::inspectOf([]), $onlyOneOff, [], self::composeSays($config));
+        $this->assertNotNull($plan['error']);
+    }
+
     #[Test]
     public function envFilesGoToComposeAndAMissingOneRefuses(): void
     {

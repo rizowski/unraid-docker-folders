@@ -3863,7 +3863,7 @@ class DockerClient
    * exception: /distribution/ takes a full image reference, which comes from
    * Docker's own list or from pull.php's validation, and it is sent as is.
    */
-  private function request($method, $path, $data = null, $timeout = 5, $apiVersion = null)
+  protected function request($method, $path, $data = null, $timeout = 5, $apiVersion = null)
   {
     $this->lastError = '';
     $this->lastErrorCode = 0;
