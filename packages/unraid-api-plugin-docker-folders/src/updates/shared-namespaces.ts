@@ -129,7 +129,7 @@ async function composeParentName(
         if (file === null || !isKind(file, 'file')) return null;
         files.push(file);
     }
-    if (files.length === 0 || new Set(files).size !== files.length) return null;
+    if (files.length === 0) return null;
 
     const config = await composeConfig({ project, workingDir, files });
     const value = config?.services?.[service]?.[COMPOSE_KEYS[field]];

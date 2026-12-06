@@ -2883,7 +2883,7 @@ class DockerClient
       }
       $files[] = $file;
     }
-    if ($files === [] || count($files) !== count(array_unique($files))) {
+    if ($files === []) {
       return null;
     }
 
