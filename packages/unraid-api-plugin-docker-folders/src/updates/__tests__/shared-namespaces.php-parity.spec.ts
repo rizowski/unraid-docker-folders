@@ -25,7 +25,7 @@ interface Fixture {
         name: string;
         inspect: Raw;
         known: Record<string, Raw>;
-        labelMatches: { id: string; name: string }[];
+        labelMatches: { id: string; name: string; created: number; oneoff?: boolean }[];
         templateModes: Raw;
         compose: Raw | false;
         expected: { modes: Raw; error: string | null };
@@ -43,6 +43,7 @@ const fixture = JSON.parse(readFileSync(path, 'utf8')) as Fixture;
 const tmp = mkdtempSync(resolve(tmpdir(), 'dfm-parity-'));
 writeFileSync(resolve(tmp, 'compose.yaml'), 'services: {}\n');
 writeFileSync(resolve(tmp, 'override.yaml'), 'services: {}\n');
+writeFileSync(resolve(tmp, 'app.env'), 'KEY=1\n');
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 const withTmp = <T>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('{TMP}', JSON.stringify(tmp).slice(1, -1)));
 

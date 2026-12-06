@@ -1115,12 +1115,15 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
     // Parent id -> the containers that join it, and id -> the image id an inspect reports.
     let dependentsOf: Map<string, { id: string; name: string; running: boolean }[]>;
     let inspectedImage: Map<string, string>;
+    // When set, a recreated container is not running and starting it fails.
+    let startFails: boolean;
 
     beforeEach(() => {
         temp = createMigratedDatabase();
         docker = fakeDocker();
         dir = mkdtempSync(join(tmpdir(), 'dfm-unraid-svc-'));
         dependentsOf = new Map();
+        startFails = false;
         inspectedImage = new Map();
         paths = { status: join(dir, 'unraid-update-status.json'), webui: join(dir, 'docker.json') };
         recreatedOnto = new Map();
@@ -1129,7 +1132,7 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
             // No container joins another's namespaces unless a test says so.
             inspectOrNull: async (id: string) =>
                 inspectedImage.has(id)
-                    ? ({ Id: id, Image: inspectedImage.get(id), Config: { Image: SONARR }, State: { Running: true } } as never)
+                    ? ({ Id: id, Image: inspectedImage.get(id), Config: { Image: SONARR }, State: { Running: !startFails } } as never)
                     : null,
             inspectAll: async () =>
                 [...dependentsOf].flatMap(([parent, kids]) =>
@@ -1141,7 +1144,9 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
                         State: { Running: kid.running },
                     }))
                 ),
-            startContainer: async () => {},
+            startContainer: async () => {
+                if (startFails) throw new Error('port is already allocated');
+            },
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));
                 docker.setContainers(listed);
@@ -1221,6 +1226,37 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
 
         expect(readStatus()[PLEX]).toEqual({ local: D_PULLED, remote: D_PULLED, status: 'true' });
         expect(Object.keys(JSON.parse(readFileSync(paths.webui, 'utf8')))).toEqual(['sonarr']);
+    });
+
+    it('marks a dependent event as recreated, also when the recreated dependent did not start', async () => {
+        const run = async () => {
+            const seen: { type: string; container?: string; recreated?: boolean }[] = [];
+            const done = new Promise<void>((resolve) => {
+                service.pullImageEvents(PLEX, { recreate: true, containers: [CONTAINER_IDS.plex] }).subscribe({
+                    next: (event) => {
+                        seen.push(event as (typeof seen)[number]);
+                        if (event.type === 'done') resolve();
+                    },
+                });
+            });
+            docker.streamFor(PLEX).end(`${digestLine}\n`);
+            await done;
+            return seen;
+        };
+        setListed([container('plex', PLEX, PLEX_IMAGE_ID), container('sonarr', SONARR, SONARR_IMAGE_ID)]);
+        dependentsOf.set(CONTAINER_IDS.plex, [{ id: CONTAINER_IDS.sonarr, name: 'sonarr', running: true }]);
+        inspectedImage.set(CONTAINER_IDS.plex, PLEX_IMAGE_ID);
+        inspectedImage.set(CONTAINER_IDS.sonarr, SONARR_IMAGE_ID);
+
+        const ok = await run();
+        expect(ok.find((e) => e.container === 'sonarr' && e.type === 'recreated')?.recreated).toBe(true);
+        expect(ok.find((e) => e.container === 'plex' && e.type === 'recreated')?.recreated).toBeUndefined();
+
+        startFails = true;
+        docker.setContainers(listed);
+        const failed = await run();
+        const error = failed.find((e) => e.type === 'recreate_error' && e.container === 'sonarr');
+        expect(error?.recreated).toBe(true);
     });
 
     it('marks the tag of a dependent that moved to a newer build current, after the batch image', async () => {

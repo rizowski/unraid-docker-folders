@@ -332,6 +332,27 @@ describe('BatchPullProgressModal', () => {
     expect(listCalls).toBe(0);
   });
 
+  it('looks ids up again after a dependent was recreated but failed to start', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+
+    await mountModal([imageUnit('img-vpn:latest', ['vpn']), imageUnit('img-app:latest', ['app'])]);
+    await settle();
+    listed = [
+      { id: 'new-vpn', name: 'vpn' },
+      { id: 'new-app', name: 'app' },
+    ];
+    // db joins vpn's network: it was recreated (new id), then failed to start.
+    pending[0].finish(
+      'complete',
+      'event: recreate_error\ndata: {"container":"db","recreated":true,"message":"vpn was updated, but db was not recreated: it did not start"}\n\n',
+    );
+    await settle();
+
+    expect(listCalls).toBe(1);
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-app');
+  });
+
   it('does not look ids up for a unit that waits on nothing and follows no dependent recreate', async () => {
     const settings = useSettingsStore();
     settings.updateConcurrency = 1;

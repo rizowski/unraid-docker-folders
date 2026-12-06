@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import type Dockerode from 'dockerode';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ComposeRunner } from '../../compose/compose-runner.js';
 import type { DockerLifecycleClient } from '../../containers/docker-client.js';
 import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recreate.service.js';
 
@@ -210,13 +211,17 @@ function stoppedInspect(): Dockerode.ContainerInspectInfo {
     return { ...runningInspect(), State: { Running: false } as Dockerode.ContainerInspectInfo['State'] };
 }
 
+/** A runner that never starts a process: every compose call fails. */
+const failingRunner = (): ComposeRunner =>
+    ({ exec: async () => ({ success: false, stdout: '', stderr: '', exitCode: 1, timedOut: false }) }) as unknown as ComposeRunner;
+
 describe('RecreateService', () => {
     let docker: ReturnType<typeof fakeLifecycleClient>;
     let service: RecreateService;
 
     function build(inspect: Dockerode.ContainerInspectInfo) {
         docker = fakeLifecycleClient(inspect);
-        service = new RecreateService(docker.client);
+        service = new RecreateService(docker.client, failingRunner());
         service.probeWait = { removeTimeoutMs: 30, sweepRemoveTimeoutMs: 30, lookupRetryMs: 0 };
     }
 
@@ -806,7 +811,7 @@ describe('RecreateService: a container that joins another one', () => {
             created.push(config);
             return NEW_ID;
         };
-        return { docker, created, service: new RecreateService(docker.client) };
+        return { docker, created, service: new RecreateService(docker.client, failingRunner()) };
     }
 
     it('creates the child on the parent by name when the id it holds is stale', async () => {
@@ -855,5 +860,16 @@ describe('RecreateService: a container that joins another one', () => {
         await service.recreateContainer(OLD_ID);
 
         expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:vpn');
+    });
+});
+
+describe('RecreateService compose runner', () => {
+    it('reads compose config through the injected runner, never a real binary', async () => {
+        const exec = vi.fn(async () => ({ success: true, stdout: '{"services":{}}', stderr: '', exitCode: 0, timedOut: false }));
+        const service = new RecreateService({} as DockerLifecycleClient, { exec } as unknown as ComposeRunner);
+        const request = { project: 'stack', workingDir: '/srv/stack', files: ['/srv/stack/a.yaml'], envFiles: ['/srv/stack/.env'] };
+
+        expect(await (service as unknown as { composeConfig(r: typeof request): Promise<unknown> }).composeConfig(request)).toEqual({ services: {} });
+        expect(exec).toHaveBeenCalledTimes(1);
     });
 });

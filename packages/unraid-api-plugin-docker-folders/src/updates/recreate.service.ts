@@ -6,12 +6,14 @@ import { randomInt } from 'node:crypto';
 
 import type Dockerode from 'dockerode';
 
+import { COMPOSE_RUNNER_TOKEN, type ComposeRunner } from '../compose/compose-runner.js';
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
 import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
 import {
     parseSharedModes,
     planSharedNamespaces,
-    readComposeConfig,
+    composeConfigReader,
+    type ComposeConfigReader,
     type ComposeConfigRequest,
     type SharedField,
 } from './shared-namespaces.js';
@@ -485,7 +487,14 @@ export class RecreateService {
     /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
     probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
 
-    constructor(@Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient) {}
+    private readonly readCompose: ComposeConfigReader;
+
+    constructor(
+        @Inject(DOCKER_CLIENT_TOKEN) private readonly docker: DockerLifecycleClient,
+        @Inject(COMPOSE_RUNNER_TOKEN) composeRunner: ComposeRunner,
+    ) {
+        this.readCompose = composeConfigReader(composeRunner);
+    }
 
     /**
      * `parentRenames` is old id => name of a parent that was just recreated, so
@@ -643,12 +652,17 @@ export class RecreateService {
             all: true,
             filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) },
         });
-        return list.map((c) => ({ id: c.Id, name: stripLeadingSlash(c.Names?.[0] ?? ''), created: Number(c.Created ?? 0) }));
+        return list.map((c) => ({
+            id: c.Id,
+            name: stripLeadingSlash(c.Names?.[0] ?? ''),
+            created: Number(c.Created ?? 0),
+            oneoff: String(c.Labels?.['com.docker.compose.oneoff'] ?? '').toLowerCase() === 'true',
+        }));
     }
 
     /** `docker compose config` for a child's Compose files. Protected so a test can stub it. */
     protected composeConfig(request: ComposeConfigRequest): Promise<Record<string, any> | null> {
-        return readComposeConfig(request);
+        return this.readCompose(request);
     }
 
     /**

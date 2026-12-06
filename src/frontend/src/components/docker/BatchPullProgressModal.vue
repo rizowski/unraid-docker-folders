@@ -326,12 +326,13 @@ function applyEvent(
 
     case 'recreating':
     case 'recreated':
-      if (event === 'recreated') noteDependent(unit, data);
+      if (event === 'recreated') noteDependent(unit, data, data.recreated !== false);
       setStatus(id, data.message || '');
       unitRecreate.value = { ...unitRecreate.value, [id]: data.message || '' };
       break;
 
     case 'recreate_error':
+      noteDependent(unit, data, data.recreated === true);
       unitRecreate.value = { ...unitRecreate.value, [id]: data.message || '' };
       unitErrors.value = { ...unitErrors.value, [id]: data.message || 'Recreate failed' };
       break;
@@ -356,7 +357,11 @@ function applyEvent(
  */
 let dependentsRecreated = false;
 
-function noteDependent(unit: UpdateUnit, data: Record<string, any>) {
+// `recreated` is true when the container was recreated. A `recreated` event is
+// one by its name; a `recreate_error` is one only when the backend says so: a
+// dependent that was recreated and then failed to start has a new id too.
+function noteDependent(unit: UpdateUnit, data: Record<string, any>, wasRecreated: boolean) {
+  if (!wasRecreated) return;
   const name = typeof data.container === 'string' ? data.container : '';
   if (name && !unit.containers.some((c) => c.name === name)) dependentsRecreated = true;
 }

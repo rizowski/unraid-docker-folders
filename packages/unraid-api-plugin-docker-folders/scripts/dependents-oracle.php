@@ -15,7 +15,7 @@
  * Regenerate only when one of those PHP functions changes. The inputs are
  * made up; no real server data is in the fixture. A Compose case's label
  * paths start with {TMP}: both suites replace it with a temp directory that
- * holds compose.yaml and override.yaml. Run it in the throwaway
+ * holds compose.yaml, override.yaml and app.env. Run it in the throwaway
  * php:8.4-cli container, never on an Unraid box:
  *
  *   docker run --rm -v "$(pwd)":/work -w /work php:8.4-cli \
@@ -75,9 +75,11 @@ $tmp = sys_get_temp_dir() . '/dfm-oracle-' . bin2hex(random_bytes(6));
 mkdir($tmp);
 file_put_contents($tmp . '/compose.yaml', "services: {}\n");
 file_put_contents($tmp . '/override.yaml', "services: {}\n");
+file_put_contents($tmp . '/app.env', "KEY=1\n");
 register_shutdown_function(function () use ($tmp) {
     @unlink($tmp . '/compose.yaml');
     @unlink($tmp . '/override.yaml');
+    @unlink($tmp . '/app.env');
     @rmdir($tmp);
 });
 $placeholder = fn($v) => json_decode(str_replace(trim(json_encode($tmp), '"'), '{TMP}', json_encode($v)));
@@ -93,8 +95,8 @@ $addPlan = function (string $name, array $inspect, array $known = [], array $lab
             return $labelMatches;
         },
         $template,
-        function (string $project, string $dir, array $files) use (&$composeAsked, $compose) {
-            $composeAsked[] = ['project' => $project, 'workingDir' => $dir, 'files' => $files];
+        function (string $project, string $dir, array $files, array $envFiles) use (&$composeAsked, $compose) {
+            $composeAsked[] = ['project' => $project, 'workingDir' => $dir, 'files' => $files, 'envFiles' => $envFiles];
             return is_array($compose) ? $compose : null;
         }
     );
@@ -153,6 +155,13 @@ $addPlan('compose: paths are normalized before compose', $child($stale, $cl([
 ])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: no service label is refused', $child($stale, $cl(['com.docker.compose.service' => ''])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: no project label skips compose', $child($stale, ['com.docker.compose.depends_on' => 'vpn:service_started:false']), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a one-off leftover is never the parent', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'created' => $NEWER, 'oneoff' => true]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a one-off beside the real service resolves to the real one', $child($stale, $cl()), [], [['id' => $P, 'name' => 'stack-vpn-run-1', 'created' => $NEWER, 'oneoff' => true], ['id' => $B, 'name' => 'stack-vpn-1', 'created' => $OLDER, 'oneoff' => false]], [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: env files go to compose', $child($stale, $cl(['com.docker.compose.project.environment_file' => $tmp . '/app.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a missing env file is refused', $child($stale, $cl(['com.docker.compose.project.environment_file' => $tmp . '/gone.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: a relative env file is refused', $child($stale, $cl(['com.docker.compose.project.environment_file' => 'app.env'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: files that are not on this host say so', $child($stale, $cl(['com.docker.compose.project.working_dir' => '/data/compose/3', 'com.docker.compose.project.config_files' => '/data/compose/3/docker-compose.yml'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: two stale fields ask compose once', $child(['NetworkMode' => 'container:' . $A, 'IpcMode' => 'container:' . $A], $cl()), [], $svcVpn, [], ['services' => ['app' => ['network_mode' => 'service:vpn', 'ipc' => 'service:vpn']]]);
 $addPlan('stale id, no labels, no template', $child(['IpcMode' => 'container:' . $A]));
 $addPlan('one field fine, another stale', $child(['NetworkMode' => 'container:' . $P, 'PidMode' => 'container:' . $A]), [$P => ['Id' => $P, 'Name' => '/vpn']]);
 $addPlan('parent inspect without a name', $child(['NetworkMode' => 'container:' . $P]), [$P => ['Id' => $P, 'Name' => '']]);

@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 
-import { createComposeRunner, type ComposeRunner } from '../compose/compose-runner.js';
+import { type ComposeRunner } from '../compose/compose-runner.js';
 import { normalizePath, safeProjectName } from '../paths/paths.js';
 
 /**
@@ -43,13 +43,16 @@ export function parseSharedModes(extraParams: string): Partial<Record<SharedFiel
 }
 
 /** `created` is the container list's `Created`, in unix seconds. */
-type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; created: number }[]>;
+/** `oneoff` is set for a `docker compose run` leftover (label `com.docker.compose.oneoff=True`). */
+type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; created: number; oneoff?: boolean }[]>;
 
 /** The validated arguments of one `docker compose config` run. */
 export interface ComposeConfigRequest {
     project: string;
     workingDir: string;
     files: string[];
+    /** Env files the stack was started with, for `--env-file`. */
+    envFiles: string[];
 }
 
 /** The decoded `docker compose config --format json`, or null on any failure. */
@@ -59,11 +62,13 @@ const COMPOSE_CONFIG_TIMEOUT_MS = 30_000;
 
 /**
  * Same as PHP `DockerClient::runComposeConfig`: argv array, no shell, a
- * timeout. A non-zero exit, a timeout, a missing binary or invalid JSON gives null.
+ * timeout, every profile on. A non-zero exit, a timeout, a missing binary or
+ * invalid JSON gives null.
  */
 export function composeConfigReader(runner: ComposeRunner): ComposeConfigReader {
-    return async ({ project, workingDir, files }) => {
-        const args = ['compose', '-p', project, '--project-directory', workingDir];
+    return async ({ project, workingDir, files, envFiles }) => {
+        const args = ['compose', '--profile', '*', '-p', project, '--project-directory', workingDir];
+        for (const file of envFiles) args.push('--env-file', file);
         for (const file of files) args.push('-f', file);
         args.push('config', '--format', 'json');
         const result = await runner.exec(args, { timeoutMs: COMPOSE_CONFIG_TIMEOUT_MS });
@@ -76,8 +81,6 @@ export function composeConfigReader(runner: ComposeRunner): ComposeConfigReader 
         }
     };
 }
-
-export const readComposeConfig: ComposeConfigReader = composeConfigReader(createComposeRunner());
 
 const isKind = (path: string, kind: 'file' | 'directory'): boolean => {
     try {
@@ -108,7 +111,14 @@ const COMPOSE_KEYS: Record<SharedField, string> = { NetworkMode: 'network_mode',
  * `docker compose config --format json` runs, and the child's service gives
  * the mode: `service:<s>` names the one container of that service in the
  * project (none or several refuse), `container:<n>` names that container if
- * it exists. Anything else gives null, and the caller refuses.
+ * it exists (a `docker compose run` leftover, `oneoff`, never counts).
+ * Anything else gives null, and the caller refuses.
+ *
+ * Every profile is on (`--profile '*'`). The env files the stack was started
+ * with (`com.docker.compose.project.environment_file`) go in as `--env-file`;
+ * a listed one that is gone refuses. A stack managed from inside another
+ * container has Compose files that are not on this host: `why.text` says so.
+ * There is no fallback guess.
  */
 async function composeParentName(
     inspect: Raw,
@@ -116,22 +126,43 @@ async function composeParentName(
     inspectRef: (ref: string) => Promise<Raw | null>,
     findByLabels: FindByLabels,
     composeConfig: ComposeConfigReader,
+    why: { text: string | null },
 ): Promise<string | null> {
     const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
     const project = safeProjectName(String(labels['com.docker.compose.project'] ?? ''));
     const service = String(labels['com.docker.compose.service'] ?? '');
     if (project === null || service === '') return null;
     const workingDir = normalizePath(String(labels['com.docker.compose.project.working_dir'] ?? ''));
-    if (workingDir === null || !isKind(workingDir, 'directory')) return null;
+    const notHere = "the stack's Compose files are not on this host; a stack managed from inside another container keeps them there";
+    if (workingDir === null || !isKind(workingDir, 'directory')) {
+        why.text = notHere;
+        return null;
+    }
     const files: string[] = [];
     for (const raw of String(labels['com.docker.compose.project.config_files'] ?? '').split(',')) {
         const file = normalizePath(raw.trim());
-        if (file === null || !isKind(file, 'file')) return null;
+        if (file === null || !isKind(file, 'file')) {
+            why.text = notHere;
+            return null;
+        }
         files.push(file);
     }
-    if (files.length === 0) return null;
+    if (files.length === 0) {
+        why.text = notHere;
+        return null;
+    }
+    const envFiles: string[] = [];
+    for (const raw of String(labels['com.docker.compose.project.environment_file'] ?? '').split(',')) {
+        if (raw.trim() === '') continue;
+        const file = normalizePath(raw.trim());
+        if (file === null || !isKind(file, 'file')) {
+            why.text = 'an env file the stack was started with is not on this host';
+            return null;
+        }
+        envFiles.push(file);
+    }
 
-    const config = await composeConfig({ project, workingDir, files });
+    const config = await composeConfig({ project, workingDir, files, envFiles });
     const value = config?.services?.[service]?.[COMPOSE_KEYS[field]];
     if (typeof value !== 'string') return null;
     const selfId = String(inspect.Id ?? '');
@@ -140,7 +171,7 @@ async function composeParentName(
         if (target === '') return null;
         const found = (
             await findByLabels({ 'com.docker.compose.project': project, 'com.docker.compose.service': target })
-        ).filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '');
+        ).filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '' && !c.oneoff);
         return found.length === 1 ? found[0].name : null;
     }
     if (value.startsWith('container:')) {
@@ -164,11 +195,14 @@ export async function planSharedNamespaces(
     inspectRef: (ref: string) => Promise<Raw | null>,
     findByLabels: FindByLabels,
     templateModes: Partial<Record<SharedField, string>> = {},
-    composeConfig: ComposeConfigReader = readComposeConfig,
+    composeConfig: ComposeConfigReader,
 ): Promise<PlanResult> {
     const modes: PlanResult['modes'] = {};
     const hostConfig = (inspect.HostConfig ?? {}) as Raw;
     const selfId = String(inspect.Id ?? '');
+    // Every field reads the same answer, so compose runs at most once per plan.
+    let answer: Promise<Raw | null> | undefined;
+    const readOnce: ComposeConfigReader = (request) => (answer ??= composeConfig(request));
     for (const field of SHARED_FIELDS) {
         const mode = String(hostConfig[field] ?? '');
         if (!mode.startsWith('container:')) continue;
@@ -192,12 +226,14 @@ export async function planSharedNamespaces(
                 name = trimSlashes(fromTemplate.Name) || null;
             }
         }
-        name ??= await composeParentName(inspect, field, inspectRef, findByLabels, composeConfig);
+        const why: { text: string | null } = { text: null };
+        name ??= await composeParentName(inspect, field, inspectRef, findByLabels, readOnce, why);
         if (name === null) {
             const shown = ref.length > 12 ? ref.slice(0, 12) : ref;
+            const reason = why.text === null ? '' : ` (${why.text})`;
             return {
                 modes: {},
-                error: `${field} joins container ${shown}, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id`,
+                error: `${field} joins container ${shown}, which no longer exists, and its replacement cannot be found${reason}. Nothing was changed. Recreate this container from its template with the parent's name instead of its id`,
             };
         }
         modes[field] = `container:${name}`;

@@ -352,6 +352,92 @@ final class DockerClientSharedNamespaceTest extends TestCase
     }
 
     #[Test]
+    public function aOneOffLeftoverIsNeverTheParent(): void
+    {
+        $config = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
+        $oneoff = ['id' => self::NEW, 'name' => 'stack-vpn-run-1', 'created' => self::NEWER, 'oneoff' => true];
+        $real = ['id' => 'dddd', 'name' => 'stack-vpn-1', 'created' => self::OLDER, 'oneoff' => false];
+
+        $plan = $this->plan($this->composeChild(), $config, ['vpn' => [$oneoff]]);
+        $this->assertNotNull($plan['error']);
+        $this->assertSame([], $plan['modes']);
+
+        $plan = $this->plan($this->composeChild(), $config, ['vpn' => [$oneoff, $real]]);
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function envFilesGoToComposeAndAMissingOneRefuses(): void
+    {
+        file_put_contents($this->dir . '/app.env', "K=1\n");
+        $seen = null;
+        $config = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
+        $run = function (string $labelValue) use (&$seen, $config): array {
+            return DockerClient::planSharedNamespaces(
+                $this->composeChild('NetworkMode', ['com.docker.compose.project.environment_file' => $labelValue]),
+                self::inspectOf([]),
+                self::finder(['vpn' => self::svc('stack-vpn-1')]),
+                [],
+                function (string $p, string $d, array $f, array $env) use (&$seen, $config): array {
+                    $seen = $env;
+                    return $config;
+                }
+            );
+        };
+        $plan = $run($this->dir . '/app.env,' . $this->dir . '//app.env');
+        $this->assertNull($plan['error']);
+        $this->assertSame([$this->dir . '/app.env', $this->dir . '/app.env'], $seen);
+
+        $seen = null;
+        foreach ([$this->dir . '/gone.env', 'relative.env', $this->dir . '/app.env,' . $this->dir . '/gone.env'] as $bad) {
+            $plan = $run($bad);
+            $this->assertStringContainsString('env file', (string) $plan['error'], $bad);
+            $this->assertNull($seen, 'compose must not run');
+        }
+        @unlink($this->dir . '/app.env');
+    }
+
+    #[Test]
+    public function composeFilesNotOnThisHostSayWhy(): void
+    {
+        $calls = [];
+        $plan = $this->plan(
+            $this->composeChild('NetworkMode', [
+                'com.docker.compose.project.working_dir' => '/data/compose/3',
+                'com.docker.compose.project.config_files' => '/data/compose/3/docker-compose.yml',
+            ]),
+            ['services' => ['app' => ['network_mode' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1')],
+            [],
+            $calls
+        );
+        $this->assertSame([], $calls);
+        $this->assertSame([], $plan['modes']);
+        $this->assertStringContainsString('Compose files are not on this host', (string) $plan['error']);
+    }
+
+    #[Test]
+    public function composeRunsOnceForAllThreeFields(): void
+    {
+        $calls = [];
+        $child = self::child(
+            ['NetworkMode' => 'container:' . self::OLD, 'IpcMode' => 'container:' . self::OLD, 'PidMode' => 'container:' . self::OLD],
+            $this->composeChild()['Config']['Labels']
+        );
+        $plan = DockerClient::planSharedNamespaces(
+            $child,
+            self::inspectOf([]),
+            self::finder(['vpn' => self::svc('stack-vpn-1')]),
+            [],
+            self::composeSays(['services' => ['app' => ['network_mode' => 'service:vpn', 'ipc' => 'service:vpn', 'pid' => 'service:vpn']]], $calls)
+        );
+        $this->assertNull($plan['error']);
+        $this->assertCount(3, $plan['modes']);
+        $this->assertCount(1, $calls);
+    }
+
+    #[Test]
     public function aChildWithoutAProjectLabelIsRefusedWithoutCompose(): void
     {
         $calls = [];
