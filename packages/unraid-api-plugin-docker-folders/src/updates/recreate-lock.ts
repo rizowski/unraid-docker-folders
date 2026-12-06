@@ -11,15 +11,15 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
  */
 export class KeyedMutex {
     private readonly tails = new Map<string, Promise<void>>();
-    /** How many runs of each key have finished: a waiter's sign that the queue moves. */
-    private readonly finished = new Map<string, number>();
+    /** When a run of each key last finished: a waiter's sign that the queue moves. */
+    private readonly finishedAt = new Map<string, number>();
 
     /**
      * Run `fn` once every earlier `run` of the same key has finished.
      * `onWait(seconds)` is called as soon as the key is found busy, then
      * every `heartbeatMs`, so a caller can keep a stream from going silent.
-     * Rejects after `timeoutMs` without the queue moving: the clock restarts
-     * each time an earlier run of the key finishes, so a long queue of
+     * Rejects after `timeoutMs` without the queue moving: the clock counts from
+     * the last time an earlier run of the key finished, so a long queue of
      * legitimate work does not time out, only a holder that stays too long.
      */
     async run<T>(
@@ -43,14 +43,15 @@ export class KeyedMutex {
             const ready = prev.then(() => 'ready' as const);
             try {
                 for (;;) {
-                    const seen = this.finished.get(key) ?? 0;
+                    const seen = this.finishedAt.get(key) ?? 0;
+                    const left = timeoutMs - (Date.now() - Math.max(started, seen));
                     const timedOut = new Promise<'timeout'>((resolve) => {
-                        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+                        timer = setTimeout(() => resolve('timeout'), Math.max(0, left));
                     });
                     const outcome = await Promise.race([ready, timedOut]);
                     clearTimeout(timer);
                     if (outcome === 'ready') break;
-                    if ((this.finished.get(key) ?? 0) !== seen) continue; // an earlier run finished: wait on
+                    if ((this.finishedAt.get(key) ?? 0) !== seen) continue; // an earlier run finished: wait on
                     // Give up the place in line, but keep the chain intact for those behind.
                     void prev.then(() => this.finish(key, tail, release));
                     throw new Error(
@@ -71,7 +72,7 @@ export class KeyedMutex {
     }
 
     private finish(key: string, tail: Promise<void>, release: () => void): void {
-        this.finished.set(key, (this.finished.get(key) ?? 0) + 1);
+        this.finishedAt.set(key, Date.now());
         release();
         if (this.tails.get(key) === tail) this.tails.delete(key);
     }

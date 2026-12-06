@@ -98,6 +98,26 @@ describe('KeyedMutex', () => {
         await expect(last).resolves.toBe('last');
         await Promise.all(runs);
     });
+
+    it('times out about timeoutMs after the last queue move, not a full window after the timer fires', async () => {
+        vi.useFakeTimers();
+        const mutex = new KeyedMutex();
+        const log: string[] = [];
+        const h1 = task(log, 'h1');
+        const h2 = task(log, 'h2');
+        const r1 = mutex.run('a', h1.fn);
+        const r2 = mutex.run('a', h2.fn);
+        let message = '';
+        const quitter = mutex.run('a', async () => 'never', undefined, { timeoutMs: 1000 }).catch((e: Error) => (message = e.message));
+        await vi.advanceTimersByTimeAsync(800);
+        h1.finish(); // the queue moves at 800ms; h2 then holds for good
+        await vi.advanceTimersByTimeAsync(900); // 1700ms: not yet 1000ms since the move
+        expect(message).toBe('');
+        await vi.advanceTimersByTimeAsync(150); // 1850ms: 1000ms since the move is 1800ms
+        expect(message).toContain('Gave up after 1s');
+        h2.finish();
+        await Promise.all([r1, r2, quitter]);
+    });
 });
 
 describe('withRecreateLock', () => {

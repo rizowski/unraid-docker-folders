@@ -518,6 +518,9 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
   return ['targets' => $targets, 'missing' => $missing];
 }
 
+/** Longer than a waiter's 200ms poll, so a waiter always gets a look in between two holds by one process. */
+const RECREATE_LOCK_PAUSE_SECS = 0.3;
+
 /**
  * Recreate one container on its image's current build, and every container
  * that joins its namespaces, with the update log lines that pull.php and a
@@ -560,45 +563,13 @@ function recreateLockDir()
 }
 
 /**
- * Is a live waiter queued ahead of the ticket named $mine? A ticket is a file
- * `<lock>.q.<ns>.<pid>.<rand>` its waiter holds an flock on until it has the
- * lock, so a ticket whose flock is free belongs to a process that died: remove it.
- */
-function recreateTicketAhead($dir, $prefix, $mine): bool
-{
-  $ahead = false;
-  foreach (scandir($dir) ?: [] as $name) {
-    if (strncmp($name, $prefix, strlen($prefix)) !== 0 || strcmp($name, $mine) >= 0) {
-      continue;
-    }
-    $fh = @fopen($dir . '/' . $name, 'r');
-    if ($fh === false) {
-      continue; // its waiter just took the lock and removed it
-    }
-    if (flock($fh, LOCK_SH | LOCK_NB)) {
-      @unlink($dir . '/' . $name); // owner died
-    } else {
-      $ahead = true;
-    }
-    fclose($fh);
-  }
-  return $ahead;
-}
-
-/**
- * Take an exclusive flock on $path, waiting for it, first come first served.
+ * Take an exclusive flock on $path, waiting for it.
  *
- * A plain `flock(LOCK_NB)` poll is not fair: a process that releases and
- * retakes the lock at once (pull.php recreating several containers) always
- * beats a waiter that only looks every $pollMicros. So each waiter first queues
- * a ticket file (see recreateTicketAhead()) and only tries the lock when no live
- * ticket is older than its own. The kernel still guards the lock itself, so a
- * crashed holder frees it, and a crashed waiter's ticket is swept.
- *
- * The timeout counts from the last time the holder changed, not from the first
- * wait, so a long queue of legitimate work does not time out: it fails only when
- * one holder keeps the lock for $timeout seconds. Each holder writes a token
- * into the lock file for waiters to compare.
+ * A waiter polls `flock(LOCK_NB)` every $pollMicros. The timeout counts from the
+ * last time the holder changed, not from the first wait, so a waiter that loses
+ * a race only waits longer: it fails only when one holder keeps the lock for
+ * $timeout seconds. Each holder writes a token into the lock file for waiters
+ * to compare. The kernel frees the lock when a holder crashes.
  *
  * `$onWait` tells the caller (an SSE stream) it is queued: at once, then every
  * $heartbeat seconds, with the whole time waited.
@@ -612,21 +583,12 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
   if ($fh === false) {
     throw new \RuntimeException("Cannot open the recreate lock {$path}");
   }
-  $dir = dirname($path);
-  $prefix = basename($path) . '.q.';
-  $mine = $prefix . sprintf('%020d.%d.%s', hrtime(true), getmypid(), bin2hex(random_bytes(3)));
-  $ticket = fopen($dir . '/' . $mine, 'c');
-  if ($ticket === false) {
-    fclose($fh);
-    throw new \RuntimeException("Cannot queue for the recreate lock {$path}");
-  }
-  flock($ticket, LOCK_EX);
   try {
     $first = $holderSince = microtime(true);
     $lastBeat = null;
     $holder = null;
     while (true) {
-      if (!recreateTicketAhead($dir, $prefix, $mine) && flock($fh, LOCK_EX | LOCK_NB)) {
+      if (flock($fh, LOCK_EX | LOCK_NB)) {
         ftruncate($fh, 0);
         fwrite($fh, hrtime(true) . '.' . getmypid());
         fflush($fh);
@@ -650,9 +612,6 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
   } catch (\Throwable $e) {
     fclose($fh);
     throw $e;
-  } finally {
-    @unlink($dir . '/' . $mine);
-    fclose($ticket);
   }
 }
 
@@ -660,17 +619,28 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
  * Run $fn while no other recreate of this plugin runs: one flock file for
  * every recreate. Pulls do not take it; only the recreate step waits.
  *
+ * A process that releases the lock and takes it again at once (pull.php
+ * recreating several containers) would beat a waiter that only polls every
+ * 200ms. So it first pauses until RECREATE_LOCK_PAUSE_SECS have passed since it
+ * last released, which gives every waiter a poll in between.
+ *
  * @param callable|null $onWait fn(int $secondsWaited)
  * @param string|null $lockDir test hook
  * @throws \RuntimeException on timeout
  */
 function withRecreateLock(callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600)
 {
+  static $releasedAt = 0.0;
+  $rest = $releasedAt + RECREATE_LOCK_PAUSE_SECS - microtime(true);
+  if ($rest > 0) {
+    usleep((int) ($rest * 1e6));
+  }
   $fh = acquireRecreateLock(($lockDir ?? recreateLockDir()) . '/' . PLUGIN_NAME . '.recreate.lock', $onWait, $timeout);
   try {
     return $fn();
   } finally {
     fclose($fh);
+    $releasedAt = microtime(true);
   }
 }
 
