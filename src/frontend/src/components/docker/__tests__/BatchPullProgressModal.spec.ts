@@ -24,6 +24,8 @@ let pending: PendingPull[] = [];
 let inFlight = 0;
 let maxInFlight = 0;
 let pinia: ReturnType<typeof createPinia>;
+/** What the container list answers with, as the container ids change mid-batch. */
+let listed: { id: string; name: string }[] = [];
 
 function installFetchMock() {
   const encoder = new TextEncoder();
@@ -31,6 +33,10 @@ function installFetchMock() {
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init: RequestInit) => {
+      if (url.includes('containers.php')) {
+        const containers = listed.map((c) => makeContainer(c));
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ containers }) });
+      }
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
 
@@ -142,6 +148,7 @@ describe('BatchPullProgressModal', () => {
     pinia = createPinia();
     setActivePinia(pinia);
     pending = [];
+    listed = [];
     inFlight = 0;
     maxInFlight = 0;
     installFetchMock();
@@ -176,6 +183,26 @@ describe('BatchPullProgressModal', () => {
     expect(pending.length).toBe(5);
     expect(maxInFlight).toBe(3);
     expect(wrapper.emitted('complete')).toBeTruthy();
+  });
+
+  it('sends the id a container has now, not the one the dialog captured', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+
+    // The vpn unit recreates app, which joins its network, so app has a new id
+    // by the time the app unit runs. A name that is gone keeps its captured id.
+    const units = [imageUnit('img-vpn:latest', ['vpn']), imageUnit('img-app:latest', ['app', 'gone'])];
+    await mountModal(units);
+    await settle();
+    listed = [
+      { id: 'new-vpn', name: 'vpn' },
+      { id: 'new-app', name: 'app' },
+    ];
+    pending[0].finish();
+    await settle();
+
+    expect(new URLSearchParams(pending[0].body).get('containers')).toBe('id-vpn');
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-app,id-gone');
   });
 
   it('runs strictly one at a time when concurrency is 1', async () => {
