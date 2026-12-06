@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { KeyedMutex, withRecreateGroupLock } from '../recreate-lock.js';
-import { RecreateService } from '../recreate.service.js';
+import { KeyedMutex, withRecreateLock } from '../recreate-lock.js';
 
 afterEach(() => vi.useRealTimers());
 
@@ -84,207 +83,32 @@ describe('KeyedMutex', () => {
     });
 });
 
-describe('withRecreateGroupLock', () => {
-    const client = (groups: Record<string, string[] | string>) => ({
-        namespaceGroupRoot: async (id: string) => {
-            const g = groups[id];
-            return Array.isArray(g) ? (g.length > 1 ? g.shift()! : g[0]) : g;
-        },
-    });
-
-    it('makes a parent and its child take turns, but not an unrelated container', async () => {
-        const mutex = new KeyedMutex();
-        const c = client({ parent: 'web', child: 'web', other: 'db' });
-        const log: string[] = [];
-        const parent = task(log, 'parent');
-        const child = task(log, 'child');
-        const other = task(log, 'other');
-        const waited: string[] = [];
-        const runs = [
-            withRecreateGroupLock(c, 'parent', parent.fn, undefined, mutex),
-            withRecreateGroupLock(c, 'child', child.fn, (group) => waited.push(group), mutex),
-            withRecreateGroupLock(c, 'other', other.fn, undefined, mutex),
-        ];
-        await tick();
-        expect(log).toEqual(['start parent', 'start other']);
-        expect(waited).toEqual(['web']);
-        parent.finish();
-        await tick();
-        expect(log).toContain('start child');
-        expect(log.indexOf('start child')).toBeGreaterThan(log.indexOf('end parent'));
-        child.finish();
-        other.finish();
-        await Promise.all(runs);
-    });
-
-    it('looks the container up again by the current reference each time', async () => {
-        const mutex = new KeyedMutex();
-        const asked: string[] = [];
-        const c = {
-            namespaceGroupRoot: async (ref: string) => {
-                asked.push(ref);
-                return 'web';
-            },
-        };
-        const refs = ['oldid', 'kid'];
-        await withRecreateGroupLock(c, async () => refs.shift() ?? 'kid', async () => 'ok', undefined, mutex);
-        // The id was gone by the second look: the name is used instead.
-        expect(asked).toEqual(['oldid', 'kid']);
-    });
-
-    it('locks the new group when it moved while waiting', async () => {
-        const mutex = new KeyedMutex();
-        // The dead parent id first, the parent's name once the lock is held.
-        const c = client({ c: ['deadid', 'web'] });
-        const ran: string[] = [];
-        await withRecreateGroupLock(c, 'c', async () => void ran.push('ran'), undefined, mutex);
-        expect(ran).toEqual(['ran']);
-    });
-});
-
-describe('RecreateService.namespaceGroupRoot', () => {
-    type Raw = { Id: string; Name: string; HostConfig: Record<string, string> };
-    const inspects: Record<string, Raw> = {
-        child: { Id: 'c1', Name: '/child', HostConfig: { NetworkMode: 'container:mid' } },
-        mid: { Id: 'm1', Name: '/mid-recreating-1700000000', HostConfig: { PidMode: 'container:top' } },
-        'mid-recreating-1700000000': { Id: 'm1', Name: '/mid-recreating-1700000000', HostConfig: { PidMode: 'container:top' } },
-        top: { Id: 't1', Name: '/top', HostConfig: { NetworkMode: 'bridge' } },
-        solo: { Id: 's1', Name: '/solo', HostConfig: {} },
-        lost: { Id: 'l1', Name: '/lost', HostConfig: { NetworkMode: 'container:gone' } },
-    };
-    class Fake extends RecreateService {
-        constructor() {
-            super({ listContainers: async () => [] } as never);
-        }
-        async inspectOrNull(id: string) {
-            return (inspects[id] ?? null) as never;
-        }
-        protected templateSharedModes() {
-            return {};
-        }
-    }
-    const svc = new Fake();
-
-    it('climbs to the topmost parent and drops a mid-recreate suffix', async () => {
-        expect(await svc.namespaceGroupRoot('child')).toBe('top');
-        expect(await svc.namespaceGroupRoot('mid')).toBe('top');
-    });
-
-    it('a container that joins nothing, or whose parent is gone, or is unknown, is its own root', async () => {
-        expect(await svc.namespaceGroupRoot('solo')).toBe('solo');
-        expect(await svc.namespaceGroupRoot('lost')).toBe('lost');
-        expect(await svc.namespaceGroupRoot('unknown')).toBe('unknown');
-    });
-});
-
-describe('a container that joins two parents', () => {
-    const client = {
-        namespaceGroupRoot: async (ref: string) => ({ x: 'a', pa: 'a', pb: 'b' })[ref] as string,
-        namespaceGroupRoots: async (ref: string) => (ref === 'x' ? ['b', 'a'] : [({ pa: 'a', pb: 'b' } as Record<string, string>)[ref]]),
-    };
-
-    it('holds the lock of each root, so a recreate of either parent waits', async () => {
+describe('withRecreateLock', () => {
+    it('runs one recreate at a time, even of unrelated containers', async () => {
         const mutex = new KeyedMutex();
         const log: string[] = [];
-        const both = task(log, 'x');
-        const pa = task(log, 'pa');
-        const pb = task(log, 'pb');
-        const runs = [
-            withRecreateGroupLock(client, 'x', both.fn, undefined, mutex),
-            withRecreateGroupLock(client, 'pa', pa.fn, undefined, mutex),
-            withRecreateGroupLock(client, 'pb', pb.fn, undefined, mutex),
-        ];
+        const first = task(log, 'first');
+        const second = task(log, 'second');
+        const waited: number[] = [];
+        const runs = [withRecreateLock(first.fn, undefined, mutex), withRecreateLock(second.fn, (secs) => waited.push(secs), mutex)];
         await tick();
-        expect(log).toEqual(['start x']);
-        both.finish();
+        expect(log).toEqual(['start first']);
+        expect(waited).toEqual([0]);
+        first.finish();
         await tick();
-        expect(log).toContain('start pa');
-        expect(log).toContain('start pb');
-        pa.finish();
-        pb.finish();
-        await Promise.all(runs);
+        expect(log).toEqual(['start first', 'end first', 'start second']);
+        second.finish();
+        expect(await Promise.all(runs)).toEqual(['first', 'second']);
     });
 
-    it('waits one timeout for all the locks, not one per lock', async () => {
-        vi.useFakeTimers();
+    it('gives up with a message in whole seconds', async () => {
         const mutex = new KeyedMutex();
-        const log: string[] = [];
-        const heldA = task(log, 'a');
-        const heldB = task(log, 'b');
-        void mutex.run('a', heldA.fn);
-        void mutex.run('b', heldB.fn);
-        let outcome = 'pending';
-        const run = withRecreateGroupLock(client, 'x', async () => 'ran', undefined, mutex, { timeoutMs: 1000 }).then(
-            () => (outcome = 'ran'),
-            (e: Error) => (outcome = e.message)
+        const held = task([], 'held');
+        const running = withRecreateLock(held.fn, undefined, mutex);
+        await expect(withRecreateLock(async () => 'never', undefined, mutex, { timeoutMs: 1_400 })).rejects.toThrow(
+            'Gave up after 1s waiting for another update to finish'
         );
-        await vi.advanceTimersByTimeAsync(600);
-        heldA.finish(); // the first lock frees after 0.6s, the second never does
-        await vi.advanceTimersByTimeAsync(500); // 1.1s in: past the one timeout
-        expect(outcome).toContain('Gave up');
-        heldB.finish();
-        await vi.advanceTimersByTimeAsync(10);
-        await run;
-        vi.useRealTimers();
-    });
-
-    it('takes the roots in sorted order, so two such containers cannot deadlock', async () => {
-        const mutex = new KeyedMutex();
-        const flipped = {
-            ...client,
-            namespaceGroupRoots: async () => ['b', 'a'],
-        };
-        const straight = { ...client, namespaceGroupRoots: async () => ['a', 'b'] };
-        const log: string[] = [];
-        const one = task(log, 'one');
-        const two = task(log, 'two');
-        const runs = [
-            withRecreateGroupLock(flipped, 'x', one.fn, undefined, mutex),
-            withRecreateGroupLock(straight, 'x', two.fn, undefined, mutex),
-        ];
-        await tick();
-        one.finish();
-        await tick();
-        two.finish();
-        await Promise.all(runs);
-        expect(log).toEqual(['start one', 'end one', 'start two', 'end two']);
+        held.finish();
+        await running;
     });
 });
-
-describe('RecreateService.namespaceGroupRoots', () => {
-    const inspects: Record<string, { Id: string; Name: string; HostConfig: Record<string, string> }> = {
-        x: { Id: 'x1', Name: '/x', HostConfig: { NetworkMode: 'container:a', PidMode: 'container:b' } },
-        a: { Id: 'a1', Name: '/a', HostConfig: { NetworkMode: 'bridge' } },
-        b: { Id: 'b1', Name: '/b-recreating-1700000000', HostConfig: { IpcMode: 'container:top' } },
-        'b-recreating-1700000000': { Id: 'b1', Name: '/b-recreating-1700000000', HostConfig: { IpcMode: 'container:top' } },
-        top: { Id: 't1', Name: '/top', HostConfig: {} },
-        solo: { Id: 's1', Name: '/solo', HostConfig: {} },
-        dx: { Id: 'dx1', Name: '/dx', HostConfig: { NetworkMode: 'container:db', PidMode: 'container:dc' } },
-        db: { Id: 'db1', Name: '/db', HostConfig: { NetworkMode: 'container:dtop' } },
-        dc: { Id: 'dc1', Name: '/dc', HostConfig: { NetworkMode: 'container:dtop' } },
-        dtop: { Id: 'dt1', Name: '/dtop', HostConfig: {} },
-    };
-    class Fake extends RecreateService {
-        constructor() {
-            super({ listContainers: async () => [] } as never);
-        }
-        async inspectOrNull(id: string) {
-            return (inspects[id] ?? null) as never;
-        }
-        protected templateSharedModes() {
-            return {};
-        }
-    }
-    const svc = new Fake();
-
-    it('finds each root a container reaches, sorted', async () => {
-        expect(await svc.namespaceGroupRoots('x')).toEqual(['a', 'top']);
-        expect(await svc.namespaceGroupRoots('solo')).toEqual(['solo']);
-        expect(await svc.namespaceGroupRoots('unknown')).toEqual(['unknown']);
-    });
-
-    it('a diamond has one root, not the container in the middle', async () => {
-        expect(await svc.namespaceGroupRoots('dx')).toEqual(['dtop']);
-    });
-});
-

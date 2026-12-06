@@ -37,7 +37,7 @@
       <file>ImageReferenceTest.php</file>
       <file>RecreateTargetsTest.php</file>
       <file>RecreateDependentsTest.php</file>
-      <file>RecreateGroupLockTest.php</file>
+      <file>RecreateLockTest.php</file>
     </testsuite>
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>

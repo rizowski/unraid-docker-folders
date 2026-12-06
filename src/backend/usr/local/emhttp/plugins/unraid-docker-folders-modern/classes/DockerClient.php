@@ -2796,97 +2796,6 @@ class DockerClient
   }
 
   /**
-   * The name of the container at the top of $ref's namespace group: the one
-   * it joins (`container:<ref>` in NetworkMode, IpcMode or PidMode, resolved
-   * the way recreate resolves it), then the one that one joins, and so on. A
-   * container that joins nothing, or whose parent cannot be found, is its own
-   * root. A parent caught mid-recreate still carries its `-recreating-<time>`
-   * name, which is dropped, so it and its dependents name the same group.
-   * Only used to pick a lock, so a lookup that fails just ends the climb.
-   */
-  public function namespaceGroupRoot($ref): string
-  {
-    $name = (string) $ref;
-    $seen = [];
-    for ($depth = 0; $depth < 8; $depth++) {
-      $inspect = $this->inspectContainerRaw($ref);
-      if (!is_array($inspect) || empty($inspect['Id']) || isset($seen[$inspect['Id']])) {
-        return $name;
-      }
-      $seen[$inspect['Id']] = true;
-      $name = preg_replace('/-recreating-\d+$/', '', ltrim((string) ($inspect['Name'] ?? ''), '/')) ?: $name;
-      $plan = self::planSharedNamespaces(
-        $inspect,
-        fn($r) => $this->inspectContainerRaw($r),
-        fn($labels) => $this->findContainersByLabels($labels),
-        self::templateSharedModes($name)
-      );
-      $parent = $plan['error'] === null ? reset($plan['modes']) : false;
-      if (!is_string($parent) || strncmp($parent, 'container:', 10) !== 0) {
-        return $name;
-      }
-      $ref = substr($parent, 10);
-    }
-    return $name;
-  }
-
-  /**
-   * Every group root $ref reaches: namespaceGroupRoot() followed up each
-   * parent, not just the first. A container that joins one parent in
-   * NetworkMode and another in PidMode has both roots. Sorted, without
-   * duplicates, so callers can lock them in a fixed order.
-   *
-   * @return string[]
-   */
-  public function namespaceGroupRoots($ref): array
-  {
-    $roots = [];
-    $seen = [];
-    $this->climbGroupRoots($ref, (string) $ref, 0, $seen, $roots);
-    if ($roots === []) {
-      $roots[] = (string) $ref;
-    }
-    $roots = array_values(array_unique($roots));
-    sort($roots, SORT_STRING);
-    return $roots;
-  }
-
-  private function climbGroupRoots($ref, string $name, int $depth, array &$seen, array &$roots): void
-  {
-    $inspect = $depth < 8 ? $this->inspectContainerRaw($ref) : null;
-    if (!is_array($inspect) || empty($inspect['Id'])) {
-      $roots[] = $name; // the inspect failed, or the depth limit: this is as far as it goes
-      return;
-    }
-    if (isset($seen[$inspect['Id']])) {
-      return; // reached through a shared ancestor: its roots are counted already
-    }
-    $seen[$inspect['Id']] = true;
-    $name = preg_replace('/-recreating-\d+$/', '', ltrim((string) ($inspect['Name'] ?? ''), '/')) ?: $name;
-    $plan = self::planSharedNamespaces(
-      $inspect,
-      fn($r) => $this->inspectContainerRaw($r),
-      fn($labels) => $this->findContainersByLabels($labels),
-      self::templateSharedModes($name)
-    );
-    $parents = [];
-    if ($plan['error'] === null) {
-      foreach ($plan['modes'] as $mode) {
-        if (is_string($mode) && strncmp($mode, 'container:', 10) === 0) {
-          $parents[substr($mode, 10)] = true;
-        }
-      }
-    }
-    if ($parents === []) {
-      $roots[] = $name;
-      return;
-    }
-    foreach (array_keys($parents) as $parent) {
-      $this->climbGroupRoots($parent, $name, $depth + 1, $seen, $roots);
-    }
-  }
-
-  /**
    * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
    * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
    * container has no template.
@@ -2979,16 +2888,21 @@ class DockerClient
     return $found;
   }
 
+  /** Every container's inspect, one call each. A container that fails is left out. */
+  public function inspectAll(): array
+  {
+    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $this->listContainersRaw() ?? []));
+    return array_values(array_filter($this->inspectMany(array_values($ids))));
+  }
+
   /**
-   * dependentsByParent() over every container on the host, one inspect each.
+   * dependentsByParent() over every container on the host.
    *
    * @param array[] $parents each ['id' => string, 'name' => string]
    */
   public function findDependents(array $parents): array
   {
-    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $this->listContainersRaw() ?? []));
-    $inspects = array_filter($this->inspectMany(array_values($ids)));
-    return self::dependentsByParent($parents, $inspects);
+    return self::dependentsByParent($parents, $this->inspectAll());
   }
 
   /**

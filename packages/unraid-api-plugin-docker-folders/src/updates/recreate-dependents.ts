@@ -1,6 +1,6 @@
 import { errorMessage } from './docker-refs.js';
 import type { RecreateResult, RecreateService } from './recreate.service.js';
-import type { Dependent } from './shared-namespaces.js';
+import { dependentsByParent } from './shared-namespaces.js';
 
 /** One container recreated, or not, because it joins a recreated parent. */
 export interface DependentResult {
@@ -19,303 +19,185 @@ export interface DependentResult {
 
 export type RecreateOutcome = RecreateResult & {
     dependents: DependentResult[];
-    startError?: string;
-    image?: string;
-    imageChanged?: boolean;
 };
 
-/** Shared by a whole tree: what was recreated (old id => name), what was tried, and every node by old id. */
-interface TreeState {
-    renames: Record<string, string>;
-    tried: Set<string>;
-    nodes: Map<string, DependentNode>;
-}
+type DependentsClient = Pick<RecreateService, 'recreateContainer' | 'inspectOrNull' | 'inspectAll' | 'startContainer'>;
 
-type DependentsClient = Pick<
-    RecreateService,
-    'recreateContainer' | 'inspectOrNull' | 'findDependents' | 'startContainer'
->;
+type Raw = Record<string, any>;
 
-/** A container that joins another's namespaces, and the ones that join it. */
-export interface DependentNode {
+/** A container that joins the recreated one's namespaces, directly or through another dependent. */
+export interface PlannedDependent {
     /** The id before any recreate: what its children's modes hold. */
     id: string;
     name: string;
-    /** Whether it ran when the tree was read. Null for the top container. */
-    running: boolean | null;
-    children: DependentNode[];
-    lookupError: string | null;
-    /** The id of the image it ran when the tree was read. */
+    /** The name of the first parent it was found under. */
+    parent: string;
+    /** Whether it ran before the top container was stopped. */
+    running: boolean;
+    /** The id of the image it ran before. */
     imageId: string;
-    /** The old ids of every parent it has in the tree. A container that joins two of them sits under both. */
-    parents: string[];
 }
 
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 /**
- * Read the containers that join `id`'s namespaces, and theirs in turn, before
- * anything is recreated: stopping a parent kills a child that shares its PID
- * namespace, so a state read later would call that child stopped.
+ * Every container that joins `top` through `container:` network, IPC or PID
+ * modes, and those that join them, in an order where each comes after all of
+ * its parents in the set. Ties go by name. `inspects` is every container, read
+ * before `top` is stopped: a child that shares its PID namespace dies with it.
+ * The same as `planDependents()` in `config.php`.
  */
-export async function captureDependentTree(
-    recreate: DependentsClient,
-    name: string,
-    id: string,
-    seen: Map<string, DependentNode | null> = new Map(),
-    parentsOf: Map<string, string[]> = new Map()
-): Promise<DependentNode> {
-    const node: DependentNode = { id, name, running: null, children: [], lookupError: null, imageId: '', parents: [] };
-    const old = await recreate.inspectOrNull(id);
-    if (!old?.Id) return node;
-    node.id = old.Id;
-    node.imageId = String(old.Image ?? '');
-    seen.set(old.Id, null); // null while it is read, its node once it is done
-    let found: Dependent[];
+export function planDependents(top: { id: string; name: string }, inspects: Raw[]): PlannedDependent[] {
+    const all = inspects.map((i) => ({ id: String(i.Id ?? ''), name: String(i.Name ?? '').replace(/^\/+/, '') }));
+    const nameOf = new Map(all.map((c) => [c.id, c.name]));
+    nameOf.set(top.id, top.name);
+    const imageOf = new Map(inspects.map((i) => [String(i.Id ?? ''), String(i.Image ?? '')]));
+    const children = dependentsByParent([...all.filter((c) => c.id !== top.id), top], inspects);
+
+    const parentsOf = new Map<string, string[]>();
+    const running = new Map<string, boolean>();
+    const queue = [top.id];
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+        for (const child of children[next] ?? []) {
+            if (child.id === top.id) continue;
+            if (!parentsOf.has(child.id)) queue.push(child.id);
+            parentsOf.set(child.id, [...(parentsOf.get(child.id) ?? []), next]);
+            running.set(child.id, child.running);
+        }
+    }
+
+    const done = new Set([top.id]);
+    const pending = [...parentsOf.keys()].map((id) => ({ id, name: nameOf.get(id) ?? id })).sort(byName);
+    const order: PlannedDependent[] = [];
+    while (pending.length > 0) {
+        const ready = pending.findIndex((c) => (parentsOf.get(c.id) ?? []).every((p) => done.has(p)));
+        const [next] = pending.splice(Math.max(ready, 0), 1); // none ready: a loop, so take the first by name
+        done.add(next.id);
+        order.push({
+            ...next,
+            parent: nameOf.get((parentsOf.get(next.id) ?? [])[0]) ?? '',
+            running: running.get(next.id) === true,
+            imageId: imageOf.get(next.id) ?? '',
+        });
+    }
+    return order;
+}
+
+/** Start `id` when it ran before the top recreate and is stopped now. Returns the error, or null. */
+async function startIfDied(recreate: DependentsClient, dep: PlannedDependent, id: string, now: Raw | null): Promise<string | null> {
+    if (!dep.running || !now || now.State?.Running === true) return null;
     try {
-        found = (await recreate.findDependents([{ id: old.Id, name }]))[old.Id] ?? [];
+        await recreate.startContainer(id);
+        return null;
     } catch (error) {
-        node.lookupError = errorMessage(error);
-        return node;
-    }
-    for (const child of found) {
-        if (seen.get(child.id) === null) continue; // an ancestor still being read: a loop, not a second parent
-        const parents = parentsOf.get(child.id) ?? [];
-        if (!parents.includes(old.Id)) parents.push(old.Id);
-        parentsOf.set(child.id, parents);
-        const known = seen.get(child.id);
-        if (known) {
-            // A second parent of a container already read. The node goes under
-            // this parent too: it is recreated after the last of its parents.
-            node.children.push(known);
-            continue;
-        }
-        const sub = await captureDependentTree(recreate, child.name, child.id, seen, parentsOf);
-        sub.running = child.running;
-        sub.parents = parents; // the same array for every copy: it grows as parents are found
-        seen.set(child.id, sub);
-        node.children.push(sub);
-    }
-    return node;
-}
-
-/**
- * Start the containers of `nodes` (and theirs) that ran when the tree was read
- * and do not run now: a parent that stopped and rolled back leaves a child that
- * shares its PID namespace dead. Best effort, parents first.
- */
-async function restartDiedDependents(
-    recreate: DependentsClient,
-    log: (line: string) => void,
-    nodes: DependentNode[]
-): Promise<void> {
-    for (const node of nodes) {
-        if (node.running === true) {
-            try {
-                const now = await recreate.inspectOrNull(node.id);
-                if (now && now.State?.Running !== true) await recreate.startContainer(node.id);
-            } catch (error) {
-                log(
-                    `RECREATE WARN ${node.name} ran before its parent's recreate failed and could not be started again: ${errorMessage(error)}`
-                );
-            }
-        }
-        await restartDiedDependents(recreate, log, node.children);
+        return errorMessage(error);
     }
 }
 
 /**
- * Recreate one container, with the update log lines `autoRecreate()` and
- * `updateContainer()` share — `recreateOneContainer()` in `config.php`.
- * `error` is never null on failure: it defaults to 'Unknown error' the
- * same way PHP's caller-side `$result['error'] ?? 'Unknown error'` did,
- * so every caller can use it directly in a message.
+ * Recreate one container and every container that joins its namespaces, with
+ * the update log lines `autoRecreate()` and `updateContainer()` share —
+ * `recreateWithDependents()` in `config.php`. `error` is never null on failure.
  *
- * Containers that join this one's namespaces hold its old id, so once this
- * recreate succeeds each is recreated too, running or stopped, and joins
- * the new one by name. A stopped one is recreated and left stopped. A
- * dependent that fails rolls back on its own and does not change this
- * result: the parent is updated either way, and the failure is listed in
- * `dependents`, with the id the dependent had, so a batch that also
- * targets it can skip: a second try without the parent's renames would only
- * give a second, misleading error.
- *
- * The whole tree is read first (see `captureDependentTree`). A dependent that
- * ran is started again right after its own recreate, before its children are
- * recreated on it. When this recreate fails, the dependents that died with the
- * parent's stop are started again.
- *
- * `parentRenames` is old id => name of the parents recreated above this one.
- * `state` is shared by the whole tree. A container under two parents is
- * recreated once every parent has been tried, with the renames of those that
- * succeeded: a parent that failed rolled back and keeps its old id, which still
- * exists. A container under a parent that was never tried, because it sits
- * below a failed one, is not waited for either.
- * `node` is this container's tree, read above it; read here when missing, which
- * also makes this the top of the tree: it finishes with the dependents no
- * parent reached.
- * `startAfter` marks a container that ran before its parent's recreate.
+ * Containers that join this one hold its old id, so once this recreate
+ * succeeds each is recreated once, running or stopped, in `planDependents()`
+ * order. Each resolves its parents by name at its turn: a recreated parent
+ * through the renames, a failed one through its old id, which rolled back and
+ * still exists. One that ran before is started after its own recreate. A
+ * dependent that fails does not change this result and does not stop the
+ * rest; it is listed in `dependents` with its old id, so a batch that also
+ * targets it skips it. When this recreate fails, the dependents that ran
+ * before are started again: a PID-namespace child dies with its parent's stop.
  */
 export async function recreateWithDependents(
     recreate: DependentsClient,
     log: (line: string) => void,
     name: string,
-    id: string,
-    parentRenames: Record<string, string> = {},
-    node?: DependentNode,
-    startAfter = false,
-    state: TreeState = { renames: {}, tried: new Set(), nodes: new Map() }
+    id: string
 ): Promise<RecreateOutcome> {
-    const isTop = node === undefined;
-    const tree = node ?? (await captureDependentTree(recreate, name, id));
-    state.tried.add(tree.id);
-    if (isTop) collectTreeNodes(tree, state.nodes);
+    const topId = (await recreate.inspectOrNull(id))?.Id ?? id;
+    let plan: PlannedDependent[] = [];
+    let lookupError: string | null = null;
+    try {
+        plan = planDependents({ id: topId, name }, await recreate.inspectAll());
+    } catch (error) {
+        lookupError = errorMessage(error);
+    }
 
     log(`RECREATE Starting recreate for ${name} (${id})`);
-    const result = await recreate.recreateContainer(id, parentRenames);
+    const result = await recreate.recreateContainer(id);
     if (!result.success) {
         const error = result.error ?? 'Unknown error';
         log(`RECREATE FAIL ${name}: ${error}`);
-        await restartDiedDependents(recreate, log, tree.children);
+        for (const dep of plan) await restartIfDied(recreate, log, dep);
         return { ...result, error, dependents: [] };
     }
     log(`RECREATE OK ${name} -> new ID ${result.newId}`);
-    state.renames[tree.id] = name;
-
-    const now = await recreate.inspectOrNull(result.newId ?? '');
-    let image: string | undefined;
-    let imageChanged: boolean | undefined;
-    if (Object.keys(parentRenames).length > 0 && now) {
-        // A dependent moves to its tag's current build, which an update the user
-        // has not applied to it may be. Say so, so Unraid's status follows.
-        imageChanged = String(now.Image ?? '') !== tree.imageId;
-        image = String(now.Config?.Image ?? '');
-    }
-
-    let startError: string | undefined;
-    if (startAfter) {
-        // A PID-namespace child died with its parent, so the recreate saw it
-        // stopped and left the new one stopped.
-        try {
-            if (now?.State?.Running !== true) await recreate.startContainer(result.newId ?? '');
-        } catch (error) {
-            startError = `Recreated ${name}, but it did not start: ${errorMessage(error)}`;
-        }
-    }
 
     const dependents: DependentResult[] = [];
-    if (tree.lookupError !== null) {
+    if (lookupError !== null) {
         // The parent is done. Say why its dependents were not looked at.
-        log(`RECREATE WARN ${name}: dependents lookup failed: ${tree.lookupError}`);
+        log(`RECREATE WARN ${name}: dependents lookup failed: ${lookupError}`);
         dependents.push({
             id: '',
             name: '',
             parent: name,
             recreated: false,
             success: false,
-            error: `Could not look for containers that depend on it: ${tree.lookupError}`,
+            error: `Could not look for containers that depend on it: ${lookupError}`,
         });
     }
-    for (const child of tree.children) {
-        if (dependentReady(child, state)) {
-            dependents.push(...(await recreateDependent(recreate, log, child, name, parentRenames, state)));
-        }
-    }
-    if (isTop) {
-        // A container under several parents waits for all of them. When the last
-        // to finish failed, or sits under one that failed, nothing above reached
-        // it: recreate it here, with the renames that succeeded.
-        let progress = true;
-        while (progress) {
-            progress = false;
-            for (const pending of state.nodes.values()) {
-                if (!dependentReady(pending, state)) continue;
-                const via = pending.parents.find((parentId) => parentId in state.renames) as string;
-                dependents.push(
-                    ...(await recreateDependent(recreate, log, pending, state.renames[via] as string, parentRenames, state))
-                );
-                progress = true;
-            }
-        }
-    }
-    return {
-        ...result,
-        dependents,
-        ...(startError ? { startError } : {}),
-        ...(image !== undefined ? { image, imageChanged } : {}),
-    };
+    const renames: Record<string, string> = { [topId]: name };
+    for (const dep of plan) dependents.push(await recreateDependent(recreate, log, dep, renames));
+    return { ...result, dependents };
 }
 
-/** Every node of a dependent tree once, by old id. */
-function collectTreeNodes(node: DependentNode, nodes: Map<string, DependentNode>): void {
-    nodes.set(node.id, node);
-    for (const child of node.children) {
-        if (!nodes.has(child.id)) collectTreeNodes(child, nodes);
+/** Start a dependent that ran before and died, after a recreate that did not replace it. Best effort. */
+async function restartIfDied(recreate: DependentsClient, log: (line: string) => void, dep: PlannedDependent): Promise<void> {
+    let error: string | null;
+    try {
+        error = await startIfDied(recreate, dep, dep.id, await recreate.inspectOrNull(dep.id));
+    } catch (e) {
+        error = errorMessage(e);
     }
+    if (error !== null) log(`RECREATE WARN ${dep.name} ran before its parent's recreate failed and could not be started again: ${error}`);
 }
 
-/** Whether `child` is to be recreated now: not tried yet, one of its parents was recreated, and every parent is settled. */
-function dependentReady(child: DependentNode, state: TreeState): boolean {
-    if (state.tried.has(child.id)) return false; // recreated, or failed, under another of its parents
-    let viaRecreated = false;
-    for (const parentId of child.parents) {
-        viaRecreated ||= parentId in state.renames;
-        if (!parentSettled(parentId, state)) return false; // a parent is still to come: the last one recreates it
-    }
-    return viaRecreated;
-}
-
-/**
- * A parent is settled when it was tried (it succeeded or rolled back), or when
- * it never will be: no parent of it was recreated, and each of those is
- * settled. That covers the subtree of a failed container.
- */
-function parentSettled(id: string, state: TreeState): boolean {
-    if (state.tried.has(id)) return true;
-    const node = state.nodes.get(id);
-    if (!node || node.parents.length === 0) return true;
-    return node.parents.every((parentId) => !(parentId in state.renames) && parentSettled(parentId, state));
-}
-
-/** Recreate the dependent `child` of `parentName` and its own dependents: the child's entry, then theirs. */
+/** Recreate one dependent on the parents renamed so far, and add it to `renames` when it succeeds. */
 async function recreateDependent(
     recreate: DependentsClient,
     log: (line: string) => void,
-    child: DependentNode,
-    parentName: string,
-    parentRenames: Record<string, string>,
-    state: TreeState
-): Promise<DependentResult[]> {
-    log(`RECREATE Dependent ${child.name} of ${parentName} (${child.running ? 'running' : 'stopped'})`);
-    let sub: RecreateOutcome;
+    dep: PlannedDependent,
+    renames: Record<string, string>
+): Promise<DependentResult> {
+    log(`RECREATE Dependent ${dep.name} of ${dep.parent} (${dep.running ? 'running' : 'stopped'})`);
+    const entry: DependentResult = { id: dep.id, name: dep.name, parent: dep.parent, recreated: false, success: false, error: null, image: '', imageChanged: false };
     try {
-        sub = await recreateWithDependents(
-            recreate,
-            log,
-            child.name,
-            child.id,
-            { ...parentRenames, ...state.renames },
-            child,
-            child.running === true,
-            state
-        );
+        log(`RECREATE Starting recreate for ${dep.name} (${dep.id})`);
+        const result = await recreate.recreateContainer(dep.id, { ...renames });
+        if (result.success) {
+            log(`RECREATE OK ${dep.name} -> new ID ${result.newId}`);
+            renames[dep.id] = dep.name;
+            entry.recreated = true;
+            const now = await recreate.inspectOrNull(result.newId ?? '');
+            if (now) {
+                // A dependent moves to its tag's current build, which an update the user
+                // has not applied to it may be. Say so, so Unraid's status follows.
+                entry.imageChanged = String(now.Image ?? '') !== dep.imageId;
+                entry.image = String(now.Config?.Image ?? '');
+            }
+            const startError = await startIfDied(recreate, dep, result.newId ?? '', now);
+            entry.error = startError === null ? null : `Recreated ${dep.name}, but it did not start: ${startError}`;
+            entry.success = startError === null;
+            return entry;
+        }
+        entry.error = result.error ?? 'Unknown error';
     } catch (error) {
-        const message = errorMessage(error);
-        log(`RECREATE FAIL ${child.name}: ${message}`);
-        sub = { success: false, newId: null, error: message, dependents: [] };
-        await restartDiedDependents(recreate, log, [child]);
+        entry.error = errorMessage(error);
     }
-    return [
-        {
-            id: child.id,
-            name: child.name,
-            parent: parentName,
-            recreated: sub.success,
-            success: sub.success && sub.startError === undefined,
-            error: sub.startError ?? sub.error,
-            image: sub.image ?? '',
-            imageChanged: sub.imageChanged ?? false,
-        },
-        ...sub.dependents,
-    ];
+    log(`RECREATE FAIL ${dep.name}: ${entry.error}`);
+    await restartIfDied(recreate, log, dep);
+    return entry;
 }
 
 /** What to add to a recreated dependent's message when the recreate also moved it to a newer build of its tag. */

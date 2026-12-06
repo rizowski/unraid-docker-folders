@@ -168,8 +168,6 @@ function fakeRecreate(results: Map<string, RecreateResult> = new Map()) {
         // No container joins another's namespaces in these suites.
         inspectOrNull: async () => null,
         inspectAll: async () => [],
-        namespaceGroupRoot: async (id: string) => id,
-        findDependents: async () => ({}),
         recreateContainer: async (id: string) => {
             calls.push(id);
             return results.get(id) ?? { success: true, newId: `new-${id}`, error: null };
@@ -1133,10 +1131,16 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
                 inspectedImage.has(id)
                     ? ({ Id: id, Image: inspectedImage.get(id), Config: { Image: SONARR }, State: { Running: true } } as never)
                     : null,
-            inspectAll: async () => [],
-        namespaceGroupRoot: async (id: string) => id,
-            findDependents: async (parents: { id: string }[]) =>
-                Object.fromEntries(parents.map((p) => [p.id, dependentsOf.get(p.id) ?? []])),
+            inspectAll: async () =>
+                [...dependentsOf].flatMap(([parent, kids]) =>
+                    kids.map((kid) => ({
+                        Id: kid.id,
+                        Name: `/${kid.name}`,
+                        Image: inspectedImage.get(kid.id),
+                        HostConfig: { NetworkMode: `container:${parent}` },
+                        State: { Running: kid.running },
+                    }))
+                ),
             startContainer: async () => {},
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));

@@ -9,10 +9,8 @@ import type Dockerode from 'dockerode';
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
 import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
 import {
-    dependentsByParent,
     parseSharedModes,
     planSharedNamespaces,
-    type Dependent,
     type SharedField,
 } from './shared-namespaces.js';
 
@@ -667,99 +665,11 @@ export class RecreateService {
         }
     }
 
-    /**
-     * `DockerClient::namespaceGroupRoot`: the name of the container at the top
-     * of `ref`'s namespace group. It follows `container:<ref>` up through the
-     * parents, resolved the way a recreate resolves them. A container that
-     * joins nothing, or whose parent cannot be found, is its own root. A parent
-     * caught mid-recreate still carries its `-recreating-<time>` name, which is
-     * dropped. Picks a lock, so a failed lookup just ends the climb.
-     */
-    async namespaceGroupRoot(ref: string): Promise<string> {
-        let name = ref;
-        const seen = new Set<string>();
-        for (let depth = 0; depth < 8; depth++) {
-            const inspect = await this.inspectOrNull(ref);
-            if (!inspect?.Id || seen.has(inspect.Id)) return name;
-            seen.add(inspect.Id);
-            name = stripLeadingSlash(inspect.Name ?? '').replace(/-recreating-\d+$/, '') || name;
-            let parent: string | undefined;
-            try {
-                const plan = await planSharedNamespaces(
-                    inspect,
-                    (r) => this.inspectOrNull(r),
-                    (labels) => this.findContainersByLabels(labels),
-                    this.templateSharedModes(name),
-                );
-                parent = plan.error === null ? Object.values(plan.modes)[0] : undefined;
-            } catch {
-                parent = undefined;
-            }
-            if (!parent?.startsWith('container:')) return name;
-            ref = parent.slice('container:'.length);
-        }
-        return name;
-    }
-
-    /**
-     * Every group root `ref` reaches: `namespaceGroupRoot` followed up each
-     * parent, not just the first. A container that joins one parent in
-     * NetworkMode and another in PidMode has both. Sorted, without duplicates,
-     * so a caller can lock them in a fixed order.
-     */
-    async namespaceGroupRoots(ref: string): Promise<string[]> {
-        const roots = new Set<string>();
-        const seen = new Set<string>();
-        const climb = async (r: string, fallback: string, depth: number): Promise<void> => {
-            const inspect = depth < 8 ? await this.inspectOrNull(r) : null;
-            if (!inspect?.Id) {
-                roots.add(fallback); // the inspect failed, or the depth limit: as far as it goes
-                return;
-            }
-            if (seen.has(inspect.Id)) return; // reached through a shared ancestor: its roots are counted
-            seen.add(inspect.Id);
-            const name = stripLeadingSlash(inspect.Name ?? '').replace(/-recreating-\d+$/, '') || fallback;
-            let parents: string[] = [];
-            try {
-                const plan = await planSharedNamespaces(
-                    inspect,
-                    (x) => this.inspectOrNull(x),
-                    (labels) => this.findContainersByLabels(labels),
-                    this.templateSharedModes(name),
-                );
-                if (plan.error === null) {
-                    parents = [
-                        ...new Set(
-                            Object.values(plan.modes)
-                                .filter((m) => m.startsWith('container:'))
-                                .map((m) => m.slice('container:'.length)),
-                        ),
-                    ];
-                }
-            } catch {
-                parents = [];
-            }
-            if (parents.length === 0) {
-                roots.add(name);
-                return;
-            }
-            for (const parent of parents) await climb(parent, name, depth + 1);
-        };
-        await climb(ref, ref, 0);
-        if (roots.size === 0) roots.add(ref);
-        return [...roots].sort();
-    }
-
     /** Every container's inspect, one call each. A container that fails is left out. */
     async inspectAll(): Promise<Dockerode.ContainerInspectInfo[]> {
         const list = await this.docker.listContainers({ all: true });
         const inspects = await Promise.all(list.map((c) => this.inspectOrNull(c.Id)));
         return inspects.filter((i): i is Dockerode.ContainerInspectInfo => i !== null);
-    }
-
-    /** `DockerClient::findDependents`: which containers join each parent. Parent id => dependents. */
-    async findDependents(parents: { id: string; name: string }[]): Promise<Record<string, Dependent[]>> {
-        return dependentsByParent(parents, await this.inspectAll());
     }
 
     /** Start a container that is stopped. A 304 means it already runs. */

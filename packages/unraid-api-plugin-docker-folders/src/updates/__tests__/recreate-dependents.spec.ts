@@ -3,18 +3,28 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { dependentImageNote, recreatedDependentIds, recreateWithDependents } from '../recreate-dependents.js';
+import { dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult } from '../recreate-dependents.js';
+import { orderParentsFirst } from '../shared-namespaces.js';
+
+type Field = 'NetworkMode' | 'IpcMode' | 'PidMode';
+const FIELDS: Field[] = ['NetworkMode', 'IpcMode', 'PidMode'];
 
 interface Scenario {
     name: string;
-    tree: Record<string, string[]>;
-    dies: Record<string, string[]>;
-    fail: string[];
-    throw: string[];
-    success: boolean;
-    events: string[];
-    renames?: Record<string, string[]>;
-    dependents: { name: string; success: boolean; error?: string }[];
+    /** name => the parent each mode joins, by name, and whether it runs (default true) */
+    containers: Record<string, Partial<Record<Field, string>> & { running?: boolean }>;
+    /** stopping X kills these, as stopping a PID-namespace parent does */
+    dies?: Record<string, string[]>;
+    fail?: string[];
+    throw?: string[];
+    /** a batch of targets, in the order given; default: just P */
+    batch?: string[];
+    expect: {
+        success: boolean;
+        targetsRecreated?: string[];
+        containers: Record<string, Partial<Record<Field, string>> & { generation: number; running: boolean }>;
+        dependents: { name: string; parent: string; success: boolean; error?: string }[];
+    };
 }
 
 // The same scenarios tests/php/RecreateDependentsTest.php runs.
@@ -22,61 +32,101 @@ const scenarios: Scenario[] = JSON.parse(
     readFileSync(fileURLToPath(new URL('../../../../../tests/fixtures/dependents-scenarios.json', import.meta.url)), 'utf8')
 );
 
+interface Box {
+    id: string;
+    name: string;
+    gen: number;
+    running: boolean;
+    modes: Partial<Record<Field, string>>;
+}
+
 /**
- * A stateful fake: a recreate of X leaves `new-X` running when X ran, and kills
- * the containers in `dies[X]`, as stopping a PID-namespace parent does.
- * `findDependents` reports each child's state as it is at that moment.
+ * A fake Docker that behaves like the real one where it matters: a container
+ * stores its parent's id, a recreate gives a new id, the preflight fails on a
+ * parent that is gone, a stop kills the containers in `dies`, and a failed
+ * recreate rolls back.
  */
-function chain(s: Scenario) {
-    const running: Record<string, boolean> = {};
-    for (const [parent, kids] of Object.entries(s.tree)) {
-        running[parent] ??= true;
-        for (const kid of kids) running[kid] = true;
+function fakeDocker(s: Scenario) {
+    const boxes: Box[] = Object.entries(s.containers).map(([name, c]) => ({ id: `${name}-0`, name, gen: 0, running: c.running ?? true, modes: {} }));
+    const find = (ref: string) => boxes.find((b) => b.id === ref || b.name === ref);
+    for (const [name, c] of Object.entries(s.containers)) {
+        for (const f of FIELDS) if (c[f]) find(name)!.modes[f] = `${c[f]}-0`;
     }
-    const events: string[] = [];
-    const argc: Record<string, number> = {};
-    const renamed: Record<string, string[]> = {};
+    const inspect = (b: Box) => ({
+        Id: b.id,
+        Name: `/${b.name}`,
+        Image: `sha256:${b.name}`,
+        Config: { Image: `${b.name}:latest` },
+        HostConfig: Object.fromEntries(Object.entries(b.modes).map(([f, id]) => [f, `container:${id}`])),
+        State: { Running: b.running },
+    });
     const client = {
-        inspectOrNull: async (id: string) => ({ Id: id, State: { Running: running[id] ?? false } }) as never,
-        findDependents: async (parents: { id: string; name: string }[]) =>
-            Object.fromEntries(
-                parents.map((p) => [p.id, (s.tree[p.id] ?? []).map((kid) => ({ id: kid, name: `n-${kid}`, running: running[kid] }))])
-            ),
-        recreateContainer: async (id: string, ...rest: unknown[]) => {
-            events.push(`recreate ${id}`);
-            argc[id] = 1 + rest.length;
-            renamed[id] = Object.keys((rest[0] ?? {}) as Record<string, string>).sort();
-            if (s.throw.includes(id)) throw new Error(`list failed ${id}`);
-            const wasRunning = running[id] ?? false;
-            for (const dead of s.dies[id] ?? []) running[dead] = false;
-            if (s.fail.includes(id)) return { success: false, newId: null, error: `boom ${id}` };
-            running[`new-${id}`] = wasRunning;
-            return { success: true, newId: `new-${id}`, error: null };
+        inspectOrNull: async (ref: string) => {
+            const b = find(ref);
+            return (b ? inspect(b) : null) as never;
+        },
+        inspectAll: async () => boxes.map(inspect) as never,
+        recreateContainer: async (id: string, renames: Record<string, string> = {}) => {
+            const b = find(id);
+            if (!b) return { success: false, newId: null, error: `no such container ${id}` };
+            if (s.throw?.includes(b.name)) throw new Error(`list failed ${b.name}`);
+            const modes: Box['modes'] = {};
+            for (const [f, ref] of Object.entries(b.modes) as [Field, string][]) {
+                const parent = find(renames[ref] ?? ref);
+                if (!parent) return { success: false, newId: null, error: `${f} parent gone` };
+                modes[f] = parent.id;
+            }
+            const wasRunning = b.running;
+            b.running = false;
+            for (const name of s.dies?.[b.name] ?? []) find(name)!.running = false;
+            if (s.fail?.includes(b.name)) {
+                b.running = wasRunning;
+                return { success: false, newId: null, error: `boom ${b.name}` };
+            }
+            Object.assign(b, { id: `${b.name}-${b.gen + 1}`, gen: b.gen + 1, modes, running: wasRunning });
+            return { success: true, newId: b.id, error: null };
         },
         startContainer: async (id: string) => {
-            events.push(`start ${id}`);
-            running[id] = true;
+            find(id)!.running = true;
         },
     };
-    return { client, events, argc, renamed };
+    return { client, boxes, find };
 }
 
 describe('recreateWithDependents: shared scenarios', () => {
     it.each(scenarios.map((s) => [s.name, s] as const))('%s', async (_name, s) => {
-        const { client, events, argc, renamed } = chain(s);
+        const { client, boxes, find } = fakeDocker(s);
+        const targets = (s.batch ?? ['P']).map((name) => ({ id: find(name)!.id, name }));
+        const ordered = orderParentsFirst(targets, await client.inspectAll());
+        const done = new Set<string>();
+        const recreatedTargets: string[] = [];
+        const dependents: DependentResult[] = [];
+        let success = true;
+        for (const t of ordered) {
+            if (done.has(t.id)) continue; // the batch loop in updates.service.ts
+            recreatedTargets.push(t.name);
+            const result = await recreateWithDependents(client, () => {}, t.name, t.id);
+            success &&= result.success;
+            dependents.push(...result.dependents);
+            for (const id of recreatedDependentIds(result.dependents)) done.add(id);
+        }
 
-        const result = await recreateWithDependents(client, () => {}, 'parent', 'P');
-
-        expect(result.success).toBe(s.success);
-        expect(events).toEqual(s.events);
-        // A dependent is recreated on its tag's current build: nothing else is passed.
-        for (const [id, n] of Object.entries(argc)) expect(n, `recreateContainer arguments for ${id}`).toBeLessThanOrEqual(2);
-        for (const [id, parents] of Object.entries(s.renames ?? {})) expect(renamed[id], `parents renamed for ${id}`).toEqual(parents);
-        expect(result.dependents.map((d) => d.name)).toEqual(s.dependents.map((d) => d.name));
-        expect(result.dependents.map((d) => d.success)).toEqual(s.dependents.map((d) => d.success));
-        s.dependents.forEach((expected, i) => {
-            if (expected.error) expect(result.dependents[i].error).toBe(expected.error);
-        });
+        expect(success).toBe(s.expect.success);
+        if (s.expect.targetsRecreated) expect(recreatedTargets).toEqual(s.expect.targetsRecreated);
+        const state = Object.fromEntries(
+            boxes.map((b) => [
+                b.name,
+                {
+                    generation: b.gen,
+                    running: b.running,
+                    ...Object.fromEntries(Object.entries(b.modes).map(([f, id]) => [f, boxes.find((p) => p.id === id)?.name ?? '(gone)'])),
+                },
+            ])
+        );
+        expect(state).toEqual(s.expect.containers);
+        expect(dependents.map(({ name, parent, success, error }) => ({ name, parent, success, ...(error ? { error } : {}) }))).toEqual(
+            s.expect.dependents
+        );
     });
 });
 
@@ -86,11 +136,10 @@ describe('recreateWithDependents: the image a dependent moved to', () => {
             C: { Image: 'sha256:old', Config: { Image: 'c:1' } },
             'new-C': { Image: 'sha256:new', Config: { Image: 'c:1' } },
         };
+        const inspect = (id: string) => ({ Id: id, Name: `/${id}`, State: { Running: true }, ...(images[id] ?? { Image: 'sha256:p' }) });
         const client = {
-            inspectOrNull: async (id: string) => ({ Id: id, State: { Running: true }, ...(images[id] ?? { Image: 'sha256:p' }) }) as never,
-            findDependents: async (parents: { id: string }[]) => ({
-                [parents[0].id]: parents[0].id === 'P' ? [{ id: 'C', name: 'child', running: true }] : [],
-            }),
+            inspectOrNull: async (id: string) => inspect(id) as never,
+            inspectAll: async () => [inspect('P'), { ...inspect('C'), Name: '/child', HostConfig: { NetworkMode: 'container:P' } }] as never,
             recreateContainer: async (id: string) => ({ success: true, newId: `new-${id}`, error: null }),
             startContainer: async () => {},
         };

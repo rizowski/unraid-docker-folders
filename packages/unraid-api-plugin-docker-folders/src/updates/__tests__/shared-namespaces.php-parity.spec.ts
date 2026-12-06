@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { recreateWithDependents } from '../recreate-dependents.js';
 import {
     dependentsByParent,
     orderParentsFirst,
@@ -32,14 +31,6 @@ interface Fixture {
     }[];
     dependentsByParent: { name: string; parents: { id: string; name: string }[]; inspects: Raw[]; expected: Raw }[];
     orderParentsFirst: { name: string; targets: { id: string; name: string }[]; inspects: Raw[]; expected: string[] }[];
-    recreateOne: {
-        name: string;
-        parentId: string;
-        dependents: Record<string, { id: string; name: string; running: boolean }[]>;
-        fail: string[];
-        dead: string[];
-        expected: Raw;
-    }[];
 }
 
 const path = resolve(fileURLToPath(import.meta.url), '../php-dependents.fixture.json');
@@ -71,37 +62,5 @@ describe('shared namespaces: fixtures from PHP', () => {
 
     it.each(fixture.orderParentsFirst.map((c) => [c.name, c] as const))('batch order: %s', (_n, c) => {
         expect(orderParentsFirst(c.targets, c.inspects).map((t) => t.name)).toEqual(c.expected);
-    });
-
-    it.each(fixture.recreateOne.map((c) => [c.name, c] as const))('recreate with dependents: %s', async (_n, c) => {
-        const recreated: string[] = [];
-        const started: string[] = [];
-        const renames: Record<string, Record<string, string>> = {};
-        const client = {
-            inspectOrNull: async (id: string) => ({ Id: id, State: { Running: !c.dead.includes(id) } }) as any,
-            startContainer: async (id: string) => {
-                started.push(id);
-                if (c.fail.includes(id)) throw new Error('cannot start');
-            },
-            recreateContainer: async (id: string, map: Record<string, string> = {}) => {
-                recreated.push(id);
-                renames[id] = map;
-                return c.fail.includes(id)
-                    ? { success: false, newId: null, error: `boom ${id}` }
-                    : { success: true, newId: `new-${id}`, error: null };
-            },
-            findDependents: async (parents: { id: string; name: string }[]) =>
-                Object.fromEntries(parents.map((p) => [p.id, c.dependents[p.id] ?? []])),
-        };
-        const result = await recreateWithDependents(client, () => {}, 'parent', c.parentId);
-        expect({
-            success: result.success,
-            error: result.error,
-            newId: result.newId,
-            dependents: result.dependents,
-            recreated,
-            started,
-            renames,
-        }).toEqual(c.expected);
     });
 });

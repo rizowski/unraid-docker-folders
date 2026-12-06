@@ -1,6 +1,4 @@
-import type { RecreateService } from './recreate.service.js';
-
-/** The longest a recreate waits for another one of the same group. */
+/** The longest a recreate waits for another one to finish. */
 const DEFAULT_TIMEOUT_MS = 600_000;
 /** How often a waiting caller is told it is still queued. */
 const DEFAULT_HEARTBEAT_MS = 15_000;
@@ -8,7 +6,7 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
 /**
  * An in-process async mutex per key, first come first served. The plugin is
  * one process, and PHP never runs updates while it is the active backend, so
- * this is all the serialization the plugin needs (`withRecreateGroupLock()`
+ * this is all the serialization the plugin needs (`withRecreateLock()`
  * in `config.php` is the PHP half).
  */
 export class KeyedMutex {
@@ -46,7 +44,7 @@ export class KeyedMutex {
                     // Give up the place in line, but keep the chain intact for those behind.
                     void prev.then(() => this.finish(key, tail, release));
                     throw new Error(
-                        `Gave up after ${Math.round(timeoutMs / 1000)}s waiting for another update of the same containers to finish`
+                        `Gave up after ${Math.round(timeoutMs / 1000)}s waiting for another update to finish`
                     );
                 }
             } finally {
@@ -70,53 +68,17 @@ export class KeyedMutex {
 
 const sharedMutex = new KeyedMutex();
 
-type GroupClient = Pick<RecreateService, 'namespaceGroupRoot'> & Partial<Pick<RecreateService, 'namespaceGroupRoots'>>;
-
 /**
- * Run `fn` while holding the lock of the namespace group `id` belongs to: the
- * topmost container it joins (`--net=container:X`, IPC, PID), or itself. A
- * parent's recreate and its dependents' recreates run under one lock, so two
- * calls cannot recreate a parent and its child at the same time, or recreate
- * a child while the parent's dependents step runs (issue #49). Unrelated
- * groups do not wait for each other. The group is looked up again once the
- * lock is held, and the lock is retried when it moved. `id` may be a function
- * that gives the container's current id or name, for a caller whose container
- * can be recreated, and so renumbered, while it waits.
+ * Run `fn` while no other recreate runs in this process. A parent's recreate
+ * and its dependents' recreates run inside one `fn`, so two calls cannot
+ * recreate a parent and its child at the same time (issue #49). Pulls do not
+ * take it; only the recreate step waits.
  */
-export async function withRecreateGroupLock<T>(
-    client: GroupClient,
-    id: string | (() => Promise<string>),
+export function withRecreateLock<T>(
     fn: () => Promise<T>,
-    onWait?: (group: string, secondsWaited: number) => void,
+    onWait?: (secondsWaited: number) => void,
     mutex: KeyedMutex = sharedMutex,
     options?: { timeoutMs?: number; heartbeatMs?: number }
 ): Promise<T> {
-    const ref = async () => (typeof id === 'string' ? id : id());
-    // A container that joins two parents has two roots and takes both locks,
-    // in sorted order, so two such containers cannot wait on each other.
-    const rootsOf = async () => {
-        const current = await ref();
-        const roots = client.namespaceGroupRoots
-            ? await client.namespaceGroupRoots(current)
-            : [await client.namespaceGroupRoot(current)];
-        return [...roots].sort();
-    };
-    // One timeout for the whole acquire, however many locks it takes.
-    const deadline = Date.now() + (options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    const moved = Symbol('moved');
-    for (let attempt = 0; attempt < 3; attempt++) {
-        const groups = await rootsOf();
-        const run = (index: number): Promise<T | typeof moved> =>
-            index === groups.length
-                ? (async () => (attempt < 2 && (await rootsOf()).join('\0') !== groups.join('\0') ? moved : fn())) ()
-                : mutex.run<T | typeof moved>(
-                      groups[index],
-                      () => run(index + 1),
-                      onWait && ((secs) => onWait(groups[index], secs)),
-                      { ...options, timeoutMs: Math.max(0, deadline - Date.now()) }
-                  );
-        const result = await run(0);
-        if (result !== moved) return result;
-    }
-    throw new Error(`Cannot settle which containers ${await ref()} belongs with`);
+    return mutex.run('recreate', fn, onWait, options);
 }

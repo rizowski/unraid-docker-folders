@@ -8,7 +8,6 @@
  *     `container:<ref>` to the parent's current name)
  *   - DockerClient::dependentsByParent (who joins a parent)
  *   - orderParentsFirst (batch order)
- *   - recreateOneContainer (the parent, its dependents, restarts, failures)
  * The vitest suite `shared-namespaces.php-parity.spec.ts` feeds the same
  * inputs to the plugin's port and asserts the same answers.
  *
@@ -176,85 +175,9 @@ $addOrder('chain of three, reversed', [['id' => $C, 'name' => 'grandchild'], ['i
 $addOrder('unrelated keep their order', [['id' => $B, 'name' => 'other'], ['id' => $P, 'name' => 'parent']], $allInspects);
 $addOrder('one target', [['id' => $A, 'name' => 'child']], $allInspects);
 
-// ---- recreateOneContainer
-$makeClient = function (array $dependents, array $fail, array $dead) {
-    return new class($dependents, $fail, $dead) {
-        public array $recreated = [];
-        public array $renames = [];
-        public array $started = [];
-
-        public function __construct(private array $dependents, private array $fail, private array $dead)
-        {
-        }
-        public function inspectContainerRaw($id)
-        {
-            return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
-        }
-        public function namespaceGroupRoot($ref): string
-        {
-            return 'group';
-        }
-        public function startContainer($id)
-        {
-            $this->started[] = $id;
-            return !in_array($id, $this->fail, true);
-        }
-        public function getLastError()
-        {
-            return 'cannot start';
-        }
-        public function recreateContainer($id, array $renames = [])
-        {
-            $this->recreated[] = $id;
-            $this->renames[$id] = $renames;
-            return in_array($id, $this->fail, true)
-                ? ['success' => false, 'newId' => null, 'error' => 'boom ' . $id]
-                : ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
-        }
-        public function findDependents(array $parents): array
-        {
-            $out = [];
-            foreach ($parents as $p) {
-                $out[$p['id']] = $this->dependents[$p['id']] ?? [];
-            }
-            return $out;
-        }
-    };
-};
-$recreateCases = [];
-$addRecreate = function (string $name, array $dependents, array $fail = [], array $dead = []) use (&$recreateCases, $makeClient, $P) {
-    $client = $makeClient($dependents, $fail, $dead);
-    $result = recreateOneContainer($client, 'parent', $P);
-    $recreateCases[] = [
-        'name' => $name,
-        'parentId' => $P,
-        'dependents' => obj($dependents),
-        'fail' => $fail,
-        'dead' => $dead,
-        'expected' => [
-            'success' => $result['success'],
-            'error' => $result['error'],
-            'newId' => $result['newId'],
-            'dependents' => $result['dependents'],
-            'recreated' => $client->recreated,
-            'started' => $client->started,
-            'renames' => obj(array_map('obj', $client->renames)),
-        ],
-    ];
-};
-$dep = fn(string $id, string $name, bool $running = true) => ['id' => $id, 'name' => $name, 'running' => $running];
-$addRecreate('running and stopped dependents', [$P => [$dep($A, 'a'), $dep($B, 'b', false)]]);
-$addRecreate('a failed dependent does not fail the parent or stop the next', [$P => [$dep($A, 'a'), $dep($B, 'b')]], [$A]);
-$addRecreate('a failed parent leaves its dependents alone', [$P => [$dep($A, 'a')]], [$P]);
-$addRecreate('a dependent that died with its parent is started again', [$P => [$dep($A, 'pidchild'), $dep($B, 'quiet', false)]], [], ['new-' . $A, 'new-' . $B]);
-$addRecreate('a dependent that recreated but did not start', [$P => [$dep($A, 'pidchild')]], ['new-' . $A], ['new-' . $A]);
-$addRecreate('a grandchild is recreated on the new child', [$P => [$dep($A, 'child')], $A => [$dep($B, 'grandchild')]]);
-$addRecreate('no dependents', []);
-
 echo json_encode([
     'parseSharedModes' => $parse,
     'plan' => $planCases,
     'dependentsByParent' => $depCases,
     'orderParentsFirst' => $orderCases,
-    'recreateOne' => $recreateCases,
 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";

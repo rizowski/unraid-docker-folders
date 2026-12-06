@@ -72,9 +72,16 @@ final class RecreateDependentsTest extends TestCase
                 return ['Id' => $id, 'State' => ['Running' => !in_array($id, $this->dead, true)]];
             }
 
-            public function namespaceGroupRoot($ref): string
+            public function inspectAll(): array
             {
-                return 'group';
+                $all = [];
+                foreach ($this->dependents as $parent => $kids) {
+                    $all[] = ['Id' => $parent, 'Name' => '/parent', 'State' => ['Running' => true]];
+                    foreach ($kids as $kid) {
+                        $all[] = ['Id' => $kid['id'], 'Name' => '/' . $kid['name'], 'HostConfig' => ['NetworkMode' => 'container:' . $parent], 'State' => ['Running' => $kid['running']]];
+                    }
+                }
+                return $all;
             }
 
             public function startContainer($id)
@@ -222,74 +229,103 @@ final class RecreateDependentsTest extends TestCase
     }
 
     /**
-     * A stateful fake: a recreate of X leaves `new-X` running when X ran, and
-     * kills the containers in `$dies[X]`, as stopping a PID-namespace parent does.
-     * findDependents() reports each child's state as it is at that moment.
+     * A fake Docker that behaves like the real one where it matters: a container
+     * stores its parent's id, a recreate gives a new id, the preflight fails on a
+     * parent that is gone, a stop kills the containers in `dies`, and a failed
+     * recreate rolls back. The plugin's recreate-dependents.spec.ts has the same.
      */
-    private static function chain(array $tree, array $dies, array $fail = [], array $throw = []): object
+    private static function fakeDocker(array $s): object
     {
-        return new class($tree, $dies, $fail, $throw) {
-            public array $events = [];
-            public array $argc = [];
-            public array $renamed = [];
-            public array $running = [];
+        return new class($s) {
+            /** name => ['id', 'gen', 'running', 'modes' => field => id] */
+            public array $boxes = [];
 
-            public function __construct(private array $tree, private array $dies, private array $fail, private array $throw)
+            public function __construct(private array $s)
             {
-                foreach ($tree as $parent => $kids) {
-                    $this->running[$parent] ??= true;
-                    foreach ($kids as $kid) {
-                        $this->running[$kid] = true;
+                foreach ($s['containers'] as $name => $c) {
+                    $modes = [];
+                    foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $f) {
+                        if (isset($c[$f])) {
+                            $modes[$f] = $c[$f] . '-0';
+                        }
                     }
+                    $this->boxes[$name] = ['id' => $name . '-0', 'gen' => 0, 'running' => $c['running'] ?? true, 'modes' => $modes];
                 }
             }
 
-            public function namespaceGroupRoot($ref): string
+            public function find($ref): ?string
             {
-                return 'group';
+                foreach ($this->boxes as $name => $b) {
+                    if ($b['id'] === $ref || $name === $ref) {
+                        return (string) $name;
+                    }
+                }
+                return null;
             }
 
-            public function inspectContainerRaw($id)
+            private function inspect(string $name): array
             {
-                return ['Id' => $id, 'State' => ['Running' => $this->running[$id] ?? false]];
+                $b = $this->boxes[$name];
+                return [
+                    'Id' => $b['id'],
+                    'Name' => '/' . $name,
+                    'Image' => 'sha256:' . $name,
+                    'Config' => ['Image' => $name . ':latest'],
+                    'HostConfig' => array_map(fn($id) => 'container:' . $id, $b['modes']),
+                    'State' => ['Running' => $b['running']],
+                ];
+            }
+
+            public function inspectContainerRaw($ref)
+            {
+                $name = $this->find($ref);
+                return $name === null ? null : $this->inspect($name);
+            }
+
+            public function inspectAll(): array
+            {
+                return array_map(fn($name) => $this->inspect((string) $name), array_keys($this->boxes));
             }
 
             public function findDependents(array $parents): array
             {
-                $out = [];
-                foreach ($parents as $p) {
-                    $out[$p['id']] = array_map(
-                        fn($kid) => ['id' => $kid, 'name' => 'n-' . $kid, 'running' => $this->running[$kid]],
-                        $this->tree[$p['id']] ?? []
-                    );
-                }
-                return $out;
+                return DockerClient::dependentsByParent($parents, $this->inspectAll());
             }
 
             public function recreateContainer($id, array $renames = [])
             {
-                $this->events[] = 'recreate ' . $id;
-                $this->argc[$id] = func_num_args();
-                $this->renamed[$id] = array_keys($renames);
-                sort($this->renamed[$id]);
-                if (in_array($id, $this->throw, true)) {
-                    throw new \RuntimeException('list failed ' . $id);
+                $name = $this->find($id);
+                if ($name === null) {
+                    return ['success' => false, 'newId' => null, 'error' => "no such container {$id}"];
                 }
-                $wasRunning = $this->running[$id] ?? false;
-                foreach ($this->dies[$id] ?? [] as $dead) {
-                    $this->running[$dead] = false;
+                if (in_array($name, $this->s['throw'] ?? [], true)) {
+                    throw new \RuntimeException("list failed {$name}");
                 }
-                if (in_array($id, $this->fail, true)) {
-                    return ['success' => false, 'newId' => null, 'error' => 'boom ' . $id];
+                $modes = [];
+                foreach ($this->boxes[$name]['modes'] as $f => $ref) {
+                    $parent = $this->find($renames[$ref] ?? $ref);
+                    if ($parent === null) {
+                        return ['success' => false, 'newId' => null, 'error' => "{$f} parent gone"];
+                    }
+                    $modes[$f] = $this->boxes[$parent]['id'];
                 }
-                $this->running['new-' . $id] = $wasRunning;
-                return ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
+                $wasRunning = $this->boxes[$name]['running'];
+                $this->boxes[$name]['running'] = false;
+                foreach ($this->s['dies'][$name] ?? [] as $dead) {
+                    $this->boxes[$dead]['running'] = false;
+                }
+                if (in_array($name, $this->s['fail'] ?? [], true)) {
+                    $this->boxes[$name]['running'] = $wasRunning;
+                    return ['success' => false, 'newId' => null, 'error' => "boom {$name}"];
+                }
+                $gen = $this->boxes[$name]['gen'] + 1;
+                $this->boxes[$name] = ['id' => "{$name}-{$gen}", 'gen' => $gen, 'running' => $wasRunning, 'modes' => $modes];
+                return ['success' => true, 'newId' => "{$name}-{$gen}", 'error' => null];
             }
 
             public function startContainer($id)
             {
-                $this->events[] = 'start ' . $id;
-                $this->running[$id] = true;
+                $this->boxes[$this->find($id)]['running'] = true;
                 return true;
             }
 
@@ -311,24 +347,41 @@ final class RecreateDependentsTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('scenarios')]
     public function runs_the_shared_dependent_scenarios(array $scenario): void
     {
-        $client = self::chain($scenario['tree'], $scenario['dies'], $scenario['fail'], $scenario['throw']);
-        $result = recreateOneContainer($client, 'parent', 'P');
-        $this->assertSame($scenario['success'], $result['success']);
-        $this->assertSame($scenario['events'], $client->events);
-        // A dependent is recreated on its tag's current build: nothing else is passed.
-        foreach ($client->argc as $id => $argc) {
-            $this->assertLessThanOrEqual(2, $argc, "recreateContainer arguments for {$id}");
+        $docker = self::fakeDocker($scenario);
+        $targets = array_map(fn($name) => ['id' => $docker->boxes[$name]['id'], 'name' => $name], $scenario['batch'] ?? ['P']);
+        $done = [];
+        $recreatedTargets = [];
+        $dependents = [];
+        $success = true;
+        foreach (orderParentsFirst($docker, $targets) as $t) {
+            if (isset($done[$t['id']])) {
+                continue; // the batch loop in pull.php
+            }
+            $recreatedTargets[] = $t['name'];
+            $result = recreateOneContainer($docker, $t['name'], $t['id']);
+            $success = $success && $result['success'];
+            array_push($dependents, ...$result['dependents']);
+            markDependentsDone($done, $result['dependents']);
         }
-        foreach ($scenario['renames'] ?? [] as $id => $parents) {
-            $this->assertSame($parents, $client->renamed[$id], "parents renamed for {$id}");
+
+        $expect = $scenario['expect'];
+        $this->assertSame($expect['success'], $success);
+        if (isset($expect['targetsRecreated'])) {
+            $this->assertSame($expect['targetsRecreated'], $recreatedTargets);
         }
-        $this->assertSame(array_column($scenario['dependents'], 'name'), array_column($result['dependents'], 'name'));
-        $this->assertSame(array_column($scenario['dependents'], 'success'), array_column($result['dependents'], 'success'));
-        foreach ($scenario['dependents'] as $i => $expected) {
-            if (isset($expected['error'])) {
-                $this->assertSame($expected['error'], $result['dependents'][$i]['error']);
+        $state = [];
+        foreach ($docker->boxes as $name => $b) {
+            $state[$name] = ['generation' => $b['gen'], 'running' => $b['running']];
+            foreach ($b['modes'] as $f => $id) {
+                $state[$name][$f] = $docker->find($id) ?? '(gone)';
             }
         }
+        $this->assertEquals($expect['containers'], $state);
+        $got = array_map(fn($d) => array_filter(
+            ['name' => $d['name'], 'parent' => $d['parent'], 'success' => $d['success'], 'error' => $d['error']],
+            fn($v) => $v !== null
+        ), $dependents);
+        $this->assertSame($expect['dependents'], $got);
     }
 
     #[Test]
@@ -416,7 +469,7 @@ final class RecreateDependentsTest extends TestCase
             acquireRecreateLock($path, null, 0.6, 15, 1000);
             $this->fail('the lock was free');
         } catch (\RuntimeException $e) {
-            $this->assertSame('Gave up after 1s waiting for another update of the same containers to finish', $e->getMessage());
+            $this->assertSame('Gave up after 1s waiting for another update to finish', $e->getMessage());
         } finally {
             fclose($held);
             @unlink($path);
@@ -427,11 +480,6 @@ final class RecreateDependentsTest extends TestCase
     public function reports_the_image_a_dependent_moved_to(): void
     {
         $client = new class {
-            public function namespaceGroupRoot($ref): string
-            {
-                return 'group';
-            }
-
             public function inspectContainerRaw($id)
             {
                 return match ($id) {
@@ -442,9 +490,9 @@ final class RecreateDependentsTest extends TestCase
                 };
             }
 
-            public function findDependents(array $parents): array
+            public function inspectAll(): array
             {
-                return [$parents[0]['id'] => $parents[0]['id'] === 'P' ? [['id' => 'C', 'name' => 'child', 'running' => true]] : []];
+                return [$this->inspectContainerRaw('P'), ['Name' => '/child', 'HostConfig' => ['NetworkMode' => 'container:P']] + $this->inspectContainerRaw('C')];
             }
 
             public function recreateContainer($id, array $renames = [])
