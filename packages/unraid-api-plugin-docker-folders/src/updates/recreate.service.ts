@@ -182,16 +182,12 @@ export const OWNED_LABEL = 'net.dfm.owned';
 
 const isHexName = (value: unknown): boolean => /^[0-9a-f]{64}$/.test(String(value ?? ''));
 
-/** A HostConfig.Mounts entry that names a 64-hex volume: a pin of this code, an older pin, or a user's `--mount src=<hex>`. */
+/** A HostConfig.Mounts entry that names a 64-hex volume: a pin of this code or a user's `--mount src=<hex>`. */
 const isHexVolumeMount = (mount: RawConfig): boolean => mount.Type === 'volume' && isHexName(mount.Source);
 
 /** A hex pin that carries `OWNED_LABEL`. */
 const isOwnedPin = (mount: RawConfig): boolean =>
     isHexVolumeMount(mount) && asMap(asMap(mount.VolumeOptions).Labels)[OWNED_LABEL] === '1';
-
-/** A hex pin as an older version wrote it (no label, no options): shape only, so a user's own mount looks the same. */
-const isLegacyPin = (mount: RawConfig): boolean =>
-    isHexVolumeMount(mount) && Object.keys(mount).every((key) => ['Type', 'Source', 'Target', 'ReadOnly'].includes(key));
 
 /** The probe's name is `<container>-dfm-probe-<run id>`, the run id being 12 random digits. */
 const PROBE_NAME_INFIX = '-dfm-probe-';
@@ -297,22 +293,10 @@ export function explicitVolumeNames(probeBody: RawConfig): string[] {
  * the user set them. A mount with an empty Source (`--mount type=volume,dst=/x`)
  * gets the old volume back, unmarked.
  *
- * An unmarked hex pin (an older version's, or a user's `--mount src=<hex>`)
- * follows the old rule once: dropped at a path the old image declared and the
- * new one does not, kept otherwise, and marked only where the probe shows an
- * own volume, so a user's mount at a path no image declares stays.
+ * An unmarked hex pin (a user's `--mount src=<hex>`) passes as the user set it.
  */
-export function reuseAnonymousVolumes(
-    inspect: RawConfig,
-    ownPaths: string[],
-    oldImageConfig: RawConfig | null = null,
-    newImageConfig: RawConfig | null = null,
-): RawConfig[] {
+export function reuseAnonymousVolumes(inspect: RawConfig, ownPaths: string[]): RawConfig[] {
     const hostConfig = asMap(inspect.HostConfig);
-    const removedByImage =
-        oldImageConfig !== null && newImageConfig !== null
-            ? omitKeys(asMap(oldImageConfig.Volumes), asMap(newImageConfig.Volumes))
-            : {};
     const own = new Set(ownPaths);
     const marker = { Labels: { [OWNED_LABEL]: '1' } };
 
@@ -323,10 +307,6 @@ export function reuseAnonymousVolumes(
         if (isOwnedPin(mount)) {
             if (own.has(target)) mounts.push(mount);
             continue;
-        }
-        if (isLegacyPin(mount)) {
-            if (target in removedByImage) continue;
-            if (own.has(target)) mount.VolumeOptions = marker;
         }
         mounts.push(mount);
     }
@@ -374,9 +354,8 @@ export function reuseAnonymousVolumes(
  * PHP-specific: `inspect()` here hands back real JS objects, so that pass is
  * intentionally not ported.
  *
- * `oldImageConfig` is the Config of the image the container runs now (by id),
- * `newImageConfig` the Config of the image it will be created from. Null means
- * unknown, which keeps more (see `userSettingsConfig`, `reuseAnonymousVolumes`).
+ * `oldImageConfig` is the Config of the image the container runs now (by id).
+ * Null means unknown, which keeps more (see `userSettingsConfig`).
  *
  * `endpointMacs` is true when the daemon honors an endpoint's MacAddress on
  * create (API 1.44 and later). Only then is the deprecated `Config.MacAddress`
@@ -387,7 +366,6 @@ export function buildCreateBody(
     inspect: Dockerode.ContainerInspectInfo,
     containerName: string,
     oldImageConfig: RawConfig | null,
-    newImageConfig: RawConfig | null,
     // Required: a default of [] would drop every anonymous volume for a caller that forgot it.
     ownPaths: string[],
     derivedMacs = false,
@@ -407,7 +385,7 @@ export function buildCreateBody(
     const { ContainerIDFile: _containerIdFile, Mounts: _inspectMounts, ...hostConfigRest } = hostConfig;
 
     // Keep anonymous volumes (and their data) across the recreate.
-    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, ownPaths, oldImageConfig, newImageConfig);
+    const mounts = reuseAnonymousVolumes(inspect as unknown as RawConfig, ownPaths);
     const createBody: RawConfig = {
         ...config,
         HostConfig: mounts.length > 0 ? { ...hostConfigRest, Mounts: mounts } : hostConfigRest,
@@ -549,7 +527,6 @@ export class RecreateService {
             inspect,
             containerName,
             oldImageConfig,
-            newImageConfig,
             ownPaths,
             generatedMacsAreDerived(apiVersion),
             endpointMacsSupported(apiVersion),

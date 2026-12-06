@@ -2267,12 +2267,6 @@ class DockerClient
     return self::isHexVolumeMount($mount) && (($mount['VolumeOptions']['Labels'][self::OWNED_LABEL] ?? null) === '1');
   }
 
-  /** A hex pin as an older version wrote it (no label, no options): shape only, so a user's own mount looks the same. */
-  private static function isLegacyPin(array $mount): bool
-  {
-    return self::isHexVolumeMount($mount) && !array_diff(array_keys($mount), ['Type', 'Source', 'Target', 'ReadOnly']);
-  }
-
   /**
    * The body of the probe: a container that is created and never started, only
    * to ask the daemon which paths the NEW image gives this container a fresh
@@ -2432,21 +2426,12 @@ class DockerClient
    * them. A mount with an empty Source (`--mount type=volume,dst=/x`) gets the
    * old volume back, unmarked.
    *
-   * An unmarked hex pin (an older version's, or a user's `--mount src=<hex>`)
-   * follows the old rule once: dropped at a path the old image declared and the
-   * new one does not, kept otherwise, and marked only where the probe shows an
-   * own volume, so a user's mount at a path no image declares stays.
+   * An unmarked hex pin (a user's `--mount src=<hex>`) passes as the user set it.
    *
    * @param string[] $ownPaths see probeOwnPaths
-   * @param array|null $oldImageConfig inspect Config of the old image (unmarked pins only)
-   * @param array|null $newImageConfig inspect Config of the new image (unmarked pins only)
    */
-  public static function reuseAnonymousVolumes(array $inspect, array $ownPaths, ?array $oldImageConfig = null, ?array $newImageConfig = null): array
+  public static function reuseAnonymousVolumes(array $inspect, array $ownPaths): array
   {
-    $removedByImage = [];
-    if ($oldImageConfig !== null && $newImageConfig !== null) {
-      $removedByImage = array_diff_key((array) ($oldImageConfig['Volumes'] ?? []), (array) ($newImageConfig['Volumes'] ?? []));
-    }
     $own = array_flip($ownPaths);
     $marker = ['Labels' => [self::OWNED_LABEL => '1']];
 
@@ -2458,14 +2443,6 @@ class DockerClient
           $mounts[] = $mount;
         }
         continue;
-      }
-      if (self::isLegacyPin($mount)) {
-        if (array_key_exists($target, $removedByImage)) {
-          continue;
-        }
-        if (isset($own[$target])) {
-          $mount['VolumeOptions'] = $marker;
-        }
       }
       $mounts[] = $mount;
     }
@@ -2520,7 +2497,6 @@ class DockerClient
    * is not part of it (see planNetworks).
    *
    * @param array|null $oldImageConfig inspect Config of the old image, null when unknown
-   * @param array|null $newImageConfig inspect Config of the image the new container uses, null when unknown
    * @param string $image the resolved image tag the new container uses
    * @param string[] $ownPaths where the probe got a fresh volume (see
    *   probeOwnPaths). Required: a default of [] would drop every anonymous
@@ -2529,7 +2505,7 @@ class DockerClient
    *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
    *   dropped then, because the primary endpoint has it
    */
-  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, array $ownPaths, bool $endpointMacs = false): array
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, string $image, array $ownPaths, bool $endpointMacs = false): array
   {
     $config = self::userSettingsConfig(
       $inspect['Config'] ?? [],
@@ -2552,7 +2528,7 @@ class DockerClient
     unset($createBody['HostConfig']['ContainerIDFile']);
 
     // Keep anonymous volumes (and their data) across the recreate.
-    $mounts = self::reuseAnonymousVolumes($inspect, $ownPaths, $oldImageConfig, $newImageConfig);
+    $mounts = self::reuseAnonymousVolumes($inspect, $ownPaths);
     // Empty means every mount was dropped: the copy of the inspect's own
     // Mounts must go too, or the dropped volume comes back.
     if ($mounts !== []) {
@@ -2946,7 +2922,7 @@ class DockerClient
     $image = $this->resolveImageTag($inspect['Config']['Image'] ?? '', $containerName);
 
     // The image the new container will use, inspected right before the create
-    // (after the pull). Only the migration rule for older pins reads it.
+    // (after the pull). Only the probe decision reads it.
     $newImageConfig = $this->getImageConfig($image);
 
     // Preflight, before anything is stopped: a container that joins another's
@@ -2985,7 +2961,7 @@ class DockerClient
     $daemonApi = $this->getDaemonApiVersion();
     $keepMacs = self::endpointMacsSupported($daemonApi);
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
-    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $image, $probe['paths'], $keepMacs);
 
     foreach ($shared['modes'] as $field => $value) {
       $createBody['HostConfig'][$field] = $value;

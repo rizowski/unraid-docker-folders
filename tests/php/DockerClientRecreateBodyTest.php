@@ -42,7 +42,6 @@ final class DockerClientRecreateBodyTest extends TestCase
         $body = DockerClient::buildRecreateBody(
             $case['inspect'],
             $case['oldImageConfig'],
-            $case['newImageConfig'],
             $case['image'],
             DockerClient::probeOwnPaths(
                 $case['probeMounts'] ?? [],
