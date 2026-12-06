@@ -2235,9 +2235,6 @@ class DockerClient
   /** Label on a probe container (see buildProbeBody). */
   const PROBE_LABEL = 'net.dfm.probe';
 
-  /** Label on a probe: the id of the recreate run that made it, so a run removes only its own. */
-  const PROBE_RUN_LABEL = 'net.dfm.probe.run';
-
   /** Seconds the one best-effort probe removal may take. A removal that is still running past it finishes in the daemon on its own. */
   const PROBE_REMOVE_TIMEOUT = 10;
 
@@ -2395,24 +2392,21 @@ class DockerClient
   }
 
   /**
-   * Whether a Docker list entry is a volume probe. Two forms:
-   * A. this release's probe: name ends in `-dfm-probe-<12 digits>`, it carries
-   *    PROBE_RUN_LABEL (ours), and its state is anything but running, paused or
-   *    restarting. A probe that was started and exited stays a probe.
-   * B. the earlier release's probe: name ends in `-dfm-probe-<10 digits>`, no
-   *    probe label at all, and state `created` only (it was never started).
-   * A real container that merely carries a label is no probe.
+   * Whether a Docker list entry is a volume probe: it carries PROBE_LABEL=1 and
+   * its state is anything but running, paused or restarting (a probe that was
+   * started and exited stays a probe). The dev3 and dev4 releases made probes
+   * without a label: a name ending in `-dfm-probe-<10 digits>` in state
+   * `created` is one too.
    */
   public static function isProbeContainer(array $c): bool
   {
     $state = (string) ($c['State'] ?? '');
-    $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
     $labels = (array) ($c['Labels'] ?? []);
-    if (preg_match('/-dfm-probe-\d{12}$/', $name) === 1) {
-      return array_key_exists(self::PROBE_RUN_LABEL, $labels) && !in_array($state, ['running', 'paused', 'restarting'], true);
+    if (($labels[self::PROBE_LABEL] ?? null) === '1') {
+      return !in_array($state, ['running', 'paused', 'restarting'], true);
     }
-    return $state === 'created' && preg_match('/-dfm-probe-\d{10}$/', $name) === 1
-      && !array_key_exists(self::PROBE_LABEL, $labels) && !array_key_exists(self::PROBE_RUN_LABEL, $labels);
+    $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
+    return $state === 'created' && preg_match('/-dfm-probe-\d{10}$/', $name) === 1;
   }
 
   /** A container list without the probes: they are no container of the user's. */
@@ -2586,10 +2580,8 @@ class DockerClient
    *
    * @return array ['paths' => string[]|null, 'error' => string|null]
    */
-  public function probeOwnVolumePaths(array $probeBody, string $probeName, ?string $runId = null): array
+  public function probeOwnVolumePaths(array $probeBody, string $probeName): array
   {
-    $runId ??= self::newProbeRunId();
-    $probeBody['Labels'][self::PROBE_RUN_LABEL] = $runId;
     $probeId = $this->createContainer($probeName, $probeBody);
     if (!$probeId) {
       // Only a transport error leaves the outcome unknown: the daemon may
@@ -2975,8 +2967,7 @@ class DockerClient
     $probe = ['paths' => [], 'error' => null];
     $this->sweepProbes();
     if (self::probeNeeded($probeBody, $newImageConfig)) {
-      $runId = self::newProbeRunId();
-      $probe = $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . $runId, $runId);
+      $probe = $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . self::newProbeRunId());
     }
     if ($probe['error'] !== null) {
       $result['error'] = "Recreate of {$containerName} not started: " . $probe['error'];

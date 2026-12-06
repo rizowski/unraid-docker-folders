@@ -112,36 +112,18 @@ export function errorMessage(error: unknown): string {
 /** Label on a probe container: a never-started container a recreate makes to learn where the new image gives a volume of its own. */
 export const PROBE_LABEL = 'net.dfm.probe';
 
-/** Label on a probe: the id of the recreate run that made it, so a run removes only its own. */
-export const PROBE_RUN_LABEL = 'net.dfm.probe.run';
-
 /** The infix of a probe's name, `<container>-dfm-probe-<digits>`. Also the name filter the sweep sends, which lets `listWithoutProbes` show it the probes. */
 export const PROBE_NAME_FILTER = '-dfm-probe-';
 
 /**
- * True when a Docker list entry is a volume probe. Two forms:
- * A. this release's probe: name ends in `-dfm-probe-<12 digits>`, it carries
- *    `PROBE_RUN_LABEL` (ours), and its state is anything but running, paused or
- *    restarting. A probe that was started and exited stays a probe.
- * B. the earlier release's probe: name ends in `-dfm-probe-<10 digits>`, no
- *    probe label at all, and state `created` only (it was never started).
- * A real container that merely carries a label is no probe. Same rule as PHP's
- * `DockerClient::isProbeContainer`.
+ * True when a Docker list entry is a volume probe: it carries `PROBE_LABEL=1`
+ * and its state is anything but running, paused or restarting (a probe that
+ * was started and exited stays a probe). The dev3 and dev4 releases made probes
+ * without a label: a name ending in `-dfm-probe-<10 digits>` in state
+ * `created` is one too. Same rule as PHP's `DockerClient::isProbeContainer`.
  */
 export const isProbeContainer = (container: { Names?: string[]; State?: string; Labels?: Record<string, string> | null }): boolean => {
-    const name = stripLeadingSlash(container.Names?.[0] ?? '');
-    const labels = container.Labels ?? {};
-    if (/-dfm-probe-\d{12}$/.test(name)) return PROBE_RUN_LABEL in labels && !['running', 'paused', 'restarting'].includes(container.State ?? '');
-    return container.State === 'created' && /-dfm-probe-\d{10}$/.test(name) && !(PROBE_LABEL in labels) && !(PROBE_RUN_LABEL in labels);
-};
-
-/**
- * The name and label half of `isProbeContainer`, for a Docker event, which
- * carries no state. Callers must limit it to the `create` action.
- */
-export const isProbeShaped = (container: { Names?: string[]; Labels?: Record<string, string> | null }): boolean => {
-    const name = stripLeadingSlash(container.Names?.[0] ?? '');
-    const labels = container.Labels ?? {};
-    if (/-dfm-probe-\d{12}$/.test(name)) return PROBE_RUN_LABEL in labels;
-    return /-dfm-probe-\d{10}$/.test(name) && !(PROBE_LABEL in labels) && !(PROBE_RUN_LABEL in labels);
+    const state = container.State ?? '';
+    if (container.Labels?.[PROBE_LABEL] === '1') return !['running', 'paused', 'restarting'].includes(state);
+    return state === 'created' && /-dfm-probe-\d{10}$/.test(stripLeadingSlash(container.Names?.[0] ?? ''));
 };

@@ -341,7 +341,7 @@ describe('RecreateService', () => {
     describe('volume probe', () => {
         const PROBE_CREATE = `create ${NAME}-dfm-probe-TS`;
         const SRC_VOL = 'c'.repeat(64);
-        const RUN_LABELS = { 'net.dfm.probe': '1', 'net.dfm.probe.run': '000000000001' };
+        const RUN_LABELS = { 'net.dfm.probe': '1' };
         const entry = (Id: string, name: string, State: string, Labels: Record<string, string>, Created?: number) => ({
             Id,
             Names: [`/${name}`],
@@ -502,7 +502,7 @@ describe('RecreateService', () => {
             docker.failProbeCreate(new Error('timeout'));
             docker.listProbes([]);
 
-            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1', '111111111111')).rejects.toThrow(/Could not create/);
+            await expect(service.ownVolumePaths({}, 'myapp-dfm-probe-1')).rejects.toThrow(/Could not create/);
 
             expect(docker.listCalls).toHaveLength(2);
         });
@@ -514,13 +514,9 @@ describe('RecreateService', () => {
             expect(docker.probeBodies[0]).toMatchObject({ Cmd: ['true'], Labels: { 'net.dfm.probe': '1' } });
         });
 
-        it('each run labels its probe with its own run id, and the name ends in it', async () => {
+        it('each run names its probe with its own run id', async () => {
             await service.recreateContainer(OLD_ID);
-            const label = (docker.probeBodies[0].Labels as Record<string, string>)['net.dfm.probe.run'];
-            expect(label).toMatch(/^\d{12}$/);
             expect(docker.probeLog[0]).toBe(`create ${NAME}-dfm-probe-TS`);
-            await service.recreateContainer(OLD_ID);
-            expect((docker.probeBodies[1].Labels as Record<string, string>)['net.dfm.probe.run']).not.toBe(label);
         });
 
         it('the sweep removes old probes by the rule, one attempt each', async () => {
@@ -529,8 +525,8 @@ describe('RecreateService', () => {
                 entry('stale-mine', 'myapp-dfm-probe-000000000001', 'created', RUN_LABELS, now - 601),
                 entry('stale-old-release', 'myapp-dfm-probe-1700000000', 'created', {}, now - 100_000),
                 entry('stale-running', 'myapp-dfm-probe-000000000002', 'running', RUN_LABELS, now - 100_000),
-                entry('stale-real', 'myapp', 'created', { 'net.dfm.probe': '1' }, now - 100_000),
-                entry('stale-no-run-label', 'myapp-dfm-probe-000000000003', 'created', {}, now - 100_000),
+                entry('stale-no-label', 'myapp-dfm-probe-000000000003', 'created', {}, now - 100_000),
+                entry('stale-old-running', 'myapp-dfm-probe-1700000002', 'running', {}, now - 100_000),
                 entry('stale-fresh', 'myapp-dfm-probe-000000000004', 'created', RUN_LABELS, now - 30),
                 entry('stale-no-age', 'myapp-dfm-probe-000000000005', 'created', RUN_LABELS),
                 entry('stale-removing', 'myapp-dfm-probe-000000000006', 'removing', RUN_LABELS, now - 601),

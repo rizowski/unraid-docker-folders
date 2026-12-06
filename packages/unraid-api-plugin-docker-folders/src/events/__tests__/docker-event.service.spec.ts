@@ -101,7 +101,7 @@ describe('DockerEventService', () => {
         service.onModuleInit();
         await flush();
 
-        const probe = { name: 'app-dfm-probe-000000000001', 'net.dfm.probe': '1', 'net.dfm.probe.run': '000000000001' };
+        const probe = { name: 'app-dfm-probe-000000000001', 'net.dfm.probe': '1' };
         docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: probe } })}\n`);
         // The earlier release's probe: a 10 digit name and no label.
         docker.current().write(`${JSON.stringify({ Action: 'create', Actor: { Attributes: { name: 'app-dfm-probe-1700000000' } } })}\n`);

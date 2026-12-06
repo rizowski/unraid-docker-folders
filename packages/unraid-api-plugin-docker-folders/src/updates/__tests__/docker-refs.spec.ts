@@ -74,18 +74,18 @@ describe('selectRecreateTargets', () => {
 });
 
 describe('isProbeContainer', () => {
-    const run = { 'net.dfm.probe.run': '1' };
+    const labelled = { 'net.dfm.probe': '1' };
 
-    it('is a current-form probe in any state but running, paused or restarting', () => {
+    it('is a labelled probe in any state but running, paused or restarting', () => {
         for (const State of ['created', 'exited', 'removing', 'dead']) {
-            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: run })).toBe(true);
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: labelled })).toBe(true);
         }
         for (const State of ['running', 'paused', 'restarting']) {
-            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: run })).toBe(false);
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: labelled })).toBe(false);
         }
     });
 
-    it('needs the run label for a current-form name', () => {
+    it('is no probe without the label, even with a twelve digit name', () => {
         expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State: 'created', Labels: {} })).toBe(false);
     });
 
@@ -94,6 +94,5 @@ describe('isProbeContainer', () => {
         for (const State of ['exited', 'running', 'removing', 'dead']) {
             expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State, Labels: {} })).toBe(false);
         }
-        expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State: 'created', Labels: { 'net.dfm.probe': '1' } })).toBe(false);
     });
 });

@@ -7,7 +7,7 @@ import { randomInt } from 'node:crypto';
 import type Dockerode from 'dockerode';
 
 import { DOCKER_CLIENT_TOKEN, type DockerLifecycleClient } from '../containers/docker-client.js';
-import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, PROBE_RUN_LABEL, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
+import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, resolveImageTag, stripLeadingSlash } from './docker-refs.js';
 import {
     parseSharedModes,
     planSharedNamespaces,
@@ -538,8 +538,7 @@ export class RecreateService {
                 image,
             );
             if (probeNeeded(probeBody, newImageConfig)) {
-                const runId = newProbeRunId();
-                ownPaths = await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${runId}`, runId);
+                ownPaths = await this.ownVolumePaths(probeBody, `${containerName}${PROBE_NAME_INFIX}${newProbeRunId()}`);
             }
         } catch (error) {
             return { success: false, newId: null, error: `Recreate of ${containerName} not started: ${errorMessage(error)}` };
@@ -710,11 +709,10 @@ export class RecreateService {
      * Nothing has been stopped yet, so a failed create or inspect fails the
      * recreate cleanly. Throws with the reason.
      */
-    async ownVolumePaths(probeBody: RawConfig, probeName: string, runId: string = newProbeRunId()): Promise<string[]> {
-        const labeled: RawConfig = { ...probeBody, Labels: { ...(asMap(probeBody.Labels) as Record<string, string>), [PROBE_RUN_LABEL]: runId } };
+    async ownVolumePaths(probeBody: RawConfig, probeName: string): Promise<string[]> {
         let probeId: string;
         try {
-            probeId = await this.docker.createContainer(probeName, labeled);
+            probeId = await this.docker.createContainer(probeName, probeBody);
         } catch (error) {
             // Only a transport error (no HTTP status) leaves the outcome unknown:
             // the daemon may still have finished the create. A 4xx means it refused.
