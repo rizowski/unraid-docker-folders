@@ -55,7 +55,8 @@
           <span class="text-text-secondary shrink-0">Volumes</span>
           <div class="text-text font-mono space-y-0.5 min-w-0 overflow-x-auto">
             <p v-for="mount in displayMounts" :key="mount.destination" class="sm:whitespace-nowrap" :title="`${mount.source} -> ${mount.destination}`">
-              <a :href="`/Shares/Browse?dir=${encodeURIComponent(mount.source)}`" class="inline-flex items-center gap-1 hover:underline" @click.stop><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 inline"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>{{ mount.sourceShort }}</a> -&gt; {{ mount.destination }}
+              <a v-if="mount.browsable" :href="`/Shares/Browse?dir=${encodeURIComponent(mount.source)}`" class="inline-flex items-center gap-1 hover:underline" @click.stop><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 inline"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>{{ mount.sourceShort }}</a>
+              <span v-else>{{ mount.sourceShort }}</span> -&gt; {{ mount.destination }}
             </p>
           </div>
         </template>
@@ -510,7 +511,11 @@ const displayMounts = computed(() => {
     if (srcShort.startsWith('/mnt/user/')) {
       srcShort = srcShort.slice('/mnt/user/'.length);
     }
-    return { destination: m.Destination, source: m.Source, sourceShort: srcShort };
+    // Shares/Browse only resolves array and flash paths. Other sources
+    // (docker.sock, /etc/localtime, named volumes) stay plain text, and a
+    // tmpfs mount has no source, so show its type instead.
+    const browsable = m.Source.startsWith('/mnt/') || m.Source.startsWith('/boot/');
+    return { destination: m.Destination, source: m.Source, sourceShort: srcShort || m.Type, browsable };
   });
 });
 

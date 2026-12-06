@@ -378,16 +378,52 @@ describe('ContainerDetails schedules manage mode', () => {
 });
 
 describe('ContainerDetails volumes', () => {
+  const rows = (wrapper: ReturnType<typeof mountDetails>) =>
+    wrapper.findAll('p').filter((p) => p.text().includes('->'));
+
   it('lists every mount, not just the first two', () => {
-    const mounts = ['/data', '/config', '/backups', '/logs'].map((d) => ({
-      Source: `/mnt/user/appdata${d}`,
-      Destination: d,
-      Type: 'bind',
-      RW: true,
-    }));
+    const mounts = [
+      ['/mnt/user/alpha', '/data'],
+      ['/mnt/user/bravo', '/config'],
+      ['/mnt/disk1/charlie', '/backups'],
+      ['/mnt/cache/delta', '/logs'],
+    ].map(([Source, Destination]) => ({ Source, Destination, Type: 'bind', RW: true }));
     const wrapper = mountDetails({ container: makeContainer({ mounts }) });
-    const text = wrapper.text();
-    for (const m of mounts) expect(text).toContain(m.Destination);
+    const texts = rows(wrapper).map((r) => r.text());
+    expect(texts).toHaveLength(4);
+    mounts.forEach((m, i) => expect(texts[i]).toContain(`-> ${m.Destination}`));
     expect(wrapper.findAll('a[href^="/Shares/Browse"]')).toHaveLength(4);
+  });
+
+  it('links a /mnt or /boot source to Shares/Browse', () => {
+    const mounts = [
+      { Source: '/mnt/user/appdata/app', Destination: '/config', Type: 'bind', RW: true },
+      { Source: '/boot/config/app', Destination: '/boot-cfg', Type: 'bind', RW: true },
+    ];
+    const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    const hrefs = wrapper.findAll('a[href^="/Shares/Browse"]').map((a) => a.attributes('href'));
+    expect(hrefs).toEqual([
+      `/Shares/Browse?dir=${encodeURIComponent('/mnt/user/appdata/app')}`,
+      `/Shares/Browse?dir=${encodeURIComponent('/boot/config/app')}`,
+    ]);
+  });
+
+  it('shows a non-share source as plain text without a link', () => {
+    const mounts = [
+      { Source: '/var/run/docker.sock', Destination: '/var/run/docker.sock', Type: 'bind', RW: true },
+      { Source: '/var/lib/docker/volumes/data/_data', Destination: '/data', Type: 'volume', RW: true },
+    ];
+    const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    expect(wrapper.findAll('a[href^="/Shares/Browse"]')).toHaveLength(0);
+    const texts = rows(wrapper).map((r) => r.text());
+    expect(texts[0]).toContain('/var/run/docker.sock -> /var/run/docker.sock');
+    expect(texts[1]).toContain('/var/lib/docker/volumes/data/_data -> /data');
+  });
+
+  it('shows the mount type when the source is empty', () => {
+    const mounts = [{ Source: '', Destination: '/tmp', Type: 'tmpfs', RW: true }];
+    const wrapper = mountDetails({ container: makeContainer({ mounts }) });
+    expect(wrapper.findAll('a[href^="/Shares/Browse"]')).toHaveLength(0);
+    expect(rows(wrapper)[0].text()).toContain('tmpfs -> /tmp');
   });
 });
