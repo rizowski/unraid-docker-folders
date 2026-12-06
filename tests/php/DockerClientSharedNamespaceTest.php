@@ -179,4 +179,122 @@ final class DockerClientSharedNamespaceTest extends TestCase
             $this->assertNotNull($plan['error']);
         }
     }
+
+    private static function recreateClient(array $inspect, array $images, array $others = []): object
+    {
+        return new class($inspect, $images, $others) extends DockerClient {
+            public array $calls = [];
+            public ?array $created = null;
+
+            public function __construct(private array $inspect, private array $images, private array $others)
+            {
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return $id === 'child' || $id === $this->inspect['Id'] ? $this->inspect : ($this->others[$id] ?? null);
+            }
+
+            public function getImageInfo($imageId)
+            {
+                return $this->images[$imageId] ?? null;
+            }
+
+            public function sweepProbes(?int $now = null): void
+            {
+                $this->calls[] = 'sweep';
+            }
+
+            public function getDaemonApiVersion(): ?string
+            {
+                return '1.44';
+            }
+
+            public function findContainersByLabels(array $labels)
+            {
+                return [];
+            }
+
+            public function stopContainer($id, $timeout = 10)
+            {
+                $this->calls[] = 'stop';
+                return true;
+            }
+
+            public function renameContainer($id, $newName)
+            {
+                return true;
+            }
+
+            public function createContainer($name, $config, $apiVersion = null)
+            {
+                $this->created = $config;
+                $this->calls[] = 'create';
+                return 'newid';
+            }
+
+            public function startContainer($id)
+            {
+                return true;
+            }
+
+            public function removeContainer($id, $force = false, $volumes = false, $timeout = 5)
+            {
+                return true;
+            }
+        };
+    }
+
+    private static function runningChild(string $imageId, array $host = []): array
+    {
+        return [
+            'Id' => 'cccc',
+            'Name' => '/child',
+            'Image' => $imageId,
+            'State' => ['Running' => true],
+            'Config' => ['Image' => 'repo/app:latest', 'Labels' => []],
+            'HostConfig' => $host,
+        ];
+    }
+
+    #[Test]
+    public function a_dependent_stays_on_the_image_it_runs_when_its_tag_moved(): void
+    {
+        $images = [
+            'sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
+            'repo/app:latest' => ['Id' => 'sha256:new', 'Config' => ['Env' => []]],
+            'sha256:new' => ['Id' => 'sha256:new', 'Config' => ['Env' => []]],
+        ];
+        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
+        $this->assertTrue($client->recreateContainer('child', [], true)['success']);
+        $this->assertSame('sha256:old', $client->created['Image']);
+
+        // Without the flag, the tag's current build wins, as before.
+        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
+        $this->assertTrue($client->recreateContainer('child')['success']);
+        $this->assertSame('repo/app:latest', $client->created['Image']);
+    }
+
+    #[Test]
+    public function a_dependent_whose_tag_did_not_move_keeps_the_tag(): void
+    {
+        $images = [
+            'sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
+            'repo/app:latest' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]],
+        ];
+        $client = self::recreateClient(self::runningChild('sha256:old'), $images);
+        $this->assertTrue($client->recreateContainer('child', [], true)['success']);
+        $this->assertSame('repo/app:latest', $client->created['Image']);
+    }
+
+    #[Test]
+    public function a_container_that_cannot_be_recreated_gets_no_probe_sweep_and_is_not_stopped(): void
+    {
+        $images = ['sha256:old' => ['Id' => 'sha256:old', 'Config' => ['Env' => []]]];
+        $client = self::recreateClient(self::runningChild('sha256:old', ['NetworkMode' => 'container:gone']), $images);
+        $result = $client->recreateContainer('child');
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('no longer exists', $result['error']);
+        $this->assertSame([], $client->calls);
+    }
 }

@@ -181,4 +181,64 @@ final class RecreateGroupLockTest extends TestCase
         $this->assertSame('lost', $client->namespaceGroupRoot('lost'));
         $this->assertSame('unknown', $client->namespaceGroupRoot('unknown'));
     }
+
+    #[Test]
+    public function a_container_with_two_parents_holds_the_lock_of_each(): void
+    {
+        $client = new class {
+            public function namespaceGroupRoot($ref): string
+            {
+                return ['x' => 'a', 'pa' => 'a', 'pb' => 'b'][$ref];
+            }
+
+            public function namespaceGroupRoots($ref): array
+            {
+                return $ref === 'x' ? ['b', 'a'] : [$this->namespaceGroupRoot($ref)];
+            }
+        };
+        $outcome = [];
+        withRecreateGroupLock($client, 'x', function () use ($client, &$outcome) {
+            foreach (['pa', 'pb'] as $parent) {
+                try {
+                    withRecreateGroupLock($client, $parent, fn() => 'ran', null, $this->dir, 0.3);
+                    $outcome[$parent] = 'ran';
+                } catch (\RuntimeException $e) {
+                    $outcome[$parent] = 'blocked';
+                }
+            }
+        }, null, $this->dir);
+        $this->assertSame(['pa' => 'blocked', 'pb' => 'blocked'], $outcome);
+        $this->assertSame('ran', withRecreateGroupLock($client, 'pb', fn() => 'ran', null, $this->dir, 0.3));
+    }
+
+    #[Test]
+    public function finds_every_root_of_a_container_that_joins_two_parents(): void
+    {
+        $inspects = [
+            'x' => ['Id' => 'x1', 'Name' => '/x', 'HostConfig' => ['NetworkMode' => 'container:a', 'PidMode' => 'container:b']],
+            'a' => ['Id' => 'a1', 'Name' => '/a', 'HostConfig' => ['NetworkMode' => 'bridge']],
+            'b' => ['Id' => 'b1', 'Name' => '/b-recreating-1700000000', 'HostConfig' => ['IpcMode' => 'container:top']],
+            'b-recreating-1700000000' => ['Id' => 'b1', 'Name' => '/b-recreating-1700000000', 'HostConfig' => ['IpcMode' => 'container:top']],
+            'top' => ['Id' => 't1', 'Name' => '/top', 'HostConfig' => []],
+            'solo' => ['Id' => 's1', 'Name' => '/solo', 'HostConfig' => []],
+        ];
+        $client = new class($inspects) extends DockerClient {
+            public function __construct(private array $inspects)
+            {
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return $this->inspects[$id] ?? null;
+            }
+
+            public function findContainersByLabels(array $labels)
+            {
+                return [];
+            }
+        };
+        $this->assertSame(['a', 'top'], $client->namespaceGroupRoots('x'));
+        $this->assertSame(['solo'], $client->namespaceGroupRoots('solo'));
+        $this->assertSame(['unknown'], $client->namespaceGroupRoots('unknown'));
+    }
 }

@@ -70,7 +70,7 @@ export class KeyedMutex {
 
 const sharedMutex = new KeyedMutex();
 
-type GroupClient = Pick<RecreateService, 'namespaceGroupRoot'>;
+type GroupClient = Pick<RecreateService, 'namespaceGroupRoot'> & Partial<Pick<RecreateService, 'namespaceGroupRoots'>>;
 
 /**
  * Run `fn` while holding the lock of the namespace group `id` belongs to: the
@@ -92,15 +92,28 @@ export async function withRecreateGroupLock<T>(
     options?: { timeoutMs?: number; heartbeatMs?: number }
 ): Promise<T> {
     const ref = async () => (typeof id === 'string' ? id : id());
+    // A container that joins two parents has two roots and takes both locks,
+    // in sorted order, so two such containers cannot wait on each other.
+    const rootsOf = async () => {
+        const current = await ref();
+        const roots = client.namespaceGroupRoots
+            ? await client.namespaceGroupRoots(current)
+            : [await client.namespaceGroupRoot(current)];
+        return [...roots].sort();
+    };
     const moved = Symbol('moved');
     for (let attempt = 0; attempt < 3; attempt++) {
-        const group = await client.namespaceGroupRoot(await ref());
-        const result = await mutex.run<T | typeof moved>(
-            group,
-            async () => (attempt < 2 && (await client.namespaceGroupRoot(await ref())) !== group ? moved : fn()),
-            onWait && ((secs) => onWait(group, secs)),
-            options
-        );
+        const groups = await rootsOf();
+        const run = (index: number): Promise<T | typeof moved> =>
+            index === groups.length
+                ? (async () => (attempt < 2 && (await rootsOf()).join('\0') !== groups.join('\0') ? moved : fn())) ()
+                : mutex.run<T | typeof moved>(
+                      groups[index],
+                      () => run(index + 1),
+                      onWait && ((secs) => onWait(groups[index], secs)),
+                      options
+                  );
+        const result = await run(0);
         if (result !== moved) return result;
     }
     throw new Error(`Cannot settle which containers ${await ref()} belongs with`);

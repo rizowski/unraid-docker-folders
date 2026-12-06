@@ -620,74 +620,146 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
 function withRecreateGroupLock($dockerClient, $id, callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600)
 {
   $lockDir = $lockDir ?? recreateLockDir();
+  // A container that joins two parents has two roots and takes both locks, in
+  // sorted order, so two such containers cannot wait on each other.
+  $rootsOf = function () use ($dockerClient, $id) {
+    $ref = $id instanceof \Closure ? $id() : $id;
+    return method_exists($dockerClient, 'namespaceGroupRoots')
+      ? $dockerClient->namespaceGroupRoots($ref)
+      : [$dockerClient->namespaceGroupRoot($ref)];
+  };
   for ($attempt = 0; $attempt < 3; $attempt++) {
-    $group = $dockerClient->namespaceGroupRoot($id instanceof \Closure ? $id() : $id);
-    $wait = $onWait === null ? null : fn($secs) => $onWait($group, $secs);
-    $fh = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, $timeout);
-    if ($attempt < 2 && $dockerClient->namespaceGroupRoot($id instanceof \Closure ? $id() : $id) !== $group) {
-      fclose($fh); // the group changed while this waited: lock the right one
-      continue;
-    }
+    $roots = $rootsOf();
+    sort($roots, SORT_STRING);
+    $handles = [];
     try {
+      foreach ($roots as $group) {
+        $wait = $onWait === null ? null : fn($secs) => $onWait($group, $secs);
+        $handles[] = acquireRecreateLock($lockDir . '/unraid-docker-folders-modern.recreate-' . substr(sha1($group), 0, 16) . '.lock', $wait, $timeout);
+      }
+      if ($attempt < 2) {
+        $again = $rootsOf();
+        sort($again, SORT_STRING);
+        if ($again !== $roots) {
+          continue; // the group changed while this waited: lock the right ones
+        }
+      }
       return $fn();
     } finally {
-      fclose($fh);
+      foreach ($handles as $fh) {
+        fclose($fh);
+      }
     }
   }
 }
 
 /**
- * recreateOneContainer() without the group lock: the caller holds it.
+ * The containers that join `$id`'s namespaces, and theirs in turn, as a tree of
+ * `['id', 'name', 'running', 'children', 'lookupError']`. Read before anything
+ * is recreated: stopping a parent kills a child that shares its PID namespace,
+ * so a state read later would call that child stopped.
  */
-function recreateGroupMember($dockerClient, $name, $id, array $parentRenames)
+function captureDependentTree($dockerClient, $name, $id, array &$seen = [])
 {
-  // Look before the recreate: a container that shares this one's PID namespace
-  // dies when this one stops, so its running state is only true beforehand.
+  $node = ['id' => $id, 'name' => $name, 'running' => null, 'children' => [], 'lookupError' => null];
   $old = $dockerClient->inspectContainerRaw($id);
-  $found = [];
-  $lookupError = null;
-  if (is_array($old) && !empty($old['Id'])) {
-    try {
-      $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]])[$old['Id']] ?? [];
-    } catch (\Throwable $e) {
-      $lookupError = $e->getMessage();
-    }
+  if (!is_array($old) || empty($old['Id'])) {
+    return $node;
   }
+  $node['id'] = $old['Id'];
+  $seen[$old['Id']] = true;
+  try {
+    $found = $dockerClient->findDependents([['id' => $old['Id'], 'name' => $name]])[$old['Id']] ?? [];
+  } catch (\Throwable $e) {
+    $node['lookupError'] = $e->getMessage();
+    return $node;
+  }
+  foreach ($found as $child) {
+    if (isset($seen[$child['id']])) {
+      continue;
+    }
+    $sub = captureDependentTree($dockerClient, $child['name'], $child['id'], $seen);
+    $sub['running'] = (bool) $child['running'];
+    $node['children'][] = $sub;
+  }
+  return $node;
+}
+
+/**
+ * Start the containers of `$nodes` (and theirs) that ran when the tree was
+ * read and do not run now: a parent that stopped and rolled back leaves a
+ * child that shares its PID namespace dead. Best effort, parents first.
+ */
+function restartDiedDependents($dockerClient, array $nodes)
+{
+  foreach ($nodes as $node) {
+    if ($node['running'] === true) {
+      $now = $dockerClient->inspectContainerRaw($node['id']);
+      if (is_array($now) && ($now['State']['Running'] ?? false) !== true && !$dockerClient->startContainer($node['id'])) {
+        logUpdate("RECREATE WARN {$node['name']} ran before its parent's recreate failed and could not be started again: " . $dockerClient->getLastError());
+      }
+    }
+    restartDiedDependents($dockerClient, $node['children']);
+  }
+}
+
+/**
+ * recreateOneContainer() without the group lock: the caller holds it.
+ *
+ * @param array|null $node captureDependentTree() of this container, read before
+ *   anything above it was recreated. Read here when null.
+ * @param bool $startAfter the container ran before its parent's recreate, so
+ *   start it again when the recreate left it stopped, before its own
+ *   dependents are recreated on it
+ */
+function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?array $node = null, bool $startAfter = false)
+{
+  $node ??= captureDependentTree($dockerClient, $name, $id);
 
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
-  $result = $dockerClient->recreateContainer($id, $parentRenames);
+  // A dependent keeps the image it runs: an update the user has not applied to
+  // it is not applied by its parent's recreate.
+  $result = $dockerClient->recreateContainer($id, $parentRenames, $parentRenames !== []);
   $result['dependents'] = [];
   if (!$result['success']) {
     $result['error'] = $result['error'] ?? 'Unknown error';
     logUpdate("RECREATE FAIL {$name}: {$result['error']}");
+    // The rollback restarted this container, but one that shares its PID
+    // namespace died with it.
+    restartDiedDependents($dockerClient, $node['children']);
     return $result;
   }
   logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
 
-  if ($lookupError !== null) {
-    // The parent is done. Say why its dependents were not looked at.
-    logUpdate("RECREATE WARN {$name}: dependents lookup failed: {$lookupError}");
-    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $lookupError];
+  if ($startAfter) {
+    // A PID-namespace child died with its parent, so the recreate saw it
+    // stopped and left the new one stopped.
+    $now = $dockerClient->inspectContainerRaw($result['newId']);
+    if (!(($now['State']['Running'] ?? false) === true) && !$dockerClient->startContainer($result['newId'])) {
+      $result['startError'] = "Recreated {$name}, but it did not start: " . $dockerClient->getLastError();
+    }
   }
-  foreach ($found as $child) {
+
+  if ($node['lookupError'] !== null) {
+    // The parent is done. Say why its dependents were not looked at.
+    logUpdate("RECREATE WARN {$name}: dependents lookup failed: {$node['lookupError']}");
+    $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $node['lookupError']];
+  }
+  foreach ($node['children'] as $child) {
     logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-    $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], [$old['Id'] => $name] + $parentRenames);
-    $error = $sub['error'];
-    if ($sub['success'] && $child['running']) {
-      // It was running, but a PID-namespace child died with its parent, so the
-      // recreate saw it stopped and left the new one stopped.
-      $now = $dockerClient->inspectContainerRaw($sub['newId']);
-      if (!(($now['State']['Running'] ?? false) === true) && !$dockerClient->startContainer($sub['newId'])) {
-        $sub['success'] = false;
-        $error = "Recreated {$child['name']}, but it did not start: " . $dockerClient->getLastError();
-      }
+    try {
+      $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], [$node['id'] => $name] + $parentRenames, $child, $child['running'] === true);
+    } catch (\Throwable $e) {
+      logUpdate("RECREATE FAIL {$child['name']}: {$e->getMessage()}");
+      $sub = ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
+      restartDiedDependents($dockerClient, [$child]);
     }
     $result['dependents'][] = [
       'id' => $child['id'],
       'name' => $child['name'],
       'parent' => $name,
-      'success' => $sub['success'],
-      'error' => $error,
+      'success' => $sub['success'] && !isset($sub['startError']),
+      'error' => $sub['startError'] ?? $sub['error'],
     ];
     array_push($result['dependents'], ...$sub['dependents']);
   }

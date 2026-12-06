@@ -1,0 +1,52 @@
+[
+  {
+    "name": "a chain reads every state before the top recreate and starts each dependent before its children",
+    "tree": { "P": ["C"], "C": ["G"] },
+    "dies": { "P": ["C"], "C": ["G"] },
+    "fail": [],
+    "throw": [],
+    "success": true,
+    "events": ["recreate P", "recreate C", "start new-C", "recreate G", "start new-G"],
+    "keep": { "P": false, "C": true, "G": true },
+    "dependents": [
+      { "name": "n-C", "success": true },
+      { "name": "n-G", "success": true }
+    ]
+  },
+  {
+    "name": "a failed parent starts again the dependents that died with its stop",
+    "tree": { "P": ["C"], "C": ["G"] },
+    "dies": { "P": ["C", "G"] },
+    "fail": ["P"],
+    "throw": [],
+    "success": false,
+    "events": ["recreate P", "start C", "start G"],
+    "keep": { "P": false },
+    "dependents": []
+  },
+  {
+    "name": "a failed parent leaves running dependents alone",
+    "tree": { "P": ["C"] },
+    "dies": {},
+    "fail": ["P"],
+    "throw": [],
+    "success": false,
+    "events": ["recreate P"],
+    "keep": { "P": false },
+    "dependents": []
+  },
+  {
+    "name": "an exception in a dependent is its own failure and the next one still runs",
+    "tree": { "P": ["A", "B"] },
+    "dies": {},
+    "fail": [],
+    "throw": ["A"],
+    "success": true,
+    "events": ["recreate P", "recreate A", "recreate B"],
+    "keep": { "P": false, "A": true, "B": true },
+    "dependents": [
+      { "name": "n-A", "success": false, "error": "list failed A" },
+      { "name": "n-B", "success": true }
+    ]
+  }
+]

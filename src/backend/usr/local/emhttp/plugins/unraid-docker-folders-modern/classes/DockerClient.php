@@ -2831,6 +2831,56 @@ class DockerClient
   }
 
   /**
+   * Every group root $ref reaches: namespaceGroupRoot() followed up each
+   * parent, not just the first. A container that joins one parent in
+   * NetworkMode and another in PidMode has both roots. Sorted, without
+   * duplicates, so callers can lock them in a fixed order.
+   *
+   * @return string[]
+   */
+  public function namespaceGroupRoots($ref): array
+  {
+    $roots = [];
+    $seen = [];
+    $this->climbGroupRoots($ref, (string) $ref, 0, $seen, $roots);
+    $roots = array_values(array_unique($roots));
+    sort($roots, SORT_STRING);
+    return $roots;
+  }
+
+  private function climbGroupRoots($ref, string $name, int $depth, array &$seen, array &$roots): void
+  {
+    $inspect = $depth < 8 ? $this->inspectContainerRaw($ref) : null;
+    if (!is_array($inspect) || empty($inspect['Id']) || isset($seen[$inspect['Id']])) {
+      $roots[] = $name;
+      return;
+    }
+    $seen[$inspect['Id']] = true;
+    $name = preg_replace('/-recreating-\d+$/', '', ltrim((string) ($inspect['Name'] ?? ''), '/')) ?: $name;
+    $plan = self::planSharedNamespaces(
+      $inspect,
+      fn($r) => $this->inspectContainerRaw($r),
+      fn($labels) => $this->findContainersByLabels($labels),
+      self::templateSharedModes($name)
+    );
+    $parents = [];
+    if ($plan['error'] === null) {
+      foreach ($plan['modes'] as $mode) {
+        if (is_string($mode) && strncmp($mode, 'container:', 10) === 0) {
+          $parents[substr($mode, 10)] = true;
+        }
+      }
+    }
+    if ($parents === []) {
+      $roots[] = $name;
+      return;
+    }
+    foreach (array_keys($parents) as $parent) {
+      $this->climbGroupRoots($parent, $name, $depth + 1, $seen, $roots);
+    }
+  }
+
+  /**
    * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
    * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
    * container has no template.
@@ -2944,9 +2994,12 @@ class DockerClient
    * @param string $id Container ID or name
    * @param array $parentRenames old id => name of a parent that was just recreated,
    *   so a `container:<old id>` in this container's modes resolves to the new parent
+   * @param bool $keepImage recreate on the image the container runs now, not on the
+   *   current build of its tag. A dependent of a recreated parent uses this: an
+   *   update the user has not applied to it is not applied silently.
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
-  public function recreateContainer($id, array $parentRenames = [])
+  public function recreateContainer($id, array $parentRenames = [], bool $keepImage = false)
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
 
@@ -2973,11 +3026,30 @@ class DockerClient
     }
     // Ensure Image is a tag reference, not a SHA digest
     $image = $this->resolveImageTag($inspect['Config']['Image'] ?? '', $containerName);
+    if ($keepImage && $imageConfig !== null) {
+      $runningImageId = (string) ($inspect['Image'] ?? '');
+      $tagInfo = $this->getImageInfo($image);
+      if ($runningImageId !== '' && ($tagInfo['Id'] ?? '') !== $runningImageId) {
+        $image = $runningImageId;
+      }
+    }
 
     // The image the new container will use, inspected right before the create
     // (after the pull). Only the migration rule for older pins reads it.
     $newImageConfig = $this->getImageConfig($image);
 
+    // Preflight, before anything is stopped: a container that joins another's
+    // namespace must name a parent that exists now.
+    $shared = self::planSharedNamespaces(
+      $inspect,
+      fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
+      fn($labels) => $this->findContainersByLabels($labels),
+      self::templateSharedModes($containerName)
+    );
+    if ($shared['error'] !== null) {
+      $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];
+      return $result;
+    }
     // Ask the daemon where the new image gives this container a volume of its
     // own. Before anything is stopped: a failure here changes nothing.
     $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
@@ -3005,18 +3077,6 @@ class DockerClient
     $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
     $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
 
-    // Preflight, before anything is stopped: a container that joins another's
-    // namespace must name a parent that exists now.
-    $shared = self::planSharedNamespaces(
-      $inspect,
-      fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
-      fn($labels) => $this->findContainersByLabels($labels),
-      self::templateSharedModes($containerName)
-    );
-    if ($shared['error'] !== null) {
-      $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];
-      return $result;
-    }
     foreach ($shared['modes'] as $field => $value) {
       $createBody['HostConfig'][$field] = $value;
     }

@@ -491,8 +491,15 @@ export class RecreateService {
      * `parentRenames` is old id => name of a parent that was just recreated, so
      * a `container:<old id>` in this container's modes resolves to the new
      * parent (`DockerClient::recreateContainer`'s `$parentRenames`).
+     * `keepImage` recreates on the image the container runs now, not on the
+     * current build of its tag: a dependent of a recreated parent uses it, so
+     * an update the user has not applied to it is not applied silently.
      */
-    async recreateContainer(id: string, parentRenames: Record<string, string> = {}): Promise<RecreateResult> {
+    async recreateContainer(
+        id: string,
+        parentRenames: Record<string, string> = {},
+        keepImage = false,
+    ): Promise<RecreateResult> {
         let inspect: Dockerode.ContainerInspectInfo;
         try {
             inspect = await this.docker.inspectContainerRaw(id);
@@ -510,12 +517,28 @@ export class RecreateService {
         // The old image by id (its tag may already point at the new one after the
         // pull) and the new image by tag, right before the create. A failed
         // inspect gives null, which keeps more rather than dropping data.
-        const [oldImageConfig, newImageConfig] = await Promise.all([
-            this.imageConfig(String(inspect.Image ?? '')),
-            this.imageConfig(resolveImageTag(String(inspect.Config?.Image ?? ''), containerName)),
-        ]);
+        const oldImageConfig = await this.imageConfig(String(inspect.Image ?? ''));
         if (oldImageConfig === null) {
             this.logger.warn(`recreate ${containerName}: old image inspect failed, copying the whole container config`);
+        }
+        const tagRef = resolveImageTag(String(inspect.Config?.Image ?? ''), containerName);
+        let image = tagRef;
+        if (keepImage && oldImageConfig !== null && inspect.Image) {
+            // The tag may have moved to a newer build. A dependent stays on the one it runs.
+            if ((await this.imageId(tagRef)) !== inspect.Image) image = inspect.Image;
+        }
+        const newImageConfig = await this.imageConfig(image);
+
+        // Preflight, before anything is stopped or probed: a container that
+        // joins another's namespace must name a parent that exists now.
+        const shared = await planSharedNamespaces(
+            inspect,
+            (ref) => this.inspectOrNull(parentRenames[ref] ?? ref),
+            (labels) => this.findContainersByLabels(labels),
+            this.templateSharedModes(containerName),
+        );
+        if (shared.error !== null) {
+            return { success: false, newId: null, error: `Cannot recreate ${containerName}: ${shared.error}` };
         }
         // Ask the daemon where the new image gives this container a volume of its
         // own. Before anything is stopped: a failure here changes nothing.
@@ -526,7 +549,7 @@ export class RecreateService {
             const probeBody = buildProbeBody(
                 inspect as unknown as RawConfig,
                 oldImageConfig,
-                resolveImageTag(String(inspect.Config?.Image ?? ''), containerName),
+                image,
             );
             if (probeNeeded(probeBody, newImageConfig)) {
                 const runId = newProbeRunId();
@@ -547,17 +570,7 @@ export class RecreateService {
             endpointMacsSupported(apiVersion),
         );
 
-        // Preflight, before anything is stopped: a container that joins another's
-        // namespace must name a parent that exists now.
-        const shared = await planSharedNamespaces(
-            inspect,
-            (ref) => this.inspectOrNull(parentRenames[ref] ?? ref),
-            (labels) => this.findContainersByLabels(labels),
-            this.templateSharedModes(containerName),
-        );
-        if (shared.error !== null) {
-            return { success: false, newId: null, error: `Cannot recreate ${containerName}: ${shared.error}` };
-        }
+        if (image !== tagRef) createBody.Image = image;
         Object.assign(createBody.HostConfig as RawConfig, shared.modes);
 
         let newId: string | null = null;
@@ -699,6 +712,53 @@ export class RecreateService {
             ref = parent.slice('container:'.length);
         }
         return name;
+    }
+
+    /**
+     * Every group root `ref` reaches: `namespaceGroupRoot` followed up each
+     * parent, not just the first. A container that joins one parent in
+     * NetworkMode and another in PidMode has both. Sorted, without duplicates,
+     * so a caller can lock them in a fixed order.
+     */
+    async namespaceGroupRoots(ref: string): Promise<string[]> {
+        const roots = new Set<string>();
+        const seen = new Set<string>();
+        const climb = async (r: string, fallback: string, depth: number): Promise<void> => {
+            const inspect = depth < 8 ? await this.inspectOrNull(r) : null;
+            if (!inspect?.Id || seen.has(inspect.Id)) {
+                roots.add(fallback);
+                return;
+            }
+            seen.add(inspect.Id);
+            const name = stripLeadingSlash(inspect.Name ?? '').replace(/-recreating-\d+$/, '') || fallback;
+            let parents: string[] = [];
+            try {
+                const plan = await planSharedNamespaces(
+                    inspect,
+                    (x) => this.inspectOrNull(x),
+                    (labels) => this.findContainersByLabels(labels),
+                    this.templateSharedModes(name),
+                );
+                if (plan.error === null) {
+                    parents = [
+                        ...new Set(
+                            Object.values(plan.modes)
+                                .filter((m) => m.startsWith('container:'))
+                                .map((m) => m.slice('container:'.length)),
+                        ),
+                    ];
+                }
+            } catch {
+                parents = [];
+            }
+            if (parents.length === 0) {
+                roots.add(name);
+                return;
+            }
+            for (const parent of parents) await climb(parent, name, depth + 1);
+        };
+        await climb(ref, ref, 0);
+        return [...roots].sort();
     }
 
     /** Every container's inspect, one call each. A container that fails is left out. */
@@ -870,6 +930,15 @@ export class RecreateService {
     private async daemonApiVersion(): Promise<string | null> {
         try {
             return (await this.docker.daemonApiVersion?.()) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** The id of an image, or null when it cannot be inspected. */
+    private async imageId(image: string): Promise<string | null> {
+        try {
+            return String((await this.docker.getImage(image).inspect()).Id ?? '') || null;
         } catch {
             return null;
         }

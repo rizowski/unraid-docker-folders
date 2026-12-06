@@ -220,4 +220,107 @@ final class RecreateDependentsTest extends TestCase
         $one = [['id' => self::A, 'name' => 'a']];
         $this->assertSame($one, orderParentsFirst($client, $one));
     }
+
+    /**
+     * A stateful fake: a recreate of X leaves `new-X` running when X ran, and
+     * kills the containers in `$dies[X]`, as stopping a PID-namespace parent does.
+     * findDependents() reports each child's state as it is at that moment.
+     */
+    private static function chain(array $tree, array $dies, array $fail = [], array $throw = []): object
+    {
+        return new class($tree, $dies, $fail, $throw) {
+            public array $events = [];
+            public array $keep = [];
+            public array $running = [];
+
+            public function __construct(private array $tree, private array $dies, private array $fail, private array $throw)
+            {
+                foreach ($tree as $parent => $kids) {
+                    $this->running[$parent] ??= true;
+                    foreach ($kids as $kid) {
+                        $this->running[$kid] = true;
+                    }
+                }
+            }
+
+            public function namespaceGroupRoot($ref): string
+            {
+                return 'group';
+            }
+
+            public function inspectContainerRaw($id)
+            {
+                return ['Id' => $id, 'State' => ['Running' => $this->running[$id] ?? false]];
+            }
+
+            public function findDependents(array $parents): array
+            {
+                $out = [];
+                foreach ($parents as $p) {
+                    $out[$p['id']] = array_map(
+                        fn($kid) => ['id' => $kid, 'name' => 'n-' . $kid, 'running' => $this->running[$kid]],
+                        $this->tree[$p['id']] ?? []
+                    );
+                }
+                return $out;
+            }
+
+            public function recreateContainer($id, array $renames = [], bool $keepImage = false)
+            {
+                $this->events[] = 'recreate ' . $id;
+                $this->keep[$id] = $keepImage;
+                if (in_array($id, $this->throw, true)) {
+                    throw new \RuntimeException('list failed ' . $id);
+                }
+                $wasRunning = $this->running[$id] ?? false;
+                foreach ($this->dies[$id] ?? [] as $dead) {
+                    $this->running[$dead] = false;
+                }
+                if (in_array($id, $this->fail, true)) {
+                    return ['success' => false, 'newId' => null, 'error' => 'boom ' . $id];
+                }
+                $this->running['new-' . $id] = $wasRunning;
+                return ['success' => true, 'newId' => 'new-' . $id, 'error' => null];
+            }
+
+            public function startContainer($id)
+            {
+                $this->events[] = 'start ' . $id;
+                $this->running[$id] = true;
+                return true;
+            }
+
+            public function getLastError()
+            {
+                return 'cannot start';
+            }
+        };
+    }
+
+    /** The scenarios the plugin's specs run too (tests/fixtures/dependents-scenarios.json). */
+    public static function scenarios(): array
+    {
+        $all = json_decode(file_get_contents(__DIR__ . '/../fixtures/dependents-scenarios.json'), true);
+        return array_combine(array_column($all, 'name'), array_map(fn($s) => [$s], $all));
+    }
+
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\DataProvider('scenarios')]
+    public function runs_the_shared_dependent_scenarios(array $scenario): void
+    {
+        $client = self::chain($scenario['tree'], $scenario['dies'], $scenario['fail'], $scenario['throw']);
+        $result = recreateOneContainer($client, 'parent', 'P');
+        $this->assertSame($scenario['success'], $result['success']);
+        $this->assertSame($scenario['events'], $client->events);
+        foreach ($scenario['keep'] as $id => $keep) {
+            $this->assertSame($keep, $client->keep[$id], "keepImage of {$id}");
+        }
+        $this->assertSame(array_column($scenario['dependents'], 'name'), array_column($result['dependents'], 'name'));
+        $this->assertSame(array_column($scenario['dependents'], 'success'), array_column($result['dependents'], 'success'));
+        foreach ($scenario['dependents'] as $i => $expected) {
+            if (isset($expected['error'])) {
+                $this->assertSame($expected['error'], $result['dependents'][$i]['error']);
+            }
+        }
+    }
 }

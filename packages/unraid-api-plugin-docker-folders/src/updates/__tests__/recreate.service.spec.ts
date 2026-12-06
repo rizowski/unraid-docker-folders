@@ -843,6 +843,32 @@ describe('RecreateService: a container that joins another one', () => {
         expect(docker.calls).toEqual([`inspect ${OLD_ID}`]);
     });
 
+    it('keeps the image a dependent runs when its tag moved, and the tag when it did not', async () => {
+        const inspect = childInspect('bridge');
+        inspect.Image = 'sha256:old';
+        const ids: Record<string, string> = { 'sha256:old': 'sha256:old', 'linuxserver/plex:latest': 'sha256:new' };
+        const run = async (keep: boolean) => {
+            const { docker, created, service } = build(inspect, {});
+            docker.client.getImage = ((ref: string) => ({ inspect: async () => ({ Id: ids[ref], Config: {} }) })) as never;
+            expect((await service.recreateContainer(OLD_ID, {}, keep)).success).toBe(true);
+            return created[0].Image;
+        };
+
+        expect(await run(true)).toBe('sha256:old');
+        expect(await run(false)).toBe('linuxserver/plex:latest');
+        ids['linuxserver/plex:latest'] = 'sha256:old';
+        expect(await run(true)).toBe('linuxserver/plex:latest');
+    });
+
+    it('does not sweep or probe for a container whose preflight fails', async () => {
+        const { docker, service } = build(childInspect('container:stale-parent-id'), {});
+
+        const result = await service.recreateContainer(OLD_ID);
+
+        expect(result.success).toBe(false);
+        expect(docker.listCalls).toEqual([]);
+    });
+
     it('takes the parent name from the Unraid template when the id is stale', async () => {
         const { created, service } = build(childInspect('container:stale-parent-id'), { vpn: { Id: PARENT_NEW, Name: '/vpn' } });
         (service as unknown as { templateSharedModes: () => unknown }).templateSharedModes = () => ({ NetworkMode: 'vpn' });
