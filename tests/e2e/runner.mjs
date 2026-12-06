@@ -21,6 +21,7 @@ const PHP_IMAGE = 'unraid-php-tests';
 const NODE_IMAGE = process.env.E2E_NODE_IMAGE || 'node:22';
 const PLUGIN_DIR = '/app/packages/unraid-api-plugin-docker-folders';
 const BACKENDS = ['php', 'plugin'];
+const PREFIX = process.env.E2E_PREFIX || 'e2e';
 const BIND_BASE = '/srv/e2e-';
 // How many times a daemon asks the registry for one failed pull before it reports the 429.
 // Docker 27 and 28 ask twice (a HEAD, then a GET). Docker 29 uses containerd, whose resolver retries
@@ -46,12 +47,12 @@ function run(cmd, args, input) {
 
 /** `docker <args>` inside the dind daemon for one Docker version. */
 function dx(v, args, input) {
-  return run('docker', ['exec', ...(input !== undefined ? ['-i'] : []), `e2e-dind-${v}`, 'docker', ...args], input);
+  return run('docker', ['exec', ...(input !== undefined ? ['-i'] : []), `${PREFIX}-dind-${v}`, 'docker', ...args], input);
 }
 
 /** A command in the dind container itself (not `docker` inside it): the daemon's own filesystem. */
 function inDind(v, args) {
-  return run('docker', ['exec', `e2e-dind-${v}`, ...args]);
+  return run('docker', ['exec', `${PREFIX}-dind-${v}`, ...args]);
 }
 
 function must(r, what) {
@@ -65,7 +66,7 @@ function must(r, what) {
  * from the host), and both read the same DFM_RETRY_SCALE.
  */
 function driver(backend, v, request) {
-  const common = ['run', '--rm', '-i', '-v', `${ROOT}:/app:ro`, '-v', `e2e-sock-${v}:/sock`, '-e', 'DFM_E2E=1', '-e', 'DFM_RETRY_SCALE=0.01'];
+  const common = ['run', '--rm', '-i', '-v', `${ROOT}:/app:ro`, '-v', `${PREFIX}-sock-${v}:/sock`, '-e', 'DFM_E2E=1', '-e', 'DFM_RETRY_SCALE=0.01'];
   const cmd = backend === 'php'
     ? [...common, '--tmpfs', '/dfmroot', '-e', 'DFM_ROOT=/dfmroot', '-e', 'DOCKER_SOCKET=/sock/docker.sock', '-w', '/app', PHP_IMAGE, 'php', 'scripts/e2e-driver.php']
     : [...common, '-e', 'DFM_DOCKER_SOCKET=/sock/docker.sock', '-w', PLUGIN_DIR, NODE_IMAGE, 'node', 'scripts/e2e-driver.mjs'];
@@ -81,7 +82,12 @@ function driver(backend, v, request) {
 // ---- setup and cleanup --------------------------------------------------
 
 function setup(v, s, made) {
-  for (const img of s.images ?? []) must(dx(v, ['tag', img.from, img.as]), `tag ${img.as}`);
+  for (const img of s.images ?? []) {
+    // `unique` builds a copy with an image id of its own, so a scenario can delete it (dropImage)
+    // without taking the fixture's tags with it.
+    if (img.unique) must(dx(v, ['build', '-q', '-t', img.as, '-'], `FROM ${img.from}\nLABEL org.e2e.unique=1\n`), `build ${img.as}`);
+    else must(dx(v, ['tag', img.from, img.as]), `tag ${img.as}`);
+  }
   for (const d of s.dirs ?? []) {
     if (!d.path.startsWith(BIND_BASE)) throw new Error(`dir ${d.path} must start with ${BIND_BASE}`);
     made.dirs.push(d.path);
@@ -105,6 +111,9 @@ function setup(v, s, made) {
       must(dx(v, ['network', 'connect', ...(extra.args ?? []), extra.network, c.name]), `connect ${c.name}`);
     }
     if (c.start !== false) must(dx(v, ['start', c.name]), `start ${c.name}`);
+    // The container's image is deleted from under it, as `docker rmi -f` does for a stopped one.
+    // Needs a `unique` image and `start: false`.
+    if (c.dropImage) must(dx(v, ['rmi', '-f', dx(v, ['inspect', '-f', '{{.Image}}', c.name]).out]), `drop image of ${c.name}`);
     for (const m of c.markers ?? []) {
       must(dx(v, ['exec', c.name, 'sh', '-c', 'printf %s "$2" > "$1"', '_', m.path, m.content]), `marker ${m.path}`);
     }

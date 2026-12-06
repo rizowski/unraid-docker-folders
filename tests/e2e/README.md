@@ -116,6 +116,11 @@ Add `tests/e2e/scenarios/<id>.json`:
 - `setup.images` tags a fixture under the name the container uses. `action.retag` points that name at a
   new build just before the action, which is what an image update looks like to the plugin.
   Bind source directories must start with `/srv/e2e-`.
+  An image with `"unique": true` is built as a copy with its own id. A container with `"start": false`
+  and `"dropImage": true` then loses that image (`docker rmi -f`), as after a clean-up of unused images.
+- `E2E_PREFIX` (read by `daemons.sh` and the runner) replaces `e2e` in the daemon, network and volume
+  names, and `E2E_SUBNET_OCTET` moves the `10.250` subnet, so two runs can share a machine.
+  The stub registry port 5099 is still shared, so run pull scenarios one at a time.
 - `action` is `recreate` (`target` is a container name) or `pull` (`image`). A pull scenario adds
   `"registry": {"script": [...]}` with rules for the stub registry, for example
   `{"status": 429, "times": 2, "match": "/manifests/", "headers": {"Retry-After": "1"}}`, and

@@ -1,0 +1,65 @@
+{
+  "id": "network-mode-container-child-image-gone-recreate",
+  "description": "A stopped child that joins a parent's network (--network container:<parent>) lost its image (docker rmi -f). The recreate cannot tell which ports the image declared, so it keeps the container's whole Config, including the image's EXPOSE port. Docker refuses a port with that network mode, so the recreate must drop it. The child is recreated on the new image and still joins the parent.",
+  "dockerVersions": [
+    27,
+    28,
+    29
+  ],
+  "setup": {
+    "images": [
+      {
+        "from": "e2e-fx/net:v1",
+        "as": "e2e/net:latest",
+        "unique": true
+      }
+    ],
+    "containers": [
+      {
+        "name": "parent",
+        "image": "e2e-fx/net:v1",
+        "args": [
+          "--hostname",
+          "e2e-shared-host"
+        ]
+      },
+      {
+        "name": "child",
+        "image": "e2e/net:latest",
+        "args": [
+          "--network",
+          "container:parent"
+        ],
+        "start": false,
+        "dropImage": true
+      }
+    ]
+  },
+  "action": {
+    "type": "recreate",
+    "target": "child",
+    "retag": [
+      {
+        "from": "e2e-fx/vol:v2",
+        "as": "e2e/net:latest"
+      }
+    ]
+  },
+  "expect": {
+    "containerNames": [
+      "child",
+      "parent"
+    ],
+    "containers": {
+      "child": {
+        "running": false,
+        "networkMode": "container:parent",
+        "recreated": true
+      },
+      "parent": {
+        "running": true,
+        "recreated": false
+      }
+    }
+  }
+}
