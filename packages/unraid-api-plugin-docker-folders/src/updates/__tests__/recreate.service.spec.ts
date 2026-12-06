@@ -797,6 +797,8 @@ describe('RecreateService: a container that joins another one', () => {
     /** `known` answers an inspect of the container the child names; the child's own id gives the child. */
     function build(inspect: Dockerode.ContainerInspectInfo, known: Record<string, Partial<Dockerode.ContainerInspectInfo>>) {
         const docker = fakeLifecycleClient(inspect);
+        // An image with no VOLUME needs no volume probe, so these cases stay about the namespace parent.
+        docker.setImageConfig({});
         const base = docker.client.inspectContainerRaw;
         docker.client.inspectContainerRaw = async (id: string) => {
             if (id in known) return known[id] as Dockerode.ContainerInspectInfo;
