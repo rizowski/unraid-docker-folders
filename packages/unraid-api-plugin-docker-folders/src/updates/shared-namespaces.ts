@@ -125,7 +125,7 @@ async function composeParentName(
     inspectRef: (ref: string) => Promise<Raw | null>,
     findByLabels: FindByLabels,
     composeConfig: ComposeConfigReader,
-    why: { text: string | null },
+    why: { text: string | null; filesHere?: boolean },
 ): Promise<string | null> {
     const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
     const project = safeProjectName(String(labels['com.docker.compose.project'] ?? ''));
@@ -160,6 +160,7 @@ async function composeParentName(
         }
         envFiles.push(file);
     }
+    why.filesHere = true;
 
     const config = await composeConfig({ project, workingDir, files, envFiles });
     if (config === null) {
@@ -173,14 +174,24 @@ async function composeParentName(
     if (value.startsWith('service:')) {
         const target = value.slice('service:'.length);
         if (target === '') return null;
-        const found = (
+        const others = (
             await findByLabels({ 'com.docker.compose.project': project, 'com.docker.compose.service': target })
-        ).filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '' && !c.oneoff);
-        return found.length === 1 ? found[0].name : null;
+        ).filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '');
+        const found = others.filter((c) => !c.oneoff);
+        if (found.length === 1) return found[0].name;
+        why.text =
+            found.length > 1
+                ? `service ${target} has ${found.length} containers`
+                : others.length > 0
+                  ? `service ${target} has only a one-off container`
+                  : `service ${target} has no container`;
+        return null;
     }
     if (value.startsWith('container:')) {
-        const parent = await inspectRef(value.slice('container:'.length));
+        const named = value.slice('container:'.length);
+        const parent = await inspectRef(named);
         if (parent && (parent.Id ?? '') !== selfId) return trimSlashes(parent.Name) || null;
+        why.text = `container ${named} does not exist`;
     }
     return null;
 }
@@ -231,7 +242,7 @@ export async function planSharedNamespaces(
                 name = trimSlashes(fromTemplate.Name) || null;
             }
         }
-        const why: { text: string | null } = { text: null };
+        const why: { text: string | null; filesHere?: boolean } = { text: null };
         const fromCompose = name === null;
         name ??= await composeParentName(inspect, field, inspectRef, findByLabels, readOnce, why);
         if (name === null) {
@@ -239,16 +250,18 @@ export async function planSharedNamespaces(
             const reason = why.text === null ? '' : ` (${why.text})`;
             const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
             const stack = safeProjectName(String(labels['com.docker.compose.project'] ?? ''));
-            const fix =
-                stack !== null && String(labels['com.docker.compose.service'] ?? '') !== ''
+            const isCompose = stack !== null && String(labels['com.docker.compose.service'] ?? '') !== '';
+            const fix = isCompose
+                ? why.filesHere
                     ? `Run \`docker compose up -d\` for the stack ${stack} instead`
-                    : "Recreate this container from its template with the parent's name instead of its id";
+                    : `Recreate the stack ${stack} from the tool that manages it instead`
+                : "Recreate this container from its template with the parent's name instead of its id";
             return {
                 modes: {},
                 error: `${field} joins container ${shown}, which no longer exists, and its replacement cannot be found${reason}. Nothing was changed. ${fix}`,
             };
         }
-        if (fromCompose) log(`Shared namespaces: ${field} of ${trimSlashes(inspect.Name)} now joins ${name}, chosen through docker compose config`);
+        if (fromCompose) log(`Shared namespaces: ${field} of ${trimSlashes(inspect.Name)} will join ${name}, chosen through docker compose config`);
         modes[field] = `container:${name}`;
     }
     return { modes, error: null };

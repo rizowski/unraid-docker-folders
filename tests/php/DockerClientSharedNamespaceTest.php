@@ -249,7 +249,7 @@ final class DockerClientSharedNamespaceTest extends TestCase
     #[Test]
     public function externalContainerModeNeverMovesToADependsOnService(): void
     {
-        // network_mode: container:ext, depends_on: db, db recreated later than the child.
+        // network_mode: container:ext, depends_on: db. The db service has a container, but it is not the one named.
         $plan = $this->plan(
             $this->composeChild('NetworkMode', ['com.docker.compose.depends_on' => 'db:service_started:false']),
             ['services' => ['app' => ['network_mode' => 'container:ext']]],
@@ -476,6 +476,64 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $this->assertSame([], $calls);
         $this->assertSame([], $plan['modes']);
         $this->assertStringContainsString('Compose files are not on this host', (string) $plan['error']);
+        $this->assertStringContainsString('Recreate the stack stack from the tool that manages it', (string) $plan['error']);
+        $this->assertStringNotContainsString('docker compose up -d', (string) $plan['error']);
+    }
+
+    /** @return array{0: ?string, 1: array} reason text and plan for a service:vpn child */
+    private function refusedWithVpn(array $containers): array
+    {
+        $plan = $this->plan($this->composeChild(), ['services' => ['app' => ['network_mode' => 'service:vpn']]], ['vpn' => $containers]);
+        return [(string) $plan['error'], $plan];
+    }
+
+    #[Test]
+    public function aServiceWithNoContainerBlamesTheService(): void
+    {
+        [$error] = $this->refusedWithVpn([]);
+        $this->assertStringContainsString('(service vpn has no container)', $error);
+        $this->assertStringNotContainsString('no usable', $error);
+        $this->assertStringContainsString('Run `docker compose up -d` for the stack stack', $error);
+    }
+
+    #[Test]
+    public function aServiceWithSeveralContainersSaysHowMany(): void
+    {
+        [$error] = $this->refusedWithVpn([['id' => 'b1', 'name' => 'stack-vpn-1'], ['id' => 'b2', 'name' => 'stack-vpn-2']]);
+        $this->assertStringContainsString('(service vpn has 2 containers)', $error);
+    }
+
+    #[Test]
+    public function aServiceWithOnlyAOneOffContainerSaysSo(): void
+    {
+        [$error] = $this->refusedWithVpn([['id' => 'x1', 'name' => 'stack-vpn-run-1', 'oneoff' => true]]);
+        $this->assertStringContainsString('(service vpn has only a one-off container)', $error);
+    }
+
+    #[Test]
+    public function aContainerModeThatDoesNotExistNamesTheContainer(): void
+    {
+        $plan = $this->plan($this->composeChild(), ['services' => ['app' => ['network_mode' => 'container:ext']]]);
+        $this->assertStringContainsString('(container ext does not exist)', (string) $plan['error']);
+    }
+
+    #[Test]
+    public function theChosenParentIsLoggedWhenALoggerIsGiven(): void
+    {
+        $lines = [];
+        $plan = DockerClient::planSharedNamespaces(
+            $this->composeChild(),
+            self::inspectOf([]),
+            self::finder(['vpn' => self::svc('stack-vpn-1')]),
+            [],
+            self::composeSays(['services' => ['app' => ['network_mode' => 'service:vpn']]]),
+            function (string $m) use (&$lines): void {
+                $lines[] = $m;
+            }
+        );
+        $this->assertNull($plan['error']);
+        $this->assertCount(1, $lines);
+        $this->assertStringContainsString('will join stack-vpn-1', $lines[0]);
     }
 
     #[Test]

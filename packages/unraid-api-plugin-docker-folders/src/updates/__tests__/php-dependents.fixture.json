@@ -316,7 +316,7 @@
             ]
         },
         {
-            "name": "compose: service:vpn with depends_on db, db newer, resolves to vpn",
+            "name": "compose: service:vpn with depends_on db, still resolves to vpn",
             "inspect": {
                 "Id": "cccc",
                 "Config": {
@@ -405,7 +405,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (container ext does not exist). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [],
             "composeAsked": [
@@ -621,7 +621,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (service vpn has 2 containers). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -670,7 +670,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (service vpn has no container). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -724,7 +724,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (service vpn has no container). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -917,7 +917,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -956,7 +956,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -995,7 +995,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1204,7 +1204,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (docker compose config for project stack gives app no usable network_mode parent). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (service vpn has only a one-off container). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
             },
             "labelsAsked": [
                 {
@@ -1380,7 +1380,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1420,7 +1420,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (an env file the stack was started with is not on this host). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []
@@ -1459,7 +1459,7 @@
             },
             "expected": {
                 "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Run `docker compose up -d` for the stack stack instead"
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found (the stack's Compose files are not on this host; a stack managed from inside another container keeps them there). Nothing was changed. Recreate the stack stack from the tool that manages it instead"
             },
             "labelsAsked": [],
             "composeAsked": []

@@ -2779,9 +2779,11 @@ class DockerClient
    *        the decoded `docker compose config --format json`, null on any failure.
    *        Defaults to runComposeConfig(). Receives only normalized absolute paths.
    *        Called at most once per plan: every field reads the same answer.
+   * @param callable|null $log fn(string $message): void, told which parent a Compose child will join.
+   *        Only the real recreate path passes one.
    * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
    */
-  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = [], ?callable $composeConfig = null): array
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = [], ?callable $composeConfig = null, ?callable $log = null): array
   {
     $modes = [];
     $hostConfig = $inspect['HostConfig'] ?? [];
@@ -2822,20 +2824,24 @@ class DockerClient
         }
       }
       $why = null;
+      $filesHere = false;
       $fromCompose = $name === null;
-      $name ??= self::composeParentName($inspect, $field, $inspectRef, $findByLabels, $readConfig, $why);
+      $name ??= self::composeParentName($inspect, $field, $inspectRef, $findByLabels, $readConfig, $why, $filesHere);
       if ($name === null) {
         $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
         $reason = $why === null ? '' : " ({$why})";
         $labels = $inspect['Config']['Labels'] ?? [];
         $stack = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
-        $fix = $stack !== null && ($labels['com.docker.compose.service'] ?? '') !== ''
-          ? "Run `docker compose up -d` for the stack {$stack} instead"
+        $isCompose = $stack !== null && ($labels['com.docker.compose.service'] ?? '') !== '';
+        $fix = $isCompose
+          ? ($filesHere
+            ? "Run `docker compose up -d` for the stack {$stack} instead"
+            : "Recreate the stack {$stack} from the tool that manages it instead")
           : "Recreate this container from its template with the parent's name instead of its id";
         return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found{$reason}. Nothing was changed. {$fix}"];
       }
-      if ($fromCompose) {
-        error_log("Shared namespaces: {$field} of " . ltrim((string) ($inspect['Name'] ?? ''), '/') . " now joins {$name}, chosen through docker compose config");
+      if ($fromCompose && $log !== null) {
+        $log("Shared namespaces: {$field} of " . ltrim((string) ($inspect['Name'] ?? ''), '/') . " will join {$name}, chosen through docker compose config");
       }
       $modes[$field] = 'container:' . $name;
     }
@@ -2898,8 +2904,9 @@ class DockerClient
    * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'oneoff'?]
    * @param callable $composeConfig fn(string $project, string $workingDir, string[] $files, string[] $envFiles): ?array
    * @param string|null $why set to the reason when the answer is null and a label is the cause
+   * @param bool $filesHere set true once every Compose file and env file is found on this host
    */
-  private static function composeParentName(array $inspect, string $field, callable $inspectRef, callable $findByLabels, callable $composeConfig, ?string &$why = null): ?string
+  private static function composeParentName(array $inspect, string $field, callable $inspectRef, callable $findByLabels, callable $composeConfig, ?string &$why = null, bool &$filesHere = false): ?string
   {
     $labels = $inspect['Config']['Labels'] ?? [];
     $project = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
@@ -2939,6 +2946,7 @@ class DockerClient
       }
       $envFiles[] = $file;
     }
+    $filesHere = true;
 
     $config = $composeConfig($project, $workingDir, $files, $envFiles);
     if (!is_array($config)) {
@@ -2957,18 +2965,31 @@ class DockerClient
         return null;
       }
       $found = [];
+      $oneOff = 0;
       foreach ($findByLabels(['com.docker.compose.project' => $project, 'com.docker.compose.service' => $target]) as $c) {
-        if (($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== '' && empty($c['oneoff'])) {
+        if (($c['id'] ?? '') === $selfId || ($c['name'] ?? '') === '') {
+          continue;
+        }
+        if (empty($c['oneoff'])) {
           $found[] = $c['name'];
+        } else {
+          $oneOff++;
         }
       }
-      return count($found) === 1 ? $found[0] : null;
+      if (count($found) === 1) {
+        return $found[0];
+      }
+      $why = count($found) > 1 ? "service {$target} has " . count($found) . ' containers'
+        : ($oneOff > 0 ? "service {$target} has only a one-off container" : "service {$target} has no container");
+      return null;
     }
     if (strpos($value, 'container:') === 0) {
-      $parent = $inspectRef(substr($value, strlen('container:')));
+      $named = substr($value, strlen('container:'));
+      $parent = $inspectRef($named);
       if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
         return ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
       }
+      $why = "container {$named} does not exist";
     }
     return null;
   }
@@ -3147,7 +3168,9 @@ class DockerClient
       $inspect,
       fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
       fn($labels) => $this->findContainersByLabels($labels),
-      self::templateSharedModes($containerName)
+      self::templateSharedModes($containerName),
+      null,
+      fn(string $message) => error_log($message)
     );
     if ($shared['error'] !== null) {
       $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];

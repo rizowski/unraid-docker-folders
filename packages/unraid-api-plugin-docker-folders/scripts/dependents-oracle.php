@@ -132,7 +132,7 @@ $cl = fn(array $extra = []) => $extra + [
 $svcVpn = [['id' => $P, 'name' => 'stack-vpn-1']];
 $cfg = fn(string $key, string $value) => ['services' => ['app' => [$key => $value]]];
 $addPlan('compose: service:vpn with depends_on vpn resolves', $child($stale, $cl()), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
-$addPlan('compose: service:vpn with depends_on db, db newer, resolves to vpn', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
+$addPlan('compose: service:vpn with depends_on db, still resolves to vpn', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], $svcVpn, [], $cfg('network_mode', 'service:vpn'));
 $addPlan('compose: container:ext with depends_on db is refused', $child($stale, $cl(['com.docker.compose.depends_on' => 'db:service_started:false'])), [], [['id' => $P, 'name' => 'stack-db-1']], [], $cfg('network_mode', 'container:ext'));
 $addPlan('compose: container:ext that exists resolves', $child($stale, $cl()), ['ext' => ['Id' => $B, 'Name' => '/ext']], [], [], $cfg('network_mode', 'container:ext'));
 $addPlan('compose: ipc service:vpn resolves', $child(['IpcMode' => 'container:' . $A], $cl()), [], $svcVpn, [], $cfg('ipc', 'service:vpn'));
