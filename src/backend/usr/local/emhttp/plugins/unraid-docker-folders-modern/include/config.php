@@ -712,6 +712,7 @@ function planDependents(array $top, array $inspects): array
       'parent' => $nameOf[$parentsOf[$cid][0]] ?? '',
       'running' => $running[$cid] === true,
       'imageId' => $imageOf[$cid] ?? '',
+      'parents' => $parentsOf[$cid],
     ];
   }
   return $order;
@@ -761,6 +762,12 @@ function recreateWithDependents($dockerClient, $name, $id)
   }
   $renames = [$topId => $name];
   foreach ($plan as $dep) {
+    // None of its parents was recreated (each failed, or sits under one that did):
+    // its own update, if due, is still to come, so it is not listed here.
+    if (array_intersect_key(array_flip($dep['parents']), $renames) === []) {
+      restartIfDied($dockerClient, $dep);
+      continue;
+    }
     $result['dependents'][] = recreateDependent($dockerClient, $dep, $renames);
   }
   return $result;

@@ -36,6 +36,8 @@ export interface PlannedDependent {
     running: boolean;
     /** The id of the image it ran before. */
     imageId: string;
+    /** The old ids of every parent it joins within the set, the top container included. */
+    parents: string[];
 }
 
 const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -78,6 +80,7 @@ export function planDependents(top: { id: string; name: string }, inspects: Raw[
             parent: nameOf.get((parentsOf.get(next.id) ?? [])[0]) ?? '',
             running: running.get(next.id) === true,
             imageId: imageOf.get(next.id) ?? '',
+            parents: parentsOf.get(next.id) ?? [],
         });
     }
     return order;
@@ -108,6 +111,8 @@ async function startIfDied(recreate: DependentsClient, dep: PlannedDependent, id
  * rest; it is listed in `dependents` with its old id, so a batch that also
  * targets it skips it. When this recreate fails, the dependents that ran
  * before are started again: a PID-namespace child dies with its parent's stop.
+ * A dependent none of whose parents was recreated is not recreated and not
+ * listed: it is started again if it died, and its own update still counts.
  */
 export async function recreateWithDependents(
     recreate: DependentsClient,
@@ -148,7 +153,15 @@ export async function recreateWithDependents(
         });
     }
     const renames: Record<string, string> = { [topId]: name };
-    for (const dep of plan) dependents.push(await recreateDependent(recreate, log, dep, renames));
+    for (const dep of plan) {
+        // None of its parents was recreated (each failed, or sits under one that did):
+        // its own update, if due, is still to come, so it is not listed here.
+        if (!dep.parents.some((parentId) => parentId in renames)) {
+            await restartIfDied(recreate, log, dep);
+            continue;
+        }
+        dependents.push(await recreateDependent(recreate, log, dep, renames));
+    }
     return { ...result, dependents };
 }
 
