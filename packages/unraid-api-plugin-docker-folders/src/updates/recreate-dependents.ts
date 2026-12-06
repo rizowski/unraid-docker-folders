@@ -156,8 +156,9 @@ export async function recreateWithDependents(
 async function restartIfDied(recreate: DependentsClient, log: (line: string) => void, dep: PlannedDependent): Promise<void> {
     let error: string | null;
     try {
-        // A failed inspect counts as not running: the start is harmless on a running container.
-        error = await startIfDied(recreate, dep, dep.id, await recreate.inspectOrNull(dep.id));
+        const now = await recreate.inspectOrNull(dep.id);
+        if (!now) return; // still the old container, or gone: nothing to start
+        error = await startIfDied(recreate, dep, dep.id, now);
     } catch (e) {
         error = errorMessage(e);
     }

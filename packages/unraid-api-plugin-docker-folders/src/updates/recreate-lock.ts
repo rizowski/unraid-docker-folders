@@ -35,8 +35,8 @@ export class KeyedMutex {
         this.tails.set(key, tail);
 
         if (prev) {
-            const started = Date.now();
-            const seconds = () => Math.round((Date.now() - started) / 1000);
+            const started = performance.now();
+            const seconds = () => Math.round((performance.now() - started) / 1000);
             onWait?.(0);
             const beat = onWait ? setInterval(() => onWait(seconds()), heartbeatMs) : null;
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,7 +44,7 @@ export class KeyedMutex {
             try {
                 for (;;) {
                     const seen = this.finishedAt.get(key) ?? 0;
-                    const left = timeoutMs - (Date.now() - Math.max(started, seen));
+                    const left = timeoutMs - (performance.now() - Math.max(started, seen));
                     const timedOut = new Promise<'timeout'>((resolve) => {
                         timer = setTimeout(() => resolve('timeout'), Math.max(0, left));
                     });
@@ -72,7 +72,7 @@ export class KeyedMutex {
     }
 
     private finish(key: string, tail: Promise<void>, release: () => void): void {
-        this.finishedAt.set(key, Date.now());
+        this.finishedAt.set(key, performance.now());
         release();
         if (this.tails.get(key) === tail) this.tails.delete(key);
     }

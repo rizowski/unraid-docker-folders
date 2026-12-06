@@ -95,13 +95,15 @@ final class RecreateLockTest extends TestCase
     public function a_waiter_gets_the_lock_before_a_holder_that_retakes_it_at_once(): void
     {
         $config = realpath(__DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php');
-        $holder = 'require_once $argv[1]; withRecreateLock(function () { echo "held\n"; fgets(STDIN); }, null, $argv[2]);'
-            . ' withRecreateLock(function () { echo microtime(true); }, null, $argv[2]);';
-        $waiter = 'require_once $argv[1]; withRecreateLock(function () { echo microtime(true); }, function () { echo "waiting\n"; }, $argv[2]);';
+        $holder = 'require_once $argv[1]; withRecreateLock(function () { echo "held\n"; fgets(STDIN); }, null, $argv[2], 600, (int) $argv[3]);'
+            . ' withRecreateLock(function () { echo microtime(true); }, null, $argv[2], 600, (int) $argv[3]);';
+        $waiter = 'require_once $argv[1]; withRecreateLock(function () { echo microtime(true); }, function () { echo "waiting\n"; }, $argv[2], 600, (int) $argv[3]);';
+        // A small poll interval makes the pause (3 polls) short and the waiter's lead wide.
+        $poll = 20000;
         $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $h = proc_open([PHP_BINARY, '-r', $holder, $config, $this->dir], $spec, $hp);
+        $h = proc_open([PHP_BINARY, '-r', $holder, $config, $this->dir, $poll], $spec, $hp);
         $this->assertSame("held\n", fgets($hp[1]));
-        $w = proc_open([PHP_BINARY, '-r', $waiter, $config, $this->dir], $spec, $wp);
+        $w = proc_open([PHP_BINARY, '-r', $waiter, $config, $this->dir, $poll], $spec, $wp);
         try {
             $this->assertSame("waiting\n", fgets($wp[1]), 'the waiter found the lock busy');
             fwrite($hp[0], "go\n");

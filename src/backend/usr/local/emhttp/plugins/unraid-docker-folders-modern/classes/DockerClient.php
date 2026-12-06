@@ -1704,13 +1704,13 @@ class DockerClient
    * @param string[] $ids
    * @return array id => inspect payload, or null for one that failed
    */
-  public function inspectMany(array $ids, &$status = [])
+  public function inspectMany(array $ids)
   {
     $requests = [];
     foreach ($ids as $id) {
       $requests[$id] = '/containers/' . rawurlencode($id) . '/json';
     }
-    return $this->requestMulti($requests, $status);
+    return $this->requestMulti($requests);
   }
 
   /**
@@ -2889,7 +2889,8 @@ class DockerClient
   }
 
   /**
-   * Every container's inspect, one call each. A container that fails is left out.
+   * Every container's inspect, one call each. A container whose inspect fails
+   * is left out. Throws when the list cannot be read.
    *
    * @throws \RuntimeException when the container list cannot be read
    */
@@ -2900,14 +2901,7 @@ class DockerClient
       throw new \RuntimeException($this->getLastError() ?: 'Could not list containers');
     }
     $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $list));
-    $inspects = $this->inspectMany(array_values($ids), $status);
-    foreach ($inspects as $id => $inspect) {
-      // A container removed between the list and its inspect (404) is gone: leave it out.
-      if ($inspect === null && ($status[$id] ?? 0) !== 404) {
-        throw new \RuntimeException('Could not inspect container ' . substr((string) $id, 0, 12) . ' (HTTP ' . ($status[$id] ?? 0) . ')');
-      }
-    }
-    return array_values(array_filter($inspects));
+    return array_values(array_filter($this->inspectMany(array_values($ids))));
   }
 
   /**

@@ -861,25 +861,3 @@ describe('RecreateService: a container that joins another one', () => {
         expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:vpn');
     });
 });
-
-describe('RecreateService.inspectAll', () => {
-    function build(failures: Record<string, unknown>) {
-        const docker = fakeLifecycleClient(runningInspect());
-        docker.client.listContainers = async () => [{ Id: 'a' }, { Id: 'b' }] as never;
-        docker.client.inspectContainerRaw = async (id: string) => {
-            if (id in failures) throw failures[id];
-            return { Id: id } as Dockerode.ContainerInspectInfo;
-        };
-        return new RecreateService(docker.client);
-    }
-
-    it('leaves out a container removed since the list (404)', async () => {
-        const service = build({ b: Object.assign(new Error('gone'), { statusCode: 404 }) });
-        expect((await service.inspectAll()).map((i) => i.Id)).toEqual(['a']);
-    });
-
-    it('throws when an inspect fails any other way, so a dependent is never skipped unseen', async () => {
-        const service = build({ b: Object.assign(new Error('daemon busy'), { statusCode: 500 }) });
-        await expect(service.inspectAll()).rejects.toThrow('daemon busy');
-    });
-});

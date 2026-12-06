@@ -219,41 +219,6 @@ describe('dependentImageNote', () => {
     });
 });
 
-describe('recreateWithDependents: a parent whose recreate fails', () => {
-    function build(startFails: boolean) {
-        const started: string[] = [];
-        const logged: string[] = [];
-        const client = {
-            // The dependent cannot be inspected: no proof it still runs.
-            inspectOrNull: async (id: string) => (id === 'A' ? null : { Id: id, Name: '/parent', State: { Running: true } }) as never,
-            inspectAll: async () =>
-                [
-                    { Id: 'P', Name: '/parent', State: { Running: true } },
-                    { Id: 'A', Name: '/ran', HostConfig: { NetworkMode: 'container:P' }, State: { Running: true } },
-                ] as never,
-            recreateContainer: async () => ({ success: false, newId: null, error: 'boom' }),
-            startContainer: async (id: string) => {
-                started.push(id);
-                if (startFails) throw new Error('cannot start');
-            },
-        };
-        return { client, started, logged };
-    }
-
-    it('starts a dependent that ran before even when its inspect fails', async () => {
-        const { client, started, logged } = build(false);
-        await recreateWithDependents(client, (l) => logged.push(l), 'parent', 'P');
-        expect(started).toEqual(['A']);
-        expect(logged.some((l) => l.includes('WARN'))).toBe(false);
-    });
-
-    it('logs a RECREATE WARN when that start fails', async () => {
-        const { client, logged } = build(true);
-        await recreateWithDependents(client, (l) => logged.push(l), 'parent', 'P');
-        expect(logged.some((l) => l.startsWith('RECREATE WARN ran') && l.includes('cannot start'))).toBe(true);
-    });
-});
-
 describe('dependentFailureMessage', () => {
     it('names a dependent that was not recreated', () => {
         const dep = { id: 'A', name: 'child', parent: 'parent', recreated: false, success: false, error: 'boom' };

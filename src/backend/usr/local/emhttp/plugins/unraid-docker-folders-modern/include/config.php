@@ -518,8 +518,8 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
   return ['targets' => $targets, 'missing' => $missing];
 }
 
-/** Longer than a waiter's 200ms poll, so a waiter always gets a look in between two holds by one process. */
-const RECREATE_LOCK_PAUSE_SECS = 0.3;
+/** How often a waiter polls the recreate lock, in microseconds. */
+const RECREATE_LOCK_POLL_MICROS = 200000;
 
 /**
  * Recreate one container on its image's current build, and every container
@@ -577,14 +577,14 @@ function recreateLockDir()
  * @return resource the open handle; fclose() it to release
  * @throws \RuntimeException when one holder keeps the lock for $timeout seconds
  */
-function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $heartbeat = 15, $pollMicros = 200000)
+function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $heartbeat = 15, $pollMicros = RECREATE_LOCK_POLL_MICROS)
 {
   $fh = fopen($path, 'c');
   if ($fh === false) {
     throw new \RuntimeException("Cannot open the recreate lock {$path}");
   }
   try {
-    $first = $holderSince = microtime(true);
+    $first = $holderSince = hrtime(true) / 1e9; // monotonic: a clock step cannot fake a timeout
     $lastBeat = null;
     $holder = null;
     while (true) {
@@ -594,7 +594,7 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
         fflush($fh);
         return $fh;
       }
-      $now = microtime(true);
+      $now = hrtime(true) / 1e9;
       $seen = (string) @file_get_contents($path);
       if ($seen !== $holder) {
         $holder = $seen; // the holder changed: the queue moves
@@ -621,26 +621,29 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
  *
  * A process that releases the lock and takes it again at once (pull.php
  * recreating several containers) would beat a waiter that only polls every
- * 200ms. So it first pauses until RECREATE_LOCK_PAUSE_SECS have passed since it
- * last released, which gives every waiter a poll in between.
+ * $pollMicros. So it first pauses until 3 poll intervals have passed since it
+ * last released, which gives every waiter a poll in between. The pause happens
+ * on any repeat take in one process, even when no one waits: that costs about
+ * 0.6s per extra container in a batch, accepted to keep the lock simple.
  *
  * @param callable|null $onWait fn(int $secondsWaited)
  * @param string|null $lockDir test hook
+ * @param int $pollMicros waiter poll interval; the pause is 3 times this
  * @throws \RuntimeException on timeout
  */
-function withRecreateLock(callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600)
+function withRecreateLock(callable $fn, ?callable $onWait = null, $lockDir = null, $timeout = 600, $pollMicros = RECREATE_LOCK_POLL_MICROS)
 {
   static $releasedAt = 0.0;
-  $rest = $releasedAt + RECREATE_LOCK_PAUSE_SECS - microtime(true);
+  $rest = $releasedAt + 3 * $pollMicros / 1e6 - hrtime(true) / 1e9;
   if ($rest > 0) {
     usleep((int) ($rest * 1e6));
   }
-  $fh = acquireRecreateLock(($lockDir ?? recreateLockDir()) . '/' . PLUGIN_NAME . '.recreate.lock', $onWait, $timeout);
+  $fh = acquireRecreateLock(($lockDir ?? recreateLockDir()) . '/' . PLUGIN_NAME . '.recreate.lock', $onWait, $timeout, 15, $pollMicros);
   try {
     return $fn();
   } finally {
     fclose($fh);
-    $releasedAt = microtime(true);
+    $releasedAt = hrtime(true) / 1e9;
   }
 }
 
@@ -779,8 +782,11 @@ function startIfDied($dockerClient, array $dep, $id, $now): ?string
 /** Start a dependent that ran before and died, after a recreate that did not replace it. Best effort. */
 function restartIfDied($dockerClient, array $dep): void
 {
-  // A failed inspect counts as not running: the start is harmless on a running container.
-  $error = startIfDied($dockerClient, $dep, $dep['id'], $dockerClient->inspectContainerRaw($dep['id']));
+  $now = $dockerClient->inspectContainerRaw($dep['id']);
+  if (!is_array($now)) {
+    return; // still the old container, or gone: nothing to start
+  }
+  $error = startIfDied($dockerClient, $dep, $dep['id'], $now);
   if ($error !== null) {
     logUpdate("RECREATE WARN {$dep['name']} ran before its parent's recreate failed and could not be started again: {$error}");
   }

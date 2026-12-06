@@ -201,51 +201,6 @@ final class RecreateDependentsTest extends TestCase
         $client->inspectAll();
     }
 
-    /** A DockerClient whose list holds a and b, and whose inspect of b answers with $statusOfB. */
-    private static function listedClient(int $statusOfB): DockerClient
-    {
-        return new class($statusOfB) extends DockerClient {
-            public function __construct(private int $statusOfB)
-            {
-            }
-
-            public function listContainersRaw()
-            {
-                return [['Id' => 'a'], ['Id' => 'b']];
-            }
-
-            public function inspectMany(array $ids, &$status = [])
-            {
-                $status = ['a' => 200, 'b' => $this->statusOfB];
-                return ['a' => ['Id' => 'a'], 'b' => null];
-            }
-        };
-    }
-
-    #[Test]
-    public function inspect_all_leaves_out_a_container_removed_since_the_list(): void
-    {
-        $this->assertSame([['Id' => 'a']], self::listedClient(404)->inspectAll());
-    }
-
-    #[Test]
-    public function inspect_all_throws_when_an_inspect_fails_any_other_way(): void
-    {
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('HTTP 500');
-        self::listedClient(500)->inspectAll();
-    }
-
-    #[Test]
-    public function starts_a_dependent_that_ran_when_the_parent_recreate_fails_and_its_inspect_fails(): void
-    {
-        $client = self::client([self::P => [self::dep(self::A, 'pidchild'), self::dep(self::B, 'quiet', false)]], [self::P]);
-        $client->missing = [self::A, self::B];
-        $result = recreateOneContainer($client, 'parent', self::P);
-        $this->assertFalse($result['success']);
-        $this->assertSame([self::A], $client->started);
-    }
-
     #[Test]
     public function a_failed_lookup_of_the_dependents_gets_its_own_message_not_a_blank_name(): void
     {
