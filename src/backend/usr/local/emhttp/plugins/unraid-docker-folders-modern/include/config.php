@@ -529,7 +529,8 @@ function selectRecreateTargets(array $containers, $image, $onlyContainerIds)
  * the dead id. A dependent that fails rolls back on its own and does not
  * change this result: the parent is updated either way, and the failure is
  * listed in `dependents`, with the id the dependent had, so a batch that also
- * targets it can skip it instead of recreating it twice.
+ * targets it can skip it: a second try without the parent's renames would only
+ * give a second, misleading error.
  *
  * @param array $parentRenames old id => name of the parents recreated above this one
  * @return array DockerClient::recreateContainer()'s result, error always set on
@@ -592,7 +593,7 @@ function acquireRecreateLock($path, ?callable $onWait = null, $timeout = 600, $h
     $now = microtime(true);
     if ($now - $start >= $timeout) {
       fclose($fh);
-      throw new \RuntimeException("Gave up after {$timeout}s waiting for another update of the same containers to finish");
+      throw new \RuntimeException('Gave up after ' . round($timeout) . 's waiting for another update of the same containers to finish');
     }
     if ($onWait !== null && ($lastBeat === null || $now - $lastBeat >= $heartbeat)) {
       $lastBeat = $now;
@@ -728,19 +729,27 @@ function restartDiedDependents($dockerClient, array $nodes)
  * recreateOneContainer() without the group lock: the caller holds it.
  *
  * @param array|null $node captureDependentTree() of this container, read before
- *   anything above it was recreated. Read here when null.
+ *   anything above it was recreated. Read here when null, which also makes this
+ *   the top of the tree: it finishes with the dependents no parent reached.
  * @param bool $startAfter the container ran before its parent's recreate, so
  *   start it again when the recreate left it stopped, before its own
  *   dependents are recreated on it
  * @param array $ctx shared by the whole tree: `renames` (old id => name of
- *   every container recreated) and `tried`. A container under two parents is
- *   recreated by the last of them to finish, with both renamed.
+ *   every container recreated), `tried` and `nodes` (old id => node). A
+ *   container under two parents is recreated once every parent has been tried,
+ *   with the renames of those that succeeded: a parent that failed rolled back
+ *   and keeps its old id, which still exists.
  */
 function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?array $node = null, bool $startAfter = false, array &$ctx = [])
 {
+  $isTop = $node === null;
   $node ??= captureDependentTree($dockerClient, $name, $id);
   $ctx['renames'] ??= [];
   $ctx['tried'][$node['id']] = true;
+  if ($isTop) {
+    $ctx['nodes'] = [];
+    collectTreeNodes($node, $ctx['nodes']);
+  }
 
   logUpdate("RECREATE Starting recreate for {$name} ({$id})");
   $result = $dockerClient->recreateContainer($id, $parentRenames);
@@ -751,7 +760,6 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     // The rollback restarted this container, but one that shares its PID
     // namespace died with it.
     restartDiedDependents($dockerClient, $node['children']);
-    $ctx['failed'][$node['id']] = $name;
     return $result;
   }
   logUpdate("RECREATE OK {$name} -> new ID {$result['newId']}");
@@ -779,80 +787,130 @@ function recreateGroupMember($dockerClient, $name, $id, array $parentRenames, ?a
     $result['dependents'][] = ['id' => '', 'name' => '', 'parent' => $name, 'success' => false, 'error' => 'Could not look for containers that depend on it: ' . $node['lookupError']];
   }
   foreach ($node['children'] as $child) {
-    if (isset($ctx['tried'][$child['id']])) {
-      continue; // recreated, or failed, under another of its parents
+    if (dependentReady($child, $ctx)) {
+      array_push($result['dependents'], ...recreateDependent($dockerClient, $child, $name, $parentRenames, $ctx));
     }
-    foreach ($child['parents'] as $parentId) {
-      if (!isset($ctx['renames'][$parentId])) {
-        continue 2; // a parent is still to come: the last one recreates it
+  }
+  if ($isTop) {
+    // A container under several parents waits for all of them. When the last
+    // to finish failed, or sits under one that failed, nothing above reached
+    // it: recreate it here, with the renames that succeeded.
+    do {
+      $progress = false;
+      foreach ($ctx['nodes'] as $pending) {
+        if (!dependentReady($pending, $ctx)) {
+          continue;
+        }
+        $viaId = array_values(array_filter($pending['parents'], fn($pid) => isset($ctx['renames'][$pid])))[0];
+        array_push($result['dependents'], ...recreateDependent($dockerClient, $pending, $ctx['renames'][$viaId], $parentRenames, $ctx));
+        $progress = true;
       }
+    } while ($progress);
+  }
+  return $result;
+}
+
+/** Every node of a dependent tree once, by old id. */
+function collectTreeNodes(array $node, array &$nodes): void
+{
+  $nodes[$node['id']] = $node;
+  foreach ($node['children'] as $child) {
+    if (!isset($nodes[$child['id']])) {
+      collectTreeNodes($child, $nodes);
     }
-    logUpdate("RECREATE Dependent {$child['name']} of {$name} (" . ($child['running'] ? 'running' : 'stopped') . ')');
-    try {
-      $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], $ctx['renames'] + $parentRenames, $child, $child['running'] === true, $ctx);
-    } catch (\Throwable $e) {
-      logUpdate("RECREATE FAIL {$child['name']}: {$e->getMessage()}");
-      $sub = ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
-      restartDiedDependents($dockerClient, [$child]);
-      $ctx['failed'][$child['id']] = $child['name'];
+  }
+}
+
+/**
+ * Whether the dependent `$child` is to be recreated now: not tried yet, one of
+ * its parents was recreated, and every parent is settled.
+ */
+function dependentReady(array $child, array $ctx): bool
+{
+  if (isset($ctx['tried'][$child['id']])) {
+    return false; // recreated, or failed, under another of its parents
+  }
+  $viaRecreated = false;
+  foreach ($child['parents'] as $parentId) {
+    $viaRecreated = $viaRecreated || isset($ctx['renames'][$parentId]);
+    if (!parentSettled($parentId, $ctx)) {
+      return false; // a parent is still to come: the last one recreates it
     }
-    $result['dependents'][] = [
+  }
+  return $viaRecreated;
+}
+
+/**
+ * A parent is settled when it was tried (it succeeded or rolled back), or when
+ * it never will be: no parent of it was recreated, and each of those is
+ * settled. That covers the subtree of a failed container.
+ */
+function parentSettled(string $id, array $ctx): bool
+{
+  if (isset($ctx['tried'][$id])) {
+    return true;
+  }
+  $node = $ctx['nodes'][$id] ?? null;
+  if ($node === null || $node['parents'] === []) {
+    return true;
+  }
+  foreach ($node['parents'] as $parentId) {
+    if (isset($ctx['renames'][$parentId]) || !parentSettled($parentId, $ctx)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Recreate the dependent `$child` of `$parentName` and its own dependents.
+ *
+ * @return array[] the dependents entries: the child's, then its dependents'
+ */
+function recreateDependent($dockerClient, array $child, string $parentName, array $parentRenames, array &$ctx): array
+{
+  logUpdate("RECREATE Dependent {$child['name']} of {$parentName} (" . ($child['running'] ? 'running' : 'stopped') . ')');
+  try {
+    $sub = recreateGroupMember($dockerClient, $child['name'], $child['id'], $ctx['renames'] + $parentRenames, $child, $child['running'] === true, $ctx);
+  } catch (\Throwable $e) {
+    logUpdate("RECREATE FAIL {$child['name']}: {$e->getMessage()}");
+    $sub = ['success' => false, 'newId' => null, 'error' => $e->getMessage(), 'dependents' => []];
+    restartDiedDependents($dockerClient, [$child]);
+  }
+  return [
+    [
       'id' => $child['id'],
       'name' => $child['name'],
-      'parent' => $name,
+      'parent' => $parentName,
       'recreated' => $sub['success'],
       'success' => $sub['success'] && !isset($sub['startError']),
       'error' => $sub['startError'] ?? $sub['error'],
       'image' => $sub['image'] ?? '',
       'imageChanged' => $sub['imageChanged'] ?? false,
-    ];
-    array_push($result['dependents'], ...$sub['dependents']);
-  }
-  array_push($result['dependents'], ...skippedMultiParentDependents($node['children'], $name, $ctx));
-  return $result;
+    ],
+    ...$sub['dependents'],
+  ];
 }
 
 /**
- * The containers under `$nodes` (and theirs) that join two or more parents, one
- * of which failed to recreate, and so were never recreated. Each is reported
- * once, as a failed dependent, instead of being dropped without a word.
+ * What to add to a recreated dependent's message when the recreate also moved
+ * it to a newer build of its tag.
  */
-function skippedMultiParentDependents(array $nodes, string $parentName, array &$ctx): array
+function dependentImageNote(array $dep): string
 {
-  $out = [];
-  foreach ($nodes as $child) {
-    if (!isset($ctx['tried'][$child['id']]) && !isset($ctx['reported'][$child['id']]) && count($child['parents']) > 1) {
-      foreach ($child['parents'] as $parentId) {
-        if (isset($ctx['failed'][$parentId])) {
-          $ctx['reported'][$child['id']] = true;
-          $out[] = [
-            'id' => $child['id'],
-            'name' => $child['name'],
-            'parent' => $parentName,
-            'recreated' => false,
-            'success' => false,
-            'error' => "It also joins {$ctx['failed'][$parentId]}, which was not recreated",
-            'image' => '',
-            'imageChanged' => false,
-          ];
-          break;
-        }
-      }
-    }
-    array_push($out, ...skippedMultiParentDependents($child['children'], $parentName, $ctx));
-  }
-  return $out;
+  return !empty($dep['recreated']) && !empty($dep['imageChanged']) ? ', and it also moved to a newer build of its tag' : '';
 }
 
 /**
- * Mark in `$alreadyDone` the dependents a recreate really recreated, so a batch
- * that also targets one does not recreate it again. A dependent that failed, or
- * was skipped, is left for the batch to try itself and report.
+ * Mark in `$alreadyDone` every dependent a recreate tried, so a batch that also
+ * targets one does not recreate it again. One that failed keeps its error: a
+ * second try, without the parent's renames, would only give a second and
+ * misleading one.
  */
 function markDependentsDone(array &$alreadyDone, array $dependents): void
 {
   foreach ($dependents as $dep) {
-    if (!empty($dep['recreated']) && ($dep['id'] ?? '') !== '') {
+    if (($dep['id'] ?? '') !== '') {
       $alreadyDone[$dep['id']] = true;
     }
   }
@@ -1028,13 +1086,15 @@ function syncUnraidStatusAfterRecreateWithDependents($dockerClient, $db, $image,
 function syncUnraidStatusForDependents($dockerClient, $db, array $dependents, $skipImage = '')
 {
   $images = [];
+  $skipKey = unraidImageKey($skipImage);
   foreach ($dependents as $dep) {
     $image = (string) ($dep['image'] ?? '');
-    if (!empty($dep['imageChanged']) && $image !== '' && $image !== $skipImage && strncmp($image, 'sha256:', 7) !== 0) {
-      $images[$image] = true;
+    $key = unraidImageKey($image); // null for an id or a digest
+    if (!empty($dep['imageChanged']) && $key !== null && $key !== $skipKey) {
+      $images[$key] = $image;
     }
   }
-  foreach (array_keys($images) as $image) {
+  foreach ($images as $image) {
     syncUnraidStatusAfterRecreate($dockerClient, $db, $image, UNRAID_UPDATE_STATUS_PATH, UNRAID_DOCKER_WEBUI_INFO_PATH, false);
   }
 }

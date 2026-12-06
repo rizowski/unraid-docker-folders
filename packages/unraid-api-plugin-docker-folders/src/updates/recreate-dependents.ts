@@ -24,14 +24,11 @@ export type RecreateOutcome = RecreateResult & {
     imageChanged?: boolean;
 };
 
-/** Shared by a whole tree: what was recreated (old id => name) and what was tried. */
+/** Shared by a whole tree: what was recreated (old id => name), what was tried, and every node by old id. */
 interface TreeState {
     renames: Record<string, string>;
     tried: Set<string>;
-    /** Containers that failed to recreate: id => name. */
-    failed: Map<string, string>;
-    /** Containers already reported as skipped. */
-    reported: Set<string>;
+    nodes: Map<string, DependentNode>;
 }
 
 type DependentsClient = Pick<
@@ -138,7 +135,8 @@ async function restartDiedDependents(
  * dependent that fails rolls back on its own and does not change this
  * result: the parent is updated either way, and the failure is listed in
  * `dependents`, with the id the dependent had, so a batch that also
- * targets it can skip it.
+ * targets it can skip: a second try without the parent's renames would only
+ * give a second, misleading error.
  *
  * The whole tree is read first (see `captureDependentTree`). A dependent that
  * ran is started again right after its own recreate, before its children are
@@ -147,8 +145,13 @@ async function restartDiedDependents(
  *
  * `parentRenames` is old id => name of the parents recreated above this one.
  * `state` is shared by the whole tree. A container under two parents is
- * recreated by the last of them to finish, with both renamed.
- * `node` is this container's tree, read above it; read here when missing.
+ * recreated once every parent has been tried, with the renames of those that
+ * succeeded: a parent that failed rolled back and keeps its old id, which still
+ * exists. A container under a parent that was never tried, because it sits
+ * below a failed one, is not waited for either.
+ * `node` is this container's tree, read above it; read here when missing, which
+ * also makes this the top of the tree: it finishes with the dependents no
+ * parent reached.
  * `startAfter` marks a container that ran before its parent's recreate.
  */
 export async function recreateWithDependents(
@@ -159,10 +162,12 @@ export async function recreateWithDependents(
     parentRenames: Record<string, string> = {},
     node?: DependentNode,
     startAfter = false,
-    state: TreeState = { renames: {}, tried: new Set(), failed: new Map(), reported: new Set() }
+    state: TreeState = { renames: {}, tried: new Set(), nodes: new Map() }
 ): Promise<RecreateOutcome> {
+    const isTop = node === undefined;
     const tree = node ?? (await captureDependentTree(recreate, name, id));
     state.tried.add(tree.id);
+    if (isTop) collectTreeNodes(tree, state.nodes);
 
     log(`RECREATE Starting recreate for ${name} (${id})`);
     const result = await recreate.recreateContainer(id, parentRenames);
@@ -170,7 +175,6 @@ export async function recreateWithDependents(
         const error = result.error ?? 'Unknown error';
         log(`RECREATE FAIL ${name}: ${error}`);
         await restartDiedDependents(recreate, log, tree.children);
-        state.failed.set(tree.id, name);
         return { ...result, error, dependents: [] };
     }
     log(`RECREATE OK ${name} -> new ID ${result.newId}`);
@@ -211,41 +215,27 @@ export async function recreateWithDependents(
         });
     }
     for (const child of tree.children) {
-        if (state.tried.has(child.id)) continue; // recreated, or failed, under another of its parents
-        if (child.parents.some((parentId) => !(parentId in state.renames))) continue; // the last parent to finish recreates it
-        log(`RECREATE Dependent ${child.name} of ${name} (${child.running ? 'running' : 'stopped'})`);
-        let sub: RecreateOutcome;
-        try {
-            sub = await recreateWithDependents(
-                recreate,
-                log,
-                child.name,
-                child.id,
-                { ...parentRenames, ...state.renames },
-                child,
-                child.running === true,
-                state
-            );
-        } catch (error) {
-            const message = errorMessage(error);
-            log(`RECREATE FAIL ${child.name}: ${message}`);
-            sub = { success: false, newId: null, error: message, dependents: [] };
-            await restartDiedDependents(recreate, log, [child]);
-            state.failed.set(child.id, child.name);
+        if (dependentReady(child, state)) {
+            dependents.push(...(await recreateDependent(recreate, log, child, name, parentRenames, state)));
         }
-        dependents.push({
-            id: child.id,
-            name: child.name,
-            parent: name,
-            recreated: sub.success,
-            success: sub.success && sub.startError === undefined,
-            error: sub.startError ?? sub.error,
-            image: sub.image ?? '',
-            imageChanged: sub.imageChanged ?? false,
-        });
-        dependents.push(...sub.dependents);
     }
-    dependents.push(...skippedMultiParentDependents(tree.children, name, state));
+    if (isTop) {
+        // A container under several parents waits for all of them. When the last
+        // to finish failed, or sits under one that failed, nothing above reached
+        // it: recreate it here, with the renames that succeeded.
+        let progress = true;
+        while (progress) {
+            progress = false;
+            for (const pending of state.nodes.values()) {
+                if (!dependentReady(pending, state)) continue;
+                const via = pending.parents.find((parentId) => parentId in state.renames) as string;
+                dependents.push(
+                    ...(await recreateDependent(recreate, log, pending, state.renames[via] as string, parentRenames, state))
+                );
+                progress = true;
+            }
+        }
+    }
     return {
         ...result,
         dependents,
@@ -254,36 +244,86 @@ export async function recreateWithDependents(
     };
 }
 
-/**
- * The containers under `nodes` (and theirs) that join two or more parents, one
- * of which failed to recreate, and so were never recreated. Each is reported
- * once, as a failed dependent, instead of being dropped without a word.
- */
-function skippedMultiParentDependents(nodes: DependentNode[], parentName: string, state: TreeState): DependentResult[] {
-    const out: DependentResult[] = [];
-    for (const child of nodes) {
-        if (!state.tried.has(child.id) && !state.reported.has(child.id) && child.parents.length > 1) {
-            const failedParent = child.parents.find((parentId) => state.failed.has(parentId));
-            if (failedParent !== undefined) {
-                state.reported.add(child.id);
-                out.push({
-                    id: child.id,
-                    name: child.name,
-                    parent: parentName,
-                    recreated: false,
-                    success: false,
-                    error: `It also joins ${state.failed.get(failedParent)}, which was not recreated`,
-                    image: '',
-                    imageChanged: false,
-                });
-            }
-        }
-        out.push(...skippedMultiParentDependents(child.children, parentName, state));
+/** Every node of a dependent tree once, by old id. */
+function collectTreeNodes(node: DependentNode, nodes: Map<string, DependentNode>): void {
+    nodes.set(node.id, node);
+    for (const child of node.children) {
+        if (!nodes.has(child.id)) collectTreeNodes(child, nodes);
     }
-    return out;
 }
 
-/** The old ids of the dependents a recreate really recreated: a batch that also targets one skips it. A failed or skipped one is left for the batch to try and report. */
+/** Whether `child` is to be recreated now: not tried yet, one of its parents was recreated, and every parent is settled. */
+function dependentReady(child: DependentNode, state: TreeState): boolean {
+    if (state.tried.has(child.id)) return false; // recreated, or failed, under another of its parents
+    let viaRecreated = false;
+    for (const parentId of child.parents) {
+        viaRecreated ||= parentId in state.renames;
+        if (!parentSettled(parentId, state)) return false; // a parent is still to come: the last one recreates it
+    }
+    return viaRecreated;
+}
+
+/**
+ * A parent is settled when it was tried (it succeeded or rolled back), or when
+ * it never will be: no parent of it was recreated, and each of those is
+ * settled. That covers the subtree of a failed container.
+ */
+function parentSettled(id: string, state: TreeState): boolean {
+    if (state.tried.has(id)) return true;
+    const node = state.nodes.get(id);
+    if (!node || node.parents.length === 0) return true;
+    return node.parents.every((parentId) => !(parentId in state.renames) && parentSettled(parentId, state));
+}
+
+/** Recreate the dependent `child` of `parentName` and its own dependents: the child's entry, then theirs. */
+async function recreateDependent(
+    recreate: DependentsClient,
+    log: (line: string) => void,
+    child: DependentNode,
+    parentName: string,
+    parentRenames: Record<string, string>,
+    state: TreeState
+): Promise<DependentResult[]> {
+    log(`RECREATE Dependent ${child.name} of ${parentName} (${child.running ? 'running' : 'stopped'})`);
+    let sub: RecreateOutcome;
+    try {
+        sub = await recreateWithDependents(
+            recreate,
+            log,
+            child.name,
+            child.id,
+            { ...parentRenames, ...state.renames },
+            child,
+            child.running === true,
+            state
+        );
+    } catch (error) {
+        const message = errorMessage(error);
+        log(`RECREATE FAIL ${child.name}: ${message}`);
+        sub = { success: false, newId: null, error: message, dependents: [] };
+        await restartDiedDependents(recreate, log, [child]);
+    }
+    return [
+        {
+            id: child.id,
+            name: child.name,
+            parent: parentName,
+            recreated: sub.success,
+            success: sub.success && sub.startError === undefined,
+            error: sub.startError ?? sub.error,
+            image: sub.image ?? '',
+            imageChanged: sub.imageChanged ?? false,
+        },
+        ...sub.dependents,
+    ];
+}
+
+/** What to add to a recreated dependent's message when the recreate also moved it to a newer build of its tag. */
+export function dependentImageNote(dep: DependentResult): string {
+    return dep.recreated && dep.imageChanged ? ', and it also moved to a newer build of its tag' : '';
+}
+
+/** The old ids of the dependents a recreate tried: a batch that also targets one skips it. A failed one keeps its error: a second try, without the parent's renames, would only give a second and misleading one. */
 export function recreatedDependentIds(dependents: DependentResult[]): string[] {
-    return dependents.filter((dep) => dep.recreated && dep.id !== '').map((dep) => dep.id);
+    return dependents.filter((dep) => dep.id !== '').map((dep) => dep.id);
 }

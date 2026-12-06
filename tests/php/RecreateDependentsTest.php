@@ -386,17 +386,41 @@ final class RecreateDependentsTest extends TestCase
     }
 
     #[Test]
-    public function a_batch_skips_only_the_dependents_that_were_really_recreated(): void
+    public function a_batch_skips_every_dependent_the_recreate_tried_and_keeps_its_error(): void
     {
         $done = [];
         markDependentsDone($done, [
             ['id' => 'ok', 'recreated' => true, 'success' => true],
             ['id' => 'nostart', 'recreated' => true, 'success' => false],
             ['id' => 'failed', 'recreated' => false, 'success' => false],
-            ['id' => 'skipped', 'recreated' => false, 'success' => false],
             ['id' => '', 'recreated' => false, 'success' => false],
         ]);
-        $this->assertSame(['ok', 'nostart'], array_keys($done));
+        $this->assertSame(['ok', 'nostart', 'failed'], array_keys($done));
+    }
+
+    #[Test]
+    public function a_recreated_dependent_that_moved_to_a_newer_build_says_so(): void
+    {
+        $this->assertSame('', dependentImageNote(['recreated' => true, 'imageChanged' => false]));
+        $this->assertSame('', dependentImageNote(['recreated' => false, 'imageChanged' => true]));
+        $this->assertStringContainsString('newer build', dependentImageNote(['recreated' => true, 'imageChanged' => true]));
+    }
+
+    #[Test]
+    public function the_lock_timeout_message_names_whole_seconds(): void
+    {
+        $path = sys_get_temp_dir() . '/dfm-lock-msg-' . getmypid() . '.lock';
+        $held = fopen($path, 'c');
+        flock($held, LOCK_EX);
+        try {
+            acquireRecreateLock($path, null, 0.6, 15, 1000);
+            $this->fail('the lock was free');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Gave up after 1s waiting for another update of the same containers to finish', $e->getMessage());
+        } finally {
+            fclose($held);
+            @unlink($path);
+        }
     }
 
     #[Test]

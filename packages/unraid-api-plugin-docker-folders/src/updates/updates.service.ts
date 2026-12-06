@@ -26,7 +26,7 @@ import {
 import type { DockerFoldersPullEvent } from './pull-events.js';
 import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
-import { recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
+import { dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
 import { withRecreateGroupLock } from './recreate-lock.js';
 import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
@@ -476,7 +476,7 @@ export class UpdatesService {
         let message = `Updated ${containerName} to the latest ${image}`;
         for (const dep of recreated.dependents) {
             message += dep.success
-                ? `. Recreated ${dep.name}, which joins it`
+                ? `. Recreated ${dep.name}, which joins it${dependentImageNote(dep)}`
                 : `. ${dep.name}, which joins it, was not recreated: ${dep.error}`;
         }
         return { success: true, message };
@@ -1081,12 +1081,14 @@ export class UpdatesService {
      * the batch image only, so it is not passed on. Never throws.
      */
     private async syncUnraidStatusForDependents(dependents: DependentResult[], skipImage: string): Promise<void> {
-        const images = new Set<string>();
+        const images = new Map<string, string>();
+        const skipKey = unraidImageKey(skipImage);
         for (const dep of dependents) {
             const image = dep.image ?? '';
-            if (dep.imageChanged && image !== '' && image !== skipImage && !image.startsWith('sha256:')) images.add(image);
+            const key = unraidImageKey(image); // null for an id or a digest
+            if (dep.imageChanged && key !== null && key !== skipKey) images.set(key, image);
         }
-        for (const image of images) await this.syncUnraidStatusAfterRecreate(image, null);
+        for (const image of images.values()) await this.syncUnraidStatusAfterRecreate(image, null);
     }
 
     /**
@@ -1209,7 +1211,7 @@ export class UpdatesService {
                             emit({
                                 type: 'recreated',
                                 container: dep.name,
-                                message: `${dep.name} recreated to join the new ${dep.parent}`,
+                                message: `${dep.name} recreated to join the new ${dep.parent}${dependentImageNote(dep)}`,
                             });
                         } else {
                             emit({

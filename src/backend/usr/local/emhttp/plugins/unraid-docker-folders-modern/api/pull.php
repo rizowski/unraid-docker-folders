@@ -156,7 +156,7 @@ function recreateTargets($dockerClient, $image, $onlyContainerIds)
         markDependentsDone($alreadyDone, $recreateResult['dependents']);
         foreach ($recreateResult['dependents'] as $dep) {
           if ($dep['success']) {
-            sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}"]);
+            sendSSE('recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}" . dependentImageNote($dep)]);
           } else {
             sendSSE('recreate_error', [
               'container' => $dep['name'],

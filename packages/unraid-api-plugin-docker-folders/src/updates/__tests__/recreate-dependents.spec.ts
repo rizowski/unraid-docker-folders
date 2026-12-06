@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { recreatedDependentIds, recreateWithDependents } from '../recreate-dependents.js';
+import { dependentImageNote, recreatedDependentIds, recreateWithDependents } from '../recreate-dependents.js';
 
 interface Scenario {
     name: string;
@@ -102,7 +102,7 @@ describe('recreateWithDependents: the image a dependent moved to', () => {
 });
 
 describe('recreatedDependentIds', () => {
-    it('lists only the dependents that were really recreated, so a batch retries the others', () => {
+    it('lists every dependent the recreate tried, so a batch does not retry one without its parent renames', () => {
         const dep = (id: string, recreated: boolean, success: boolean) => ({
             id,
             name: id,
@@ -113,6 +113,23 @@ describe('recreatedDependentIds', () => {
         });
         expect(
             recreatedDependentIds([dep('ok', true, true), dep('nostart', true, false), dep('failed', false, false), dep('', false, false)])
-        ).toEqual(['ok', 'nostart']);
+        ).toEqual(['ok', 'nostart', 'failed']);
+    });
+});
+
+describe('dependentImageNote', () => {
+    const dep = (recreated: boolean, imageChanged: boolean) => ({
+        id: 'c',
+        name: 'c',
+        parent: 'p',
+        recreated,
+        success: recreated,
+        error: null,
+        imageChanged,
+    });
+    it('says a recreated dependent also moved to a newer build, and only then', () => {
+        expect(dependentImageNote(dep(true, false))).toBe('');
+        expect(dependentImageNote(dep(false, true))).toBe('');
+        expect(dependentImageNote(dep(true, true))).toContain('newer build');
     });
 });

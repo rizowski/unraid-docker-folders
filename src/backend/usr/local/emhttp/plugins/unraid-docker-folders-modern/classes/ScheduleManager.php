@@ -839,7 +839,7 @@ class ScheduleManager
     $message = "Updated {$containerName} to the latest {$image}";
     foreach ($recreated['dependents'] as $dep) {
       $message .= $dep['success']
-        ? ". Recreated {$dep['name']}, which joins it"
+        ? ". Recreated {$dep['name']}, which joins it" . dependentImageNote($dep)
         : ". {$dep['name']}, which joins it, was not recreated: {$dep['error']}";
     }
     return ['success' => true, 'message' => $message];

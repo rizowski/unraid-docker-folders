@@ -60,29 +60,162 @@
     ]
   },
   {
-    "name": "a container under two parents is not recreated when one of them fails",
-    "tree": { "P": ["B", "C"], "B": ["C"] },
+    "name": "a container under two parents is recreated with the renames that succeeded when one parent fails",
+    "tree": {
+      "P": [
+        "C",
+        "B"
+      ],
+      "B": [
+        "C"
+      ]
+    },
     "dies": {},
-    "fail": ["B"],
+    "fail": [
+      "B"
+    ],
     "throw": [],
     "success": true,
-    "events": ["recreate P", "recreate B"],
+    "events": [
+      "recreate P",
+      "recreate B",
+      "recreate C"
+    ],
+    "renames": {
+      "C": [
+        "P"
+      ]
+    },
     "dependents": [
-      { "name": "n-B", "success": false },
-      { "name": "n-C", "success": false, "error": "It also joins n-B, which was not recreated" }
+      {
+        "name": "n-B",
+        "success": false
+      },
+      {
+        "name": "n-C",
+        "success": true
+      }
     ]
   },
   {
-    "name": "a container that joins a failed parent is reported even when it is read before that parent",
-    "tree": { "P": ["C", "B"], "B": ["C"] },
-    "dies": {},
-    "fail": ["B"],
+    "name": "a container that died with its failed parent is started again and recreated on the parents that succeeded",
+    "tree": {
+      "P": [
+        "B",
+        "C"
+      ],
+      "B": [
+        "C"
+      ]
+    },
+    "dies": {
+      "B": [
+        "C"
+      ]
+    },
+    "fail": [
+      "B"
+    ],
     "throw": [],
     "success": true,
-    "events": ["recreate P", "recreate B"],
+    "events": [
+      "recreate P",
+      "recreate B",
+      "start C",
+      "recreate C"
+    ],
+    "renames": {
+      "C": [
+        "P"
+      ]
+    },
     "dependents": [
-      { "name": "n-B", "success": false },
-      { "name": "n-C", "success": false, "error": "It also joins n-B, which was not recreated" }
+      {
+        "name": "n-B",
+        "success": false
+      },
+      {
+        "name": "n-C",
+        "success": true
+      }
+    ]
+  },
+  {
+    "name": "a container under a parent that was never tried, below a failed one, is still recreated on the parents that succeeded",
+    "tree": {
+      "P": [
+        "C",
+        "X"
+      ],
+      "X": [
+        "W"
+      ],
+      "W": [
+        "C"
+      ]
+    },
+    "dies": {},
+    "fail": [
+      "X"
+    ],
+    "throw": [],
+    "success": true,
+    "events": [
+      "recreate P",
+      "recreate X",
+      "recreate C"
+    ],
+    "renames": {
+      "C": [
+        "P"
+      ]
+    },
+    "dependents": [
+      {
+        "name": "n-X",
+        "success": false
+      },
+      {
+        "name": "n-C",
+        "success": true
+      }
+    ]
+  },
+  {
+    "name": "a container whose parents all failed is left alone",
+    "tree": {
+      "P": [
+        "B",
+        "X"
+      ],
+      "B": [
+        "C"
+      ],
+      "X": [
+        "C"
+      ]
+    },
+    "dies": {},
+    "fail": [
+      "B",
+      "X"
+    ],
+    "throw": [],
+    "success": true,
+    "events": [
+      "recreate P",
+      "recreate B",
+      "recreate X"
+    ],
+    "dependents": [
+      {
+        "name": "n-B",
+        "success": false
+      },
+      {
+        "name": "n-X",
+        "success": false
+      }
     ]
   }
 ]
