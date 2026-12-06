@@ -39,7 +39,13 @@ export function parseSharedModes(extraParams: string): Partial<Record<SharedFiel
 
 type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string }[]>;
 
-/** The name of the one container a Compose child depends on, or null. */
+/**
+ * The name of the one container a Compose child joins through a `service:`
+ * mode, or null. Compose labels a dependency `service:condition:restart` and
+ * sets restart to true on the one it adds for `network_mode: service:X`
+ * (also ipc, pid), false on one the user wrote under `depends_on`. Only the
+ * first kind says the dead id was a container of this project.
+ */
 async function composeParentName(inspect: Raw, findByLabels: FindByLabels): Promise<string | null> {
     const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
     const project = String(labels['com.docker.compose.project'] ?? '');
@@ -47,8 +53,8 @@ async function composeParentName(inspect: Raw, findByLabels: FindByLabels): Prom
     if (project === '' || dependsOn === '') return null;
     const services = new Set<string>();
     for (const entry of dependsOn.split(',')) {
-        const service = entry.trim().split(':')[0];
-        if (service !== '') services.add(service);
+        const [service, , restart] = entry.trim().split(':');
+        if (service !== '' && restart === 'true') services.add(service);
     }
     if (services.size !== 1) return null;
     const found = await findByLabels({

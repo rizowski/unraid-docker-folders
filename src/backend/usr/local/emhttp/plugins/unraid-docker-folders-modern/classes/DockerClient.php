@@ -2811,7 +2811,15 @@ class DockerClient
   }
 
   /**
-   * The name of the one container a Compose child depends on, or null.
+   * The name of the one container a Compose child joins through a `service:`
+   * mode, or null.
+   *
+   * Compose labels a dependency as `service:condition:restart`. It sets
+   * restart to true on the dependency it adds for `network_mode: service:X`
+   * (and `ipc`, `pid`), and to false on one the user wrote under
+   * `depends_on`. Only the first kind says the dead id was a container of this
+   * project. A child with `network_mode: container:<other>` and
+   * `depends_on: [db]` must not be moved onto db's network.
    */
   private static function composeParentName(array $inspect, callable $findByLabels): ?string
   {
@@ -2823,8 +2831,9 @@ class DockerClient
     }
     $services = [];
     foreach (explode(',', $dependsOn) as $entry) {
-      $service = explode(':', trim($entry))[0];
-      if ($service !== '') {
+      $parts = explode(':', trim($entry));
+      $service = $parts[0];
+      if ($service !== '' && ($parts[2] ?? '') === 'true') {
         $services[$service] = true;
       }
     }

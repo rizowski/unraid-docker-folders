@@ -152,6 +152,42 @@ final class DockerClientSharedNamespaceTest extends TestCase
     }
 
     #[Test]
+    public function staleIdIsNotMovedOntoAnExplicitDependsOnService(): void
+    {
+        // network_mode: container:<other> with depends_on: [db]. Compose marks db
+        // restart=false, so the dead id was not a container of this project.
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(
+                ['NetworkMode' => 'container:' . self::OLD],
+                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false']
+            ),
+            self::inspectOf([]),
+            fn(array $l): array => [['id' => self::NEW, 'name' => 'stack-db-1']]
+        );
+        $this->assertSame([], $plan['modes']);
+        $this->assertStringContainsString('NetworkMode joins container', $plan['error']);
+    }
+
+    #[Test]
+    public function staleIdUsesTheImplicitServiceDependencyBesideAnExplicitOne(): void
+    {
+        $asked = null;
+        $plan = DockerClient::planSharedNamespaces(
+            self::child(
+                ['NetworkMode' => 'container:' . self::OLD],
+                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false,vpn:service_started:true']
+            ),
+            self::inspectOf([]),
+            function (array $labels) use (&$asked): array {
+                $asked = $labels;
+                return [['id' => self::NEW, 'name' => 'stack-vpn-1']];
+            }
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame('vpn', $asked['com.docker.compose.service']);
+    }
+
+    #[Test]
     public function staleIdWithSeveralDependenciesIsAnError(): void
     {
         $plan = DockerClient::planSharedNamespaces(

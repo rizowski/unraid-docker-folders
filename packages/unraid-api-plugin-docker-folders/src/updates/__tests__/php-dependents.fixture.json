@@ -377,6 +377,69 @@
             "labelsAsked": []
         },
         {
+            "name": "stale id, explicit depends_on is not the dead parent",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "db:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-db-1"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": []
+        },
+        {
+            "name": "stale id, explicit depends_on beside the implicit parent",
+            "inspect": {
+                "Id": "cccc",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.depends_on": "db:service_started:false,vpn:service_started:true"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1"
+                }
+            ],
+            "templateModes": {},
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:stack-vpn-1"
+                },
+                "error": null
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ]
+        },
+        {
             "name": "stale id, no labels, no template",
             "inspect": {
                 "Id": "cccc",

@@ -103,6 +103,9 @@ $addPlan('stale id, compose depends_on finds one', $child(['NetworkMode' => 'con
 $addPlan('stale id, compose finds two', $child(['NetworkMode' => 'container:' . $A], $labels), [], [['id' => $P, 'name' => 'a'], ['id' => $B, 'name' => 'b']]);
 $addPlan('stale id, compose finds only itself', $child(['NetworkMode' => 'container:' . $A], $labels), [], [['id' => 'cccc', 'name' => 'me']]);
 $addPlan('stale id, depends_on names two services', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true,db:service_healthy:true']), [], [['id' => $P, 'name' => 'x']]);
+// An explicit depends_on (restart false) says nothing about what the dead id was.
+$addPlan('stale id, explicit depends_on is not the dead parent', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false']), [], [['id' => $P, 'name' => 'stack-db-1']]);
+$addPlan('stale id, explicit depends_on beside the implicit parent', $child(['NetworkMode' => 'container:' . $A], ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'db:service_started:false,vpn:service_started:true']), [], [['id' => $P, 'name' => 'stack-vpn-1']]);
 $addPlan('stale id, no labels, no template', $child(['IpcMode' => 'container:' . $A]));
 $addPlan('one field fine, another stale', $child(['NetworkMode' => 'container:' . $P, 'PidMode' => 'container:' . $A]), [$P => ['Id' => $P, 'Name' => '/vpn']]);
 $addPlan('parent inspect without a name', $child(['NetworkMode' => 'container:' . $P]), [$P => ['Id' => $P, 'Name' => '']]);
