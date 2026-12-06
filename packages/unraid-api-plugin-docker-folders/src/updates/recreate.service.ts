@@ -11,6 +11,8 @@ import { errorMessage, isProbeContainer, PROBE_LABEL, PROBE_NAME_FILTER, resolve
 import {
     parseSharedModes,
     planSharedNamespaces,
+    readComposeConfig,
+    type ComposeConfigRequest,
     type SharedField,
 } from './shared-namespaces.js';
 
@@ -522,6 +524,7 @@ export class RecreateService {
             (ref) => this.inspectOrNull(parentRenames[ref] ?? ref),
             (labels) => this.findContainersByLabels(labels),
             this.templateSharedModes(containerName),
+            (request) => this.composeConfig(request),
         );
         if (shared.error !== null) {
             return { success: false, newId: null, error: `Cannot recreate ${containerName}: ${shared.error}` };
@@ -641,6 +644,11 @@ export class RecreateService {
             filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) },
         });
         return list.map((c) => ({ id: c.Id, name: stripLeadingSlash(c.Names?.[0] ?? ''), created: Number(c.Created ?? 0) }));
+    }
+
+    /** `docker compose config` for a child's Compose files. Protected so a test can stub it. */
+    protected composeConfig(request: ComposeConfigRequest): Promise<Record<string, any> | null> {
+        return readComposeConfig(request);
     }
 
     /**

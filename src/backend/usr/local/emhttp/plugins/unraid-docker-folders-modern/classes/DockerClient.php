@@ -14,6 +14,8 @@ require_once __DIR__ . '/DockerStreamDemuxer.php';
 require_once dirname(__DIR__) . '/include/unraidUpdateStatus.php';
 // Retry for a registry rate limit, used by pullImage(). Declares functions only.
 require_once dirname(__DIR__) . '/include/pullRateLimit.php';
+// normalizePath() and safeProjectName() for the Compose label paths. Functions only.
+require_once dirname(__DIR__) . '/include/paths.php';
 
 class DockerClient
 {
@@ -2758,20 +2760,22 @@ class DockerClient
    * own templates store the name, which survives later parent recreates.
    *
    * When <ref> no longer exists (and the template does not name it), a Compose
-   * child's parent is inferred by composeParentName(): of the containers of the
-   * services in its `com.docker.compose.depends_on` label (restart flag
-   * ignored) that are in its project, exactly one must have been created later
-   * than the child. Zero or several is an error, so the caller fails before it
-   * stops or renames anything.
+   * child's parent is read from its own Compose files by composeParentName():
+   * `docker compose config` says whether the mode is `service:<name>` or
+   * `container:<name>`. Anything it cannot answer is an error, so the caller
+   * fails before it stops or renames anything.
    *
-   * Pure apart from the two lookups, so the tests can feed them.
+   * Pure apart from the lookups, so the tests can feed them.
    *
    * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
    * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created']
    * @param array $templateModes HostConfig field => parent ref the Unraid template names
+   * @param callable|null $composeConfig fn(string $project, string $workingDir, string[] $files): ?array
+   *        the decoded `docker compose config --format json`, null on any failure.
+   *        Defaults to runComposeConfig(). Receives only normalized absolute paths.
    * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
    */
-  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = []): array
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = [], ?callable $composeConfig = null): array
   {
     $modes = [];
     $hostConfig = $inspect['HostConfig'] ?? [];
@@ -2801,7 +2805,7 @@ class DockerClient
           $name = ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
         }
       }
-      $name ??= self::composeParentName($inspect, $findByLabels);
+      $name ??= self::composeParentName($inspect, $field, $inspectRef, $findByLabels, $composeConfig ?? [self::class, 'runComposeConfig']);
       if ($name === null) {
         $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
         return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"];
@@ -2835,64 +2839,126 @@ class DockerClient
   }
 
   /**
-   * The name of the one container a Compose child joined through a `service:`
-   * mode, or null.
+   * The name of the container a Compose child joined through `$field`, or null.
    *
-   * Docker stores `container:<full id>` for those modes and no record maps a
-   * dead id to a name, so the parent is inferred. The `depends_on` label
-   * (`service:condition:restart,...`) cannot tell the implicit dependency of
-   * `network_mode: service:p` from a user-written one: its restart flag changes
-   * with the user's other settings. So the flag is ignored and this rule is used.
+   * Docker stores `container:<full id>` for `network_mode: service:p` and no
+   * record maps a dead id to a name. The child's Compose labels cannot tell
+   * `network_mode: service:p` from `network_mode: container:<other>`, so a
+   * guess from `depends_on` could silently move a container off its VPN.
+   * Compose itself is asked instead.
    *
-   * Candidates are the containers of every service named in the child's
-   * `depends_on` label that run in the child's Compose project (the lookup
-   * matches `com.docker.compose.project`) and were created LATER than the
-   * child. A parent the child joined was recreated after the child was
-   * created, so an older container cannot be the dead parent. Exactly one
-   * candidate gives its name. Zero or several give null, and the caller refuses.
+   * Only a child with a `com.docker.compose.project` label is considered.
+   * Its project name, `config_files` and `working_dir` labels are
+   * attacker-influenced, so the project goes through safeProjectName() and
+   * every path must be absolute, normalizePath()-clean, and (for files) an
+   * existing regular file. No containment root applies: a stack lives
+   * anywhere. Then `docker compose config --format json` runs, and the
+   * child's service gives the mode: `service:<s>` names the one container of
+   * that service in the project (none or several refuse), `container:<n>`
+   * names that container if it exists. Anything else gives null, and the
+   * caller refuses.
    *
-   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created' (unix seconds)]
+   * @param callable $inspectRef fn(string $ref): ?array
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'created']
+   * @param callable $composeConfig fn(string $project, string $workingDir, string[] $files): ?array
    */
-  private static function composeParentName(array $inspect, callable $findByLabels): ?string
+  private static function composeParentName(array $inspect, string $field, callable $inspectRef, callable $findByLabels, callable $composeConfig): ?string
   {
     $labels = $inspect['Config']['Labels'] ?? [];
-    $project = (string) ($labels['com.docker.compose.project'] ?? '');
-    $dependsOn = (string) ($labels['com.docker.compose.depends_on'] ?? '');
-    $childCreated = self::createdSeconds($inspect['Created'] ?? null);
-    if ($project === '' || $dependsOn === '' || $childCreated === null) {
+    $project = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
+    $service = (string) ($labels['com.docker.compose.service'] ?? '');
+    $key = ['NetworkMode' => 'network_mode', 'IpcMode' => 'ipc', 'PidMode' => 'pid'][$field] ?? null;
+    if ($project === null || $service === '' || $key === null) {
       return null;
     }
-    $services = [];
-    foreach (explode(',', $dependsOn) as $entry) {
-      $service = explode(':', trim($entry))[0];
-      if ($service !== '') {
-        $services[$service] = true;
+    $workingDir = normalizePath((string) ($labels['com.docker.compose.project.working_dir'] ?? ''));
+    if ($workingDir === null || !is_dir($workingDir)) {
+      return null;
+    }
+    $files = [];
+    foreach (explode(',', (string) ($labels['com.docker.compose.project.config_files'] ?? '')) as $file) {
+      $file = normalizePath(trim($file));
+      if ($file === null || !is_file($file)) {
+        return null;
       }
+      $files[] = $file;
+    }
+    if ($files === [] || count($files) !== count(array_unique($files))) {
+      return null;
+    }
+
+    $config = $composeConfig($project, $workingDir, $files);
+    $value = is_array($config) ? ($config['services'][$service][$key] ?? null) : null;
+    if (!is_string($value)) {
+      return null;
     }
     $selfId = (string) ($inspect['Id'] ?? '');
-    $candidates = [];
-    foreach (array_keys($services) as $service) {
-      $found = $findByLabels([
-        'com.docker.compose.project' => $project,
-        'com.docker.compose.service' => (string) $service,
-      ]);
-      foreach ($found as $c) {
-        if (($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== '' && (int) ($c['created'] ?? 0) > $childCreated) {
-          $candidates[] = $c['name'];
+    if (strpos($value, 'service:') === 0) {
+      $target = substr($value, strlen('service:'));
+      if ($target === '') {
+        return null;
+      }
+      $found = [];
+      foreach ($findByLabels(['com.docker.compose.project' => $project, 'com.docker.compose.service' => $target]) as $c) {
+        if (($c['id'] ?? '') !== $selfId && ($c['name'] ?? '') !== '') {
+          $found[] = $c['name'];
         }
       }
+      return count($found) === 1 ? $found[0] : null;
     }
-    return count($candidates) === 1 ? $candidates[0] : null;
+    if (strpos($value, 'container:') === 0) {
+      $parent = $inspectRef(substr($value, strlen('container:')));
+      if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+        return ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
+      }
+    }
+    return null;
   }
 
-  /** Whole unix seconds of an inspect `Created` (RFC 3339, nanoseconds), or null. */
-  private static function createdSeconds($created): ?int
+  /** Longest `docker compose config` may run, in seconds. */
+  const COMPOSE_CONFIG_TIMEOUT = 30;
+
+  /**
+   * `docker compose config --format json` for a project, decoded, or null on
+   * a non-zero exit, a timeout, a missing binary or invalid JSON. Arguments
+   * are already validated by composeParentName(); each still goes through
+   * escapeshellarg().
+   *
+   * @param string[] $files
+   */
+  public static function runComposeConfig(string $project, string $workingDir, array $files): ?array
   {
-    if (!is_string($created) || $created === '') {
+    $cmd = 'docker compose -p ' . escapeshellarg($project) . ' --project-directory ' . escapeshellarg($workingDir);
+    foreach ($files as $file) {
+      $cmd .= ' -f ' . escapeshellarg($file);
+    }
+    $cmd .= ' config --format json';
+    $process = @proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+    if (!is_resource($process)) {
       return null;
     }
-    $t = strtotime(preg_replace('/\.\d+/', '', $created));
-    return $t === false ? null : $t;
+    stream_set_blocking($pipes[1], false);
+    $out = '';
+    $deadline = time() + self::COMPOSE_CONFIG_TIMEOUT;
+    while (!feof($pipes[1])) {
+      if (time() >= $deadline) {
+        proc_terminate($process, 9);
+        fclose($pipes[1]);
+        proc_close($process);
+        return null;
+      }
+      $read = [$pipes[1]];
+      $write = $except = null;
+      if (@stream_select($read, $write, $except, 1) > 0) {
+        $out .= (string) fread($pipes[1], 65536);
+      }
+    }
+    fclose($pipes[1]);
+    if (proc_close($process) !== 0) {
+      return null;
+    }
+    $decoded = json_decode($out, true);
+    return is_array($decoded) ? $decoded : null;
   }
 
   /**

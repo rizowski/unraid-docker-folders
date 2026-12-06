@@ -88,26 +88,6 @@ final class DockerClientSharedNamespaceTest extends TestCase
     }
 
     #[Test]
-    public function staleIdResolvesThroughTheComposeDependency(): void
-    {
-        $asked = null;
-        $plan = DockerClient::planSharedNamespaces(
-            self::child(
-                ['NetworkMode' => 'container:' . self::OLD],
-                ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true']
-            ),
-            self::inspectOf([]),
-            function (array $labels) use (&$asked): array {
-                $asked = $labels;
-                return [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]];
-            }
-        );
-        $this->assertNull($plan['error']);
-        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
-        $this->assertSame(['com.docker.compose.project' => 'stack', 'com.docker.compose.service' => 'vpn'], $asked);
-    }
-
-    #[Test]
     public function staleIdResolvesThroughTheTemplateName(): void
     {
         $plan = DockerClient::planSharedNamespaces(
@@ -155,130 +135,229 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $this->assertStringContainsString('NetworkMode joins container aaaaaaaaaaaa, which no longer exists', $plan['error']);
     }
 
-    /** A finder that answers per Compose service: service => list of ['id', 'name', 'created']. */
-    private static function byService(array $perService, ?array &$asked = null): callable
+    private string $dir = '';
+
+    protected function setUp(): void
     {
-        return function (array $labels) use ($perService, &$asked): array {
-            $asked[] = $labels['com.docker.compose.service'];
-            return $perService[$labels['com.docker.compose.service']] ?? [];
+        $this->dir = sys_get_temp_dir() . '/dfm-ns-' . bin2hex(random_bytes(6));
+        mkdir($this->dir);
+        file_put_contents($this->dir . '/compose.yaml', "services: {}\n");
+        file_put_contents($this->dir . '/override.yaml', "services: {}\n");
+    }
+
+    protected function tearDown(): void
+    {
+        @unlink($this->dir . '/compose.yaml');
+        @unlink($this->dir . '/override.yaml');
+        @rmdir($this->dir);
+    }
+
+    /** A Compose child of service `app` in project `stack`, its parent id dead. */
+    private function composeChild(string $field = 'NetworkMode', array $extra = []): array
+    {
+        return self::child([$field => 'container:' . self::OLD], $extra + [
+            'com.docker.compose.project' => 'stack',
+            'com.docker.compose.service' => 'app',
+            'com.docker.compose.project.working_dir' => $this->dir,
+            'com.docker.compose.project.config_files' => $this->dir . '/compose.yaml',
+            'com.docker.compose.depends_on' => 'vpn:service_started:false',
+        ]);
+    }
+
+    /** A compose runner stub that returns $config and records its calls in $calls. */
+    private static function composeSays(?array $config, ?array &$calls = null): callable
+    {
+        return function (string $project, string $dir, array $files) use ($config, &$calls): ?array {
+            $calls[] = [$project, $dir, $files];
+            return $config;
         };
     }
 
-    private static function composeChild(string $dependsOn): array
+    private static function finder(array $perService): callable
     {
-        return self::child(
-            ['NetworkMode' => 'container:' . self::OLD],
-            ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => $dependsOn]
-        );
+        return fn(array $labels): array => $perService[$labels['com.docker.compose.service']] ?? [];
     }
 
-    #[Test]
-    public function serviceModeWithAnExplicitDependsOnOnTheSameServiceResolves(): void
+    private function plan(array $child, ?array $config, array $perService = [], array $known = [], ?array &$calls = null): array
     {
-        // network_mode: service:vpn plus depends_on on vpn: Compose writes restart false.
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('vpn:service_healthy:false'),
-            self::inspectOf([]),
-            self::byService(['vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]]])
-        );
-        $this->assertNull($plan['error']);
-        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
-    }
-
-    #[Test]
-    public function externalParentWithDependsOnOnAnOlderServiceIsRefused(): void
-    {
-        // network_mode: container:<other> with depends_on: [db]. db was created before the child.
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('db:service_started:false'),
-            self::inspectOf([]),
-            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => self::OLDER]]])
-        );
-        $this->assertSame([], $plan['modes']);
-        $this->assertStringContainsString('NetworkMode joins container', $plan['error']);
-    }
-
-    #[Test]
-    public function externalParentWithRestartTrueOnAnOlderServiceIsRefused(): void
-    {
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('db:service_started:true'),
-            self::inspectOf([]),
-            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => self::OLDER]]])
-        );
-        $this->assertSame([], $plan['modes']);
-        $this->assertNotNull($plan['error']);
-    }
-
-    #[Test]
-    public function aCreationTimeEqualToTheChildsIsNotNewer(): void
-    {
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('db:service_started:false'),
-            self::inspectOf([]),
-            self::byService(['db' => [['id' => self::NEW, 'name' => 'stack-db-1', 'created' => 1767225610]]])
-        );
-        $this->assertNotNull($plan['error']);
-    }
-
-    #[Test]
-    public function twoNewerCandidatesAreRefused(): void
-    {
-        $asked = [];
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('vpn:service_started:true,db:service_healthy:false'),
-            self::inspectOf([]),
-            self::byService([
-                'vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]],
-                'db' => [['id' => self::OLD, 'name' => 'stack-db-1', 'created' => self::NEWER]],
-            ], $asked)
-        );
-        $this->assertSame([], $plan['modes']);
-        $this->assertStringContainsString('NetworkMode joins container', $plan['error']);
-        $this->assertSame(['vpn', 'db'], $asked);
-    }
-
-    #[Test]
-    public function oneNewerCandidateAmongSeveralServicesResolves(): void
-    {
-        $plan = DockerClient::planSharedNamespaces(
-            self::composeChild('db:service_started:false,vpn:service_started:true'),
-            self::inspectOf([]),
-            self::byService([
-                'db' => [['id' => self::OLD, 'name' => 'stack-db-1', 'created' => self::OLDER]],
-                'vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]],
-            ])
-        );
-        $this->assertNull($plan['error']);
-        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
-    }
-
-    #[Test]
-    public function aChildWithoutACreatedTimeIsRefused(): void
-    {
-        $child = self::composeChild('vpn:service_started:true');
-        unset($child['Created']);
-        $plan = DockerClient::planSharedNamespaces(
+        return DockerClient::planSharedNamespaces(
             $child,
-            self::inspectOf([]),
-            self::byService(['vpn' => [['id' => self::NEW, 'name' => 'stack-vpn-1', 'created' => self::NEWER]]])
+            self::inspectOf($known),
+            self::finder($perService),
+            [],
+            self::composeSays($config, $calls)
         );
-        $this->assertNotNull($plan['error']);
+    }
+
+    private static function svc(string $name, int $created = self::NEWER): array
+    {
+        return [['id' => self::NEW, 'name' => $name, 'created' => $created]];
     }
 
     #[Test]
-    public function staleIdWithNoOrManyMatchingContainersIsAnError(): void
+    public function networkModeServiceResolvesToTheProjectsContainerOfThatService(): void
     {
-        $labels = ['com.docker.compose.project' => 'stack', 'com.docker.compose.depends_on' => 'vpn:service_started:true'];
-        $two = [['id' => 'x', 'name' => 'a', 'created' => self::NEWER], ['id' => 'y', 'name' => 'b', 'created' => self::NEWER]];
+        $calls = [];
+        $plan = $this->plan(
+            $this->composeChild(),
+            ['services' => ['app' => ['network_mode' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1')],
+            [],
+            $calls
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+        $this->assertSame([['stack', $this->dir, [$this->dir . '/compose.yaml']]], $calls);
+    }
+
+    #[Test]
+    public function serviceModeIgnoresDependsOnAndCreationTimes(): void
+    {
+        // network_mode: service:vpn, depends_on: db, and db is the newer container.
+        $plan = $this->plan(
+            $this->composeChild('NetworkMode', ['com.docker.compose.depends_on' => 'db:service_started:false']),
+            ['services' => ['app' => ['network_mode' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1', self::OLDER), 'db' => self::svc('stack-db-1', self::NEWER)]
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function externalContainerModeNeverMovesToADependsOnService(): void
+    {
+        // network_mode: container:ext, depends_on: db, db recreated later than the child.
+        $plan = $this->plan(
+            $this->composeChild('NetworkMode', ['com.docker.compose.depends_on' => 'db:service_started:false']),
+            ['services' => ['app' => ['network_mode' => 'container:ext']]],
+            ['db' => self::svc('stack-db-1', self::NEWER)]
+        );
+        $this->assertSame([], $plan['modes']);
+        $this->assertStringContainsString('NetworkMode joins container aaaaaaaaaaaa, which no longer exists', $plan['error']);
+    }
+
+    #[Test]
+    public function externalContainerModeResolvesWhenThatContainerExists(): void
+    {
+        $plan = $this->plan(
+            $this->composeChild(),
+            ['services' => ['app' => ['network_mode' => 'container:ext']]],
+            [],
+            ['ext' => ['Id' => self::NEW, 'Name' => '/ext']]
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['NetworkMode' => 'container:ext'], $plan['modes']);
+    }
+
+    #[Test]
+    public function ipcServiceModeResolves(): void
+    {
+        $plan = $this->plan(
+            $this->composeChild('IpcMode'),
+            ['services' => ['app' => ['ipc' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1')]
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame(['IpcMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function pidServiceModeResolves(): void
+    {
+        $plan = $this->plan(
+            $this->composeChild('PidMode'),
+            ['services' => ['app' => ['pid' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1')]
+        );
+        $this->assertSame(['PidMode' => 'container:stack-vpn-1'], $plan['modes']);
+    }
+
+    #[Test]
+    public function serviceWithNoOrSeveralContainersIsRefused(): void
+    {
+        $two = [['id' => 'x', 'name' => 'a', 'created' => 1], ['id' => 'y', 'name' => 'b', 'created' => 1]];
         foreach ([[], $two] as $found) {
-            $plan = DockerClient::planSharedNamespaces(
-                self::child(['PidMode' => 'container:' . self::OLD], $labels),
-                self::inspectOf([]),
-                fn(array $l): array => $found
+            $plan = $this->plan(
+                $this->composeChild(),
+                ['services' => ['app' => ['network_mode' => 'service:vpn']]],
+                ['vpn' => $found]
             );
             $this->assertNotNull($plan['error']);
         }
+    }
+
+    #[Test]
+    public function aFailedOrUselessComposeAnswerIsRefused(): void
+    {
+        foreach ([
+            null,
+            [],
+            ['services' => []],
+            ['services' => ['app' => []]],
+            ['services' => ['app' => ['network_mode' => 'host']]],
+            ['services' => ['app' => ['network_mode' => 'service:']]],
+        ] as $config) {
+            $plan = $this->plan($this->composeChild(), $config, ['vpn' => self::svc('stack-vpn-1')]);
+            $this->assertNotNull($plan['error'], json_encode($config));
+        }
+    }
+
+    #[Test]
+    public function badLabelsNeverReachCompose(): void
+    {
+        $ok = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
+        $cases = [
+            'relative file' => ['com.docker.compose.project.config_files' => 'compose.yaml'],
+            'missing file' => ['com.docker.compose.project.config_files' => $this->dir . '/nope.yaml'],
+            'a directory as file' => ['com.docker.compose.project.config_files' => $this->dir],
+            'one bad of two' => ['com.docker.compose.project.config_files' => $this->dir . '/compose.yaml,rel.yaml'],
+            'empty files' => ['com.docker.compose.project.config_files' => ''],
+            'relative dir' => ['com.docker.compose.project.working_dir' => 'stack'],
+            'missing dir' => ['com.docker.compose.project.working_dir' => $this->dir . '/gone'],
+            'bad project' => ['com.docker.compose.project' => 'a b; rm'],
+            'no project' => ['com.docker.compose.project' => ''],
+            'no service' => ['com.docker.compose.service' => ''],
+        ];
+        foreach ($cases as $name => $override) {
+            $calls = [];
+            $plan = $this->plan($this->composeChild('NetworkMode', $override), $ok, ['vpn' => self::svc('stack-vpn-1')], [], $calls);
+            $this->assertNotNull($plan['error'], $name);
+            $this->assertSame([], $calls, $name);
+        }
+    }
+
+    #[Test]
+    public function pathsAreNormalizedBeforeCompose(): void
+    {
+        $calls = [];
+        $plan = $this->plan(
+            $this->composeChild('NetworkMode', [
+                'com.docker.compose.project.working_dir' => $this->dir . '/./x/..',
+                'com.docker.compose.project.config_files' => $this->dir . '//compose.yaml,' . $this->dir . '/x/../override.yaml',
+            ]),
+            ['services' => ['app' => ['network_mode' => 'service:vpn']]],
+            ['vpn' => self::svc('stack-vpn-1')],
+            [],
+            $calls
+        );
+        $this->assertNull($plan['error']);
+        $this->assertSame([['stack', $this->dir, [$this->dir . '/compose.yaml', $this->dir . '/override.yaml']]], $calls);
+    }
+
+    #[Test]
+    public function aMissingComposeBinaryOrBadFileRefuses(): void
+    {
+        // The real runner, with no usable compose answer for a file that is not a compose file.
+        $this->assertNull(DockerClient::runComposeConfig('stack', $this->dir, [$this->dir . '/nope.yaml']));
+    }
+
+    #[Test]
+    public function aChildWithoutAProjectLabelIsRefusedWithoutCompose(): void
+    {
+        $calls = [];
+        $plan = $this->plan(self::child(['NetworkMode' => 'container:' . self::OLD]), ['services' => []], [], [], $calls);
+        $this->assertNotNull($plan['error']);
+        $this->assertSame([], $calls);
     }
 
     private static function recreateClient(array $inspect, array $images, array $others = []): object

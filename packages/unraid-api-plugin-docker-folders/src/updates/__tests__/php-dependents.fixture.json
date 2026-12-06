@@ -57,11 +57,13 @@
             "known": {},
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": null
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "parent still there by id",
@@ -83,13 +85,15 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {
                     "NetworkMode": "container:vpn"
                 },
                 "error": null
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "parent still there by name",
@@ -111,13 +115,15 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {
                     "PidMode": "container:vpn"
                 },
                 "error": null
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "all three fields",
@@ -141,6 +147,7 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {
                     "NetworkMode": "container:vpn",
@@ -149,7 +156,8 @@
                 },
                 "error": null
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "empty ref",
@@ -166,11 +174,13 @@
             "known": {},
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container , which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "ref resolves to the child itself",
@@ -192,11 +202,13 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container self, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "stale id, template names the parent",
@@ -220,13 +232,15 @@
             "templateModes": {
                 "NetworkMode": "vpn"
             },
+            "compose": false,
             "expected": {
                 "modes": {
                     "NetworkMode": "container:vpn"
                 },
                 "error": null
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "stale id, template parent is gone too",
@@ -245,21 +259,26 @@
             "templateModes": {
                 "NetworkMode": "vpn"
             },
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
-            "name": "stale id, compose depends_on finds one",
+            "name": "compose: service:vpn with depends_on vpn resolves",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -275,6 +294,13 @@
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
             "expected": {
                 "modes": {
                     "NetworkMode": "container:stack-vpn-1"
@@ -286,17 +312,302 @@
                     "com.docker.compose.project": "stack",
                     "com.docker.compose.service": "vpn"
                 }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
             ]
         },
         {
-            "name": "stale id, compose finds two",
+            "name": "compose: service:vpn with depends_on db, db newer, resolves to vpn",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.depends_on": "db:service_started:false",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:stack-vpn-1"
+                },
+                "error": null
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: container:ext with depends_on db is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.depends_on": "db:service_started:false",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-db-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "container:ext"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: container:ext that exists resolves",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {
+                "ext": {
+                    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "Name": "/ext"
+                }
+            },
+            "labelMatches": [],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "container:ext"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {
+                    "NetworkMode": "container:ext"
+                },
+                "error": null
+            },
+            "labelsAsked": [],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: ipc service:vpn resolves",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "IpcMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "ipc": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {
+                    "IpcMode": "container:stack-vpn-1"
+                },
+                "error": null
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: pid service:vpn resolves",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "PidMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "pid": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {
+                    "PidMode": "container:stack-vpn-1"
+                },
+                "error": null
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: service has two containers is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -317,6 +628,13 @@
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
@@ -326,17 +644,79 @@
                     "com.docker.compose.project": "stack",
                     "com.docker.compose.service": "vpn"
                 }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
             ]
         },
         {
-            "name": "stale id, compose finds only itself",
+            "name": "compose: service has no container is refused",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [
+                {
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.service": "vpn"
+                }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: only the child itself is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -352,6 +732,13 @@
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
@@ -361,51 +748,30 @@
                     "com.docker.compose.project": "stack",
                     "com.docker.compose.service": "vpn"
                 }
+            ],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
             ]
         },
         {
-            "name": "stale id, the one match is older than the child",
+            "name": "compose: other mode is refused",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true"
-                    }
-                },
-                "HostConfig": {
-                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-            },
-            "known": {},
-            "labelMatches": [
-                {
-                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-vpn-1",
-                    "created": 1767225510
-                }
-            ],
-            "templateModes": {},
-            "expected": {
-                "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
-            },
-            "labelsAsked": [
-                {
-                    "com.docker.compose.project": "stack",
-                    "com.docker.compose.service": "vpn"
-                }
-            ]
-        },
-        {
-            "name": "stale id, child has no Created",
-            "inspect": {
-                "Id": "cccc",
-                "Config": {
-                    "Labels": {
-                        "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true"
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -421,21 +787,41 @@
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "host"
+                    }
+                }
+            },
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
         },
         {
-            "name": "stale id, service:p with explicit depends_on resolves",
+            "name": "compose: no mode for the service is refused",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_healthy:false"
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -451,6 +837,269 @@
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": []
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: failing compose is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": false,
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": [
+                {
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "compose: relative file is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project.config_files": "compose.yaml",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": []
+        },
+        {
+            "name": "compose: missing file is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project.config_files": "{TMP}/nope.yaml",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": []
+        },
+        {
+            "name": "compose: relative working dir is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project.working_dir": "stack",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": []
+        },
+        {
+            "name": "compose: bad project name is refused",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "a b",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": []
+        },
+        {
+            "name": "compose: paths are normalized before compose",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project.working_dir": "{TMP}/./x/..",
+                        "com.docker.compose.project.config_files": "{TMP}//compose.yaml,{TMP}/x/../override.yaml",
+                        "com.docker.compose.project": "stack",
+                        "com.docker.compose.service": "app",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
+                },
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
             "expected": {
                 "modes": {
                     "NetworkMode": "container:stack-vpn-1"
@@ -462,52 +1111,30 @@
                     "com.docker.compose.project": "stack",
                     "com.docker.compose.service": "vpn"
                 }
-            ]
-        },
-        {
-            "name": "stale id, external parent, depends_on db older than child",
-            "inspect": {
-                "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
-                "Config": {
-                    "Labels": {
-                        "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "db:service_started:false"
-                    }
-                },
-                "HostConfig": {
-                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-            },
-            "known": {},
-            "labelMatches": [
-                {
-                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-db-1",
-                    "created": 1767225510
-                }
             ],
-            "templateModes": {},
-            "expected": {
-                "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
-            },
-            "labelsAsked": [
+            "composeAsked": [
                 {
-                    "com.docker.compose.project": "stack",
-                    "com.docker.compose.service": "db"
+                    "project": "stack",
+                    "workingDir": "{TMP}",
+                    "files": [
+                        "{TMP}/compose.yaml",
+                        "{TMP}/override.yaml"
+                    ]
                 }
             ]
         },
         {
-            "name": "stale id, external parent, depends_on db restart true, older",
+            "name": "compose: no service label is refused",
             "inspect": {
                 "Id": "cccc",
                 "Created": "2026-01-01T00:00:10.123456789Z",
                 "Config": {
                     "Labels": {
+                        "com.docker.compose.service": "",
                         "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "db:service_started:true"
+                        "com.docker.compose.project.working_dir": "{TMP}",
+                        "com.docker.compose.project.config_files": "{TMP}/compose.yaml,{TMP}/override.yaml",
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
                     }
                 },
                 "HostConfig": {
@@ -518,60 +1145,61 @@
             "labelMatches": [
                 {
                     "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "stack-db-1",
-                    "created": 1767225510
-                }
-            ],
-            "templateModes": {},
-            "expected": {
-                "modes": {},
-                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
-            },
-            "labelsAsked": [
-                {
-                    "com.docker.compose.project": "stack",
-                    "com.docker.compose.service": "db"
-                }
-            ]
-        },
-        {
-            "name": "stale id, two newer candidates in two services",
-            "inspect": {
-                "Id": "cccc",
-                "Created": "2026-01-01T00:00:10.123456789Z",
-                "Config": {
-                    "Labels": {
-                        "com.docker.compose.project": "stack",
-                        "com.docker.compose.depends_on": "vpn:service_started:true,db:service_healthy:false"
-                    }
-                },
-                "HostConfig": {
-                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-            },
-            "known": {},
-            "labelMatches": [
-                {
-                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
-                    "name": "x",
+                    "name": "stack-vpn-1",
                     "created": 1767225710
                 }
             ],
             "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": [
-                {
-                    "com.docker.compose.project": "stack",
-                    "com.docker.compose.service": "vpn"
+            "labelsAsked": [],
+            "composeAsked": []
+        },
+        {
+            "name": "compose: no project label skips compose",
+            "inspect": {
+                "Id": "cccc",
+                "Created": "2026-01-01T00:00:10.123456789Z",
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.depends_on": "vpn:service_started:false"
+                    }
                 },
-                {
-                    "com.docker.compose.project": "stack",
-                    "com.docker.compose.service": "db"
+                "HostConfig": {
+                    "NetworkMode": "container:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 }
-            ]
+            },
+            "known": {},
+            "labelMatches": [
+                {
+                    "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                    "name": "stack-vpn-1",
+                    "created": 1767225710
+                }
+            ],
+            "templateModes": {},
+            "compose": {
+                "services": {
+                    "app": {
+                        "network_mode": "service:vpn"
+                    }
+                }
+            },
+            "expected": {
+                "modes": {},
+                "error": "NetworkMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
+            },
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "stale id, no labels, no template",
@@ -588,11 +1216,13 @@
             "known": {},
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "IpcMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "one field fine, another stale",
@@ -615,11 +1245,13 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "PidMode joins container aaaaaaaaaaaa, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         },
         {
             "name": "parent inspect without a name",
@@ -641,11 +1273,13 @@
             },
             "labelMatches": [],
             "templateModes": {},
+            "compose": false,
             "expected": {
                 "modes": {},
                 "error": "NetworkMode joins container pppppppppppp, which no longer exists, and its replacement cannot be found. Nothing was changed. Recreate this container from its template with the parent's name instead of its id"
             },
-            "labelsAsked": []
+            "labelsAsked": [],
+            "composeAsked": []
         }
     ],
     "dependentsByParent": [

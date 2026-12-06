@@ -1,3 +1,8 @@
+import { statSync } from 'node:fs';
+
+import { createComposeRunner, type ComposeRunner } from '../compose/compose-runner.js';
+import { normalizePath, safeProjectName } from '../paths/paths.js';
+
 /**
  * Containers that join another container's namespaces (`container:<ref>` in
  * NetworkMode, IpcMode or PidMode), ported from `DockerClient.php`
@@ -40,71 +45,126 @@ export function parseSharedModes(extraParams: string): Partial<Record<SharedFiel
 /** `created` is the container list's `Created`, in unix seconds. */
 type FindByLabels = (labels: Record<string, string>) => Promise<{ id: string; name: string; created: number }[]>;
 
-/** Whole unix seconds of an inspect `Created` (RFC 3339, nanoseconds), or null. Same as PHP `createdSeconds`. */
-function createdSeconds(created: unknown): number | null {
-    if (typeof created !== 'string' || created === '') return null;
-    const ms = Date.parse(created.replace(/\.\d+/, ''));
-    return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+/** The validated arguments of one `docker compose config` run. */
+export interface ComposeConfigRequest {
+    project: string;
+    workingDir: string;
+    files: string[];
 }
 
+/** The decoded `docker compose config --format json`, or null on any failure. */
+export type ComposeConfigReader = (request: ComposeConfigRequest) => Promise<Raw | null>;
+
+const COMPOSE_CONFIG_TIMEOUT_MS = 30_000;
+
 /**
- * The name of the one container a Compose child joined through a `service:`
- * mode, or null.
- *
- * Docker stores `container:<full id>` for those modes and no record maps a
- * dead id to a name, so the parent is inferred. The `depends_on` label
- * (`service:condition:restart,...`) cannot tell the implicit dependency of
- * `network_mode: service:p` from a user-written one: its restart flag changes
- * with the user's other settings. So the flag is ignored and this rule is used.
- *
- * Candidates are the containers of every service named in the child's
- * `depends_on` label that run in the child's Compose project (the lookup
- * matches `com.docker.compose.project`) and were created LATER than the
- * child. A parent the child joined was recreated after the child was
- * created, so an older container cannot be the dead parent. Exactly one
- * candidate gives its name. Zero or several give null, and the caller refuses.
+ * Same as PHP `DockerClient::runComposeConfig`: argv array, no shell, a
+ * timeout. A non-zero exit, a timeout, a missing binary or invalid JSON gives null.
  */
-async function composeParentName(inspect: Raw, findByLabels: FindByLabels): Promise<string | null> {
-    const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
-    const project = String(labels['com.docker.compose.project'] ?? '');
-    const dependsOn = String(labels['com.docker.compose.depends_on'] ?? '');
-    const childCreated = createdSeconds(inspect.Created);
-    if (project === '' || dependsOn === '' || childCreated === null) return null;
-    const services = new Set<string>();
-    for (const entry of dependsOn.split(',')) {
-        const service = entry.trim().split(':')[0];
-        if (service !== '') services.add(service);
-    }
-    const selfId = String(inspect.Id ?? '');
-    const candidates: string[] = [];
-    for (const service of services) {
-        const found = await findByLabels({
-            'com.docker.compose.project': project,
-            'com.docker.compose.service': service,
-        });
-        for (const c of found) {
-            if ((c.id ?? '') !== selfId && (c.name ?? '') !== '' && Number(c.created ?? 0) > childCreated) {
-                candidates.push(c.name);
-            }
+export function composeConfigReader(runner: ComposeRunner): ComposeConfigReader {
+    return async ({ project, workingDir, files }) => {
+        const args = ['compose', '-p', project, '--project-directory', workingDir];
+        for (const file of files) args.push('-f', file);
+        args.push('config', '--format', 'json');
+        const result = await runner.exec(args, { timeoutMs: COMPOSE_CONFIG_TIMEOUT_MS });
+        if (!result.success) return null;
+        try {
+            const decoded = JSON.parse(result.stdout);
+            return decoded !== null && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded : null;
+        } catch {
+            return null;
         }
+    };
+}
+
+export const readComposeConfig: ComposeConfigReader = composeConfigReader(createComposeRunner());
+
+const isKind = (path: string, kind: 'file' | 'directory'): boolean => {
+    try {
+        const stat = statSync(path);
+        return kind === 'file' ? stat.isFile() : stat.isDirectory();
+    } catch {
+        return false;
     }
-    return candidates.length === 1 ? candidates[0] : null;
+};
+
+const COMPOSE_KEYS: Record<SharedField, string> = { NetworkMode: 'network_mode', IpcMode: 'ipc', PidMode: 'pid' };
+
+/**
+ * The name of the container a Compose child joined through `field`, or null.
+ * Same rule as PHP `composeParentName`.
+ *
+ * Docker stores `container:<full id>` for `network_mode: service:p` and no
+ * record maps a dead id to a name. The child's Compose labels cannot tell
+ * `network_mode: service:p` from `network_mode: container:<other>`, so a
+ * guess from `depends_on` could silently move a container off its VPN.
+ * Compose itself is asked instead.
+ *
+ * Only a child with a `com.docker.compose.project` label is considered. Its
+ * project name, `config_files` and `working_dir` labels are attacker
+ * influenced, so the project goes through safeProjectName() and every path
+ * must be absolute, normalizePath()-clean, and (files) an existing regular
+ * file. No containment root applies: a stack lives anywhere. Then
+ * `docker compose config --format json` runs, and the child's service gives
+ * the mode: `service:<s>` names the one container of that service in the
+ * project (none or several refuse), `container:<n>` names that container if
+ * it exists. Anything else gives null, and the caller refuses.
+ */
+async function composeParentName(
+    inspect: Raw,
+    field: SharedField,
+    inspectRef: (ref: string) => Promise<Raw | null>,
+    findByLabels: FindByLabels,
+    composeConfig: ComposeConfigReader,
+): Promise<string | null> {
+    const labels = (inspect.Config?.Labels ?? {}) as Record<string, string>;
+    const project = safeProjectName(String(labels['com.docker.compose.project'] ?? ''));
+    const service = String(labels['com.docker.compose.service'] ?? '');
+    if (project === null || service === '') return null;
+    const workingDir = normalizePath(String(labels['com.docker.compose.project.working_dir'] ?? ''));
+    if (workingDir === null || !isKind(workingDir, 'directory')) return null;
+    const files: string[] = [];
+    for (const raw of String(labels['com.docker.compose.project.config_files'] ?? '').split(',')) {
+        const file = normalizePath(raw.trim());
+        if (file === null || !isKind(file, 'file')) return null;
+        files.push(file);
+    }
+    if (files.length === 0 || new Set(files).size !== files.length) return null;
+
+    const config = await composeConfig({ project, workingDir, files });
+    const value = config?.services?.[service]?.[COMPOSE_KEYS[field]];
+    if (typeof value !== 'string') return null;
+    const selfId = String(inspect.Id ?? '');
+    if (value.startsWith('service:')) {
+        const target = value.slice('service:'.length);
+        if (target === '') return null;
+        const found = (
+            await findByLabels({ 'com.docker.compose.project': project, 'com.docker.compose.service': target })
+        ).filter((c) => (c.id ?? '') !== selfId && (c.name ?? '') !== '');
+        return found.length === 1 ? found[0].name : null;
+    }
+    if (value.startsWith('container:')) {
+        const parent = await inspectRef(value.slice('container:'.length));
+        if (parent && (parent.Id ?? '') !== selfId) return trimSlashes(parent.Name) || null;
+    }
+    return null;
 }
 
 /**
  * Point NetworkMode, IpcMode and PidMode that join another container at that
  * container's current name. `inspectRef` gives null for a parent that is gone.
  * When it is gone, the Unraid template's name for it is tried, then the
- * Compose rule of `composeParentName`: of the containers of the services in the
- * child's `depends_on` label (restart flag ignored), in its project, exactly one
- * must have been created later than the child. Otherwise the result carries an
- * error, so the caller fails before it stops or renames anything.
+ * Compose rule of `composeParentName`: the child's own Compose files, read by
+ * `docker compose config`, say which service or container it joined.
+ * Otherwise the result carries an error, so the caller fails before it stops
+ * or renames anything.
  */
 export async function planSharedNamespaces(
     inspect: Raw,
     inspectRef: (ref: string) => Promise<Raw | null>,
     findByLabels: FindByLabels,
     templateModes: Partial<Record<SharedField, string>> = {},
+    composeConfig: ComposeConfigReader = readComposeConfig,
 ): Promise<PlanResult> {
     const modes: PlanResult['modes'] = {};
     const hostConfig = (inspect.HostConfig ?? {}) as Raw;
@@ -132,7 +192,7 @@ export async function planSharedNamespaces(
                 name = trimSlashes(fromTemplate.Name) || null;
             }
         }
-        name ??= await composeParentName(inspect, findByLabels);
+        name ??= await composeParentName(inspect, field, inspectRef, findByLabels, composeConfig);
         if (name === null) {
             const shown = ref.length > 12 ? ref.slice(0, 12) : ref;
             return {
