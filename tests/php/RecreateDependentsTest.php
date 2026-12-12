@@ -557,7 +557,7 @@ final class RecreateDependentsTest extends TestCase
     }
 
     #[Test]
-    public function dependent_events_flag_a_recreated_dependent_on_both_event_names(): void
+    public function dependent_events_name_each_dependent_by_outcome(): void
     {
         $events = dependentEvents([
             ['success' => true, 'name' => 'ok', 'parent' => 'parent', 'id' => self::A, 'recreated' => true],
@@ -569,9 +569,10 @@ final class RecreateDependentsTest extends TestCase
 
         $this->assertSame(['recreated', 'recreate_error', 'recreate_error'], array_column($events, 0));
         $this->assertSame('ok', $events[0][1]['container']);
-        $this->assertTrue($events[0][1]['recreated']);
+        $this->assertArrayNotHasKey('recreated', $events[0][1]);
         $this->assertSame('no-start', $events[1][1]['container']);
-        $this->assertTrue($events[1][1]['recreated']);
-        $this->assertFalse($events[2][1]['recreated']);
+        $this->assertArrayNotHasKey('recreated', $events[1][1]);
+        $this->assertSame('untouched', $events[2][1]['container']);
+        $this->assertArrayNotHasKey('recreated', $events[2][1]);
     }
 }

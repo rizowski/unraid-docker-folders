@@ -38,16 +38,12 @@ export interface DockerFoldersPullRecreatingEvent {
 export interface DockerFoldersPullRecreatedEvent {
     type: 'recreated';
     container: string;
-    /** Set for a dependent: it was recreated, so it has a new id. */
-    recreated?: boolean;
     message: string;
 }
 
 export interface DockerFoldersPullRecreateErrorEvent {
     type: 'recreate_error';
     container: string;
-    /** Set for a dependent that was recreated but then failed to start: it has a new id. */
-    recreated?: boolean;
     message: string;
 }
 

@@ -1228,7 +1228,7 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
         expect(Object.keys(JSON.parse(readFileSync(paths.webui, 'utf8')))).toEqual(['sonarr']);
     });
 
-    it('marks a dependent event as recreated, also when the recreated dependent did not start', async () => {
+    it('emits a recreated or recreate_error event per dependent, with no recreated flag', async () => {
         const run = async () => {
             const seen: { type: string; container?: string; recreated?: boolean }[] = [];
             const done = new Promise<void>((resolve) => {
@@ -1249,14 +1249,16 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
         inspectedImage.set(CONTAINER_IDS.sonarr, SONARR_IMAGE_ID);
 
         const ok = await run();
-        expect(ok.find((e) => e.container === 'sonarr' && e.type === 'recreated')?.recreated).toBe(true);
-        expect(ok.find((e) => e.container === 'plex' && e.type === 'recreated')?.recreated).toBeUndefined();
+        expect(ok.find((e) => e.container === 'sonarr' && e.type === 'recreated')).toBeDefined();
+        expect(ok.find((e) => e.container === 'plex' && e.type === 'recreated')).toBeDefined();
+        expect(ok.some((e) => 'recreated' in e)).toBe(false);
 
         startFails = true;
         docker.setContainers(listed);
         const failed = await run();
         const error = failed.find((e) => e.type === 'recreate_error' && e.container === 'sonarr');
-        expect(error?.recreated).toBe(true);
+        expect(error).toBeDefined();
+        expect(error && 'recreated' in error).toBe(false);
     });
 
     it('marks the tag of a dependent that moved to a newer build current, after the batch image', async () => {

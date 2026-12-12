@@ -854,20 +854,18 @@ function dependentImageNote(array $dep): string
 
 /**
  * The SSE events for the dependents of a recreated container, as
- * [event name, payload] pairs. A recreated dependent carries `recreated: true`
- * on both names: a dependent that was recreated but did not start has a new id
- * too, so the client must refetch.
+ * [event name, payload] pairs. The client refetches the container list on
+ * either name, which picks up the new id of a dependent that was recreated.
  */
 function dependentEvents(array $dependents): array
 {
   $events = [];
   foreach ($dependents as $dep) {
     if ($dep['success']) {
-      $events[] = ['recreated', ['container' => $dep['name'], 'recreated' => true, 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}" . dependentImageNote($dep)]];
+      $events[] = ['recreated', ['container' => $dep['name'], 'message' => "{$dep['name']} recreated to join the new {$dep['parent']}" . dependentImageNote($dep)]];
     } else {
       $events[] = ['recreate_error', [
         'container' => $dep['name'] ?: $dep['parent'],
-        'recreated' => !empty($dep['recreated']),
         'message' => dependentFailureMessage($dep),
       ]];
     }
