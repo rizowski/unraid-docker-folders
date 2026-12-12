@@ -373,7 +373,7 @@ describe('RecreateService', () => {
 
             const result = await service.recreateContainer(OLD_ID);
 
-            expect(result.error).toMatch(new RegExp(`^Failed to create new container ${NAME}: no such image The original container is still named`));
+            expect(result.error).toMatch(new RegExp(`^Failed to create new container ${NAME}: no such image\\. Rollback: The original container is still named`));
         });
     });
 

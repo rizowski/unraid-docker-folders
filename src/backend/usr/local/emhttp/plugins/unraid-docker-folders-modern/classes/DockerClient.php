@@ -3115,7 +3115,7 @@ class DockerClient
    * @param string $tempName The temporary name the original holds now
    * @param bool $restart Start the original again
    * @return string Empty when the original is back under its own name, else
-   *   a sentence to append to the error
+   *   ". Rollback: ..." to append to the error
    */
   private function rollbackRecreate($newId, $oldId, $containerName, $tempName, $restart)
   {
@@ -3168,7 +3168,7 @@ class DockerClient
       $problems[] = "The original container did not start: {$this->lastError}";
     }
 
-    return $problems ? ' ' . implode(' ', $problems) : '';
+    return $problems ? '. Rollback: ' . implode(' ', $problems) : '';
   }
 
   /**

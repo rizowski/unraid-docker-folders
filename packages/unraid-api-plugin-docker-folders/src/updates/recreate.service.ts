@@ -870,7 +870,7 @@ export class RecreateService {
      * temporary name (issue #57). A failed remove is checked with an inspect
      * that answers 404, and repeated if the container is still there. The
      * rename is tried a few times too. Returns '' when the original is back
-     * under its own name, else a sentence to append to the error that names
+     * under its own name, else ". Rollback: ..." to append to the error, which names
      * the container to fix by hand. Never throws.
      */
     private async rollbackRecreate(
@@ -927,7 +927,7 @@ export class RecreateService {
             if (started !== '') problems.push(started.trim());
         }
 
-        return problems.length > 0 ? ` ${problems.join(' ')}` : '';
+        return problems.length > 0 ? `. Rollback: ${problems.join(' ')}` : '';
     }
 
     /** True when Docker answers 404 for the container. Any other answer, including an error, is not proof. */

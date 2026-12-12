@@ -125,6 +125,7 @@ final class DockerClientRecreateRollbackTest extends TestCase
         $this->assertStringContainsString('app-recreating-1', $text);
         $this->assertStringContainsString('name in use', $text);
         $this->assertStringContainsString('by hand', $text);
+        $this->assertStringStartsWith('. Rollback: ', $text);
         $renames = array_filter($this->requests(), fn($r) => str_contains($r, '/rename'));
         $this->assertCount(DockerClient::ROLLBACK_ATTEMPTS, $renames);
         // The original still starts, so the service is not left down.
