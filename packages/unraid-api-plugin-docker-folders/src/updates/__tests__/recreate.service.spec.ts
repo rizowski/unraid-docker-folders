@@ -27,6 +27,8 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const failStartFor = new Set<string>();
     const failRenameFor = new Set<string>();
     const failRenameBackFor = new Set<string>();
+    // A rename to the temporary name that the daemon finishes, though the client sees an error (a timeout).
+    const timeoutRenameFor = new Set<string>();
     let renamedTo: string | null = null;
     const failRemoveFor = new Set<string>();
     let failInspect: Error | null = null;
@@ -126,6 +128,10 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         renameContainer: async (id: string, newName: string) => {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
+            if (timeoutRenameFor.has(id) && newName.includes('-recreating-')) {
+                renamedTo = newName;
+                throw new Error(`rename timed out for ${id}`);
+            }
             // Only the rename back to the real name fails, not the one to the temporary name.
             if (failRenameBackFor.has(id) && !newName.includes('-recreating-')) throw new Error(`rename failed for ${id}`);
             renamedTo = newName;
@@ -194,6 +200,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         failStart: (id: string) => failStartFor.add(id),
         failRename: (id: string) => failRenameFor.add(id),
         failRenameBack: (id: string) => failRenameBackFor.add(id),
+        timeoutRename: (id: string) => timeoutRenameFor.add(id),
         failRemove: (id: string) => failRemoveFor.add(id),
         failCreate: (error: Error) => {
             failCreate = error;
@@ -285,12 +292,13 @@ describe('RecreateService', () => {
 
         expect(result.success).toBe(false);
         expect(result.error).toMatch(new RegExp(`^Failed to rename container ${NAME}:`));
-        expect(docker.calls).toEqual([
+        // The rollback checks the name too, since a failed rename may have taken effect.
+        expect(docker.calls.slice(0, 3)).toEqual([
             `inspect ${OLD_ID}`,
             `stop ${OLD_ID} t=30`,
             expect.stringMatching(new RegExp(`^rename ${OLD_ID}->${NAME}-recreating-\\d+$`)),
-            `start ${OLD_ID}`,
         ]);
+        expect(docker.calls).toContain(`start ${OLD_ID}`);
         expect(docker.calls.some((c) => c.startsWith('create'))).toBe(false);
     });
 
@@ -384,6 +392,27 @@ describe('RecreateService', () => {
 
             expect(result.success).toBe(false);
             expect(result.error).toMatch(/by hand/);
+        });
+
+        it('a rename to the temporary name that timed out but took effect is renamed back', async () => {
+            docker.timeoutRename(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(new RegExp(`^Failed to rename container ${NAME}: rename timed out for ${OLD_ID}$`));
+            expect(renameBackCalls()).toHaveLength(1);
+            expect(docker.calls).toContain(`start ${OLD_ID}`);
+            expect(docker.calls.some((c) => c.startsWith('create'))).toBe(false);
+        });
+
+        it('a rename to the temporary name that keeps the original under it says so', async () => {
+            docker.timeoutRename(OLD_ID);
+            docker.failRenameBack(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.error).toMatch(new RegExp(`still named ${NAME}-recreating-\\d+ .*by hand`));
         });
 
         it('a create failure with a rename back that fails is reported too', async () => {

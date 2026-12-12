@@ -583,7 +583,9 @@ export class RecreateService {
             try {
                 await this.docker.renameContainer(oldId, tempName);
             } catch (error) {
-                const rollback = wasRunning ? await this.startOriginal(oldId) : '';
+                // A rename that timed out may have finished in the daemon, leaving
+                // the original under its temporary name. The rollback checks for that.
+                const rollback = await this.rollbackRecreate(null, oldId, containerName, tempName, wasRunning);
                 return {
                     success: false,
                     newId: null,

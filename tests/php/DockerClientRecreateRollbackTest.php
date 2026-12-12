@@ -159,4 +159,46 @@ final class DockerClientRecreateRollbackTest extends TestCase
         $this->assertSame('', $this->rollback($client, null, false));
         $this->assertCount(1, array_filter($this->requests(), fn($r) => str_contains($r, '/rename')));
     }
+
+    /** Rules for a recreate of a stopped container named app that fails at the rename to the temporary name. */
+    private function renameFailureRules(array $renameBack): array
+    {
+        $inspect = '{"Id":"oldid","Name":"/app","State":{"Running":false},"Config":{"Image":"img:1"},"HostConfig":{}}';
+        return array_merge([
+            ['method' => 'GET', 'match' => '/containers/app/json', 'status' => 200, 'body' => $inspect],
+            // An image with no volumes needs no probe container.
+            ['method' => 'GET', 'match' => '/images/', 'status' => 200, 'body' => '{"Config":{}}'],
+            // The rename to the temporary name times out on the client, but the daemon finishes it.
+            ['method' => 'POST', 'match' => 'rename?name=app-recreating-', 'status' => 500, 'body' => '{"message":"timed out"}'],
+        ], $renameBack);
+    }
+
+    #[Test]
+    public function a_rename_to_the_temporary_name_that_failed_is_renamed_back(): void
+    {
+        $client = $this->clientFor($this->renameFailureRules([
+            ['method' => 'POST', 'match' => '/containers/oldid/rename?name=app', 'status' => 204],
+        ]));
+
+        $result = $client->recreateContainer('app');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringStartsWith('Failed to rename container app:', $result['error']);
+        $this->assertStringNotContainsString('Rollback', $result['error']);
+        $this->assertContains('POST /containers/oldid/rename?name=app', $this->requests());
+        $this->assertEmpty(array_filter($this->requests(), fn($r) => str_starts_with($r, 'POST /containers/create')));
+    }
+
+    #[Test]
+    public function a_rename_to_the_temporary_name_that_leaves_the_original_under_it_says_so(): void
+    {
+        $client = $this->clientFor($this->renameFailureRules([
+            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"Name":"/app-recreating-1","State":{}}'],
+            ['method' => 'POST', 'match' => '/containers/oldid/rename?name=app', 'status' => 409, 'body' => '{"message":"name in use"}'],
+        ]));
+        $result = $client->recreateContainer('app');
+
+        $this->assertStringContainsString('. Rollback: The original container is still named app-recreating-', $result['error']);
+        $this->assertStringContainsString('by hand', $result['error']);
+    }
 }

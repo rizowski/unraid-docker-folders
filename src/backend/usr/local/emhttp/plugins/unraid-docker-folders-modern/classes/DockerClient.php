@@ -3046,11 +3046,11 @@ class DockerClient
 
       // 4. Rename old container
       if (!$this->renameContainer($oldId, $tempName)) {
-        // Try to restart if it was running
-        if ($wasRunning) {
-          $this->startContainer($oldId);
-        }
-        $result['error'] = "Failed to rename container {$containerName}: " . $this->lastError;
+        // A rename that timed out may have finished in the daemon, leaving the
+        // original under its temporary name. The rollback checks for that.
+        $renameError = $this->lastError;
+        $rollback = $this->rollbackRecreate(null, $oldId, $containerName, $tempName, $wasRunning);
+        $result['error'] = "Failed to rename container {$containerName}: {$renameError}" . $rollback;
         return $result;
       }
 
