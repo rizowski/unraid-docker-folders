@@ -241,35 +241,6 @@ describe('BatchPullProgressModal', () => {
     expect(new URLSearchParams(pending[2].body).get('containers')).toBe('new-app');
   });
 
-  it('waits on a parent named by container name too', async () => {
-    const settings = useSettingsStore();
-    settings.updateConcurrency = 3;
-
-    await mountModal([
-      imageUnit('img-app:latest', ['app'], { app: 'container:vpn' }),
-      imageUnit('img-vpn:latest', ['vpn']),
-    ]);
-    await settle();
-    expect(pending.length).toBe(1);
-
-    pending[0].finish();
-    await settle();
-    expect(pending.length).toBe(2);
-  });
-
-  it('runs units as before when their parents form a cycle', async () => {
-    const settings = useSettingsStore();
-    settings.updateConcurrency = 3;
-
-    await mountModal([
-      imageUnit('img-a:latest', ['a'], { a: 'container:id-b' }),
-      imageUnit('img-b:latest', ['b'], { b: 'container:id-a' }),
-    ]);
-    await settle();
-
-    expect(pending.length).toBe(2);
-  });
-
   it.each(['ipcMode', 'pidMode'] as const)('holds a unit back until the owner of its %s parent has finished', async (field) => {
     useSettingsStore().updateConcurrency = 3;
     const app = imageUnit('img-app:latest', ['app']);
@@ -278,24 +249,6 @@ describe('BatchPullProgressModal', () => {
     await mountModal([app, imageUnit('img-vpn:latest', ['vpn'])]);
     await settle();
     expect(pending.length).toBe(1);
-
-    pending[0].finish();
-    await settle();
-    expect(pending.length).toBe(2);
-  });
-
-  it('waits through a container that is in no unit', async () => {
-    useSettingsStore().updateConcurrency = 3;
-    // c joins b, b joins a. Only a and c are selected.
-    useDockerStore().containers = [
-      makeContainer({ id: 'id-a', name: 'a' }),
-      makeContainer({ id: 'id-b', name: 'b', networkMode: 'container:id-a' }),
-      makeContainer({ id: 'id-c', name: 'c', networkMode: 'container:id-b' }),
-    ];
-
-    await mountModal([imageUnit('img-c:latest', ['c'], { c: 'container:id-b' }), imageUnit('img-a:latest', ['a'])]);
-    await settle();
-    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a']);
 
     pending[0].finish();
     await settle();

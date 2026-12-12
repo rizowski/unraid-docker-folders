@@ -207,9 +207,11 @@ final class DockerClientSharedNamespaceTest extends TestCase
     #[Test]
     public function aChildThatIsNotFromComposeStillPointsAtItsTemplate(): void
     {
-        $plan = $this->plan(self::child(['NetworkMode' => 'container:' . self::OLD]), null);
+        $calls = [];
+        $plan = $this->plan(self::child(['NetworkMode' => 'container:' . self::OLD]), ['services' => []], [], [], $calls);
 
         $this->assertStringContainsString('Recreate this container from its template', (string) $plan['error']);
+        $this->assertSame([], $calls);
     }
 
     private static function svc(string $name): array
@@ -270,43 +272,6 @@ final class DockerClientSharedNamespaceTest extends TestCase
         );
         $this->assertNull($plan['error']);
         $this->assertSame(['NetworkMode' => 'container:ext'], $plan['modes']);
-    }
-
-    #[Test]
-    public function ipcServiceModeResolves(): void
-    {
-        $plan = $this->plan(
-            $this->composeChild('IpcMode'),
-            ['services' => ['app' => ['ipc' => 'service:vpn']]],
-            ['vpn' => self::svc('stack-vpn-1')]
-        );
-        $this->assertNull($plan['error']);
-        $this->assertSame(['IpcMode' => 'container:stack-vpn-1'], $plan['modes']);
-    }
-
-    #[Test]
-    public function pidServiceModeResolves(): void
-    {
-        $plan = $this->plan(
-            $this->composeChild('PidMode'),
-            ['services' => ['app' => ['pid' => 'service:vpn']]],
-            ['vpn' => self::svc('stack-vpn-1')]
-        );
-        $this->assertSame(['PidMode' => 'container:stack-vpn-1'], $plan['modes']);
-    }
-
-    #[Test]
-    public function serviceWithNoOrSeveralContainersIsRefused(): void
-    {
-        $two = [['id' => 'x', 'name' => 'a'], ['id' => 'y', 'name' => 'b']];
-        foreach ([[], $two] as $found) {
-            $plan = $this->plan(
-                $this->composeChild(),
-                ['services' => ['app' => ['network_mode' => 'service:vpn']]],
-                ['vpn' => $found]
-            );
-            $this->assertNotNull($plan['error']);
-        }
     }
 
     #[Test]
@@ -380,10 +345,6 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $config = ['services' => ['app' => ['network_mode' => 'service:vpn']]];
         $oneoff = ['id' => self::NEW, 'name' => 'stack-vpn-run-1', 'oneoff' => true];
         $real = ['id' => 'dddd', 'name' => 'stack-vpn-1', 'oneoff' => false];
-
-        $plan = $this->plan($this->composeChild(), $config, ['vpn' => [$oneoff]]);
-        $this->assertNotNull($plan['error']);
-        $this->assertSame([], $plan['modes']);
 
         $plan = $this->plan($this->composeChild(), $config, ['vpn' => [$oneoff, $real]]);
         $this->assertNull($plan['error']);
@@ -480,41 +441,22 @@ final class DockerClientSharedNamespaceTest extends TestCase
         $this->assertStringNotContainsString('docker compose up -d', (string) $plan['error']);
     }
 
-    /** @return array{0: ?string, 1: array} reason text and plan for a service:vpn child */
-    private function refusedWithVpn(array $containers): array
-    {
-        $plan = $this->plan($this->composeChild(), ['services' => ['app' => ['network_mode' => 'service:vpn']]], ['vpn' => $containers]);
-        return [(string) $plan['error'], $plan];
-    }
-
     #[Test]
-    public function aServiceWithNoContainerBlamesTheService(): void
+    public function aRefusedServiceParentNamesItsReason(): void
     {
-        [$error] = $this->refusedWithVpn([]);
-        $this->assertStringContainsString('(service vpn has no container)', $error);
-        $this->assertStringNotContainsString('no usable', $error);
-        $this->assertStringContainsString('Run `docker compose up -d` for the stack stack', $error);
-    }
-
-    #[Test]
-    public function aServiceWithSeveralContainersSaysHowMany(): void
-    {
-        [$error] = $this->refusedWithVpn([['id' => 'b1', 'name' => 'stack-vpn-1'], ['id' => 'b2', 'name' => 'stack-vpn-2']]);
-        $this->assertStringContainsString('(service vpn has 2 containers)', $error);
-    }
-
-    #[Test]
-    public function aServiceWithOnlyAOneOffContainerSaysSo(): void
-    {
-        [$error] = $this->refusedWithVpn([['id' => 'x1', 'name' => 'stack-vpn-run-1', 'oneoff' => true]]);
-        $this->assertStringContainsString('(service vpn has only a one-off container)', $error);
-    }
-
-    #[Test]
-    public function aContainerModeThatDoesNotExistNamesTheContainer(): void
-    {
-        $plan = $this->plan($this->composeChild(), ['services' => ['app' => ['network_mode' => 'container:ext']]]);
-        $this->assertStringContainsString('(container ext does not exist)', (string) $plan['error']);
+        $cases = [
+            '(service vpn has no container)' => [[], 'service:vpn'],
+            '(service vpn has 2 containers)' => [[['id' => 'b1', 'name' => 'stack-vpn-1'], ['id' => 'b2', 'name' => 'stack-vpn-2']], 'service:vpn'],
+            '(service vpn has only a one-off container)' => [[['id' => 'x1', 'name' => 'stack-vpn-run-1', 'oneoff' => true]], 'service:vpn'],
+            '(container ext does not exist)' => [[], 'container:ext'],
+        ];
+        foreach ($cases as $reason => [$containers, $mode]) {
+            $plan = $this->plan($this->composeChild(), ['services' => ['app' => ['network_mode' => $mode]]], ['vpn' => $containers]);
+            $this->assertSame([], $plan['modes'], $reason);
+            $this->assertStringContainsString($reason, (string) $plan['error']);
+            $this->assertStringNotContainsString('no usable', (string) $plan['error'], $reason);
+            $this->assertStringContainsString('Run `docker compose up -d` for the stack stack', (string) $plan['error'], $reason);
+        }
     }
 
     #[Test]
@@ -552,17 +494,8 @@ final class DockerClientSharedNamespaceTest extends TestCase
             self::composeSays(['services' => ['app' => ['network_mode' => 'service:vpn', 'ipc' => 'service:vpn', 'pid' => 'service:vpn']]], $calls)
         );
         $this->assertNull($plan['error']);
-        $this->assertCount(3, $plan['modes']);
+        $this->assertSame(['NetworkMode' => 'container:stack-vpn-1', 'IpcMode' => 'container:stack-vpn-1', 'PidMode' => 'container:stack-vpn-1'], $plan['modes']);
         $this->assertCount(1, $calls);
-    }
-
-    #[Test]
-    public function aChildWithoutAProjectLabelIsRefusedWithoutCompose(): void
-    {
-        $calls = [];
-        $plan = $this->plan(self::child(['NetworkMode' => 'container:' . self::OLD]), ['services' => []], [], [], $calls);
-        $this->assertNotNull($plan['error']);
-        $this->assertSame([], $calls);
     }
 
     private static function recreateClient(array $inspect, array $images, array $others = []): object
