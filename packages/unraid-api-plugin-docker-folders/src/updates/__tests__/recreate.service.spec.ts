@@ -26,6 +26,8 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
     const failStopFor = new Set<string>();
     const failStartFor = new Set<string>();
     const failRenameFor = new Set<string>();
+    const failRenameBackFor = new Set<string>();
+    let renamedTo: string | null = null;
     const failRemoveFor = new Set<string>();
     let failInspect: Error | null = null;
     let failCreate: Error | null = null;
@@ -113,7 +115,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
             }
             calls.push(`inspect ${id}`);
             if (failInspect) throw failInspect;
-            return inspect as Dockerode.ContainerInspectInfo;
+            return (renamedTo === null ? inspect : { ...inspect, Name: `/${renamedTo}` }) as Dockerode.ContainerInspectInfo;
         },
         inspectConfigMac: async (id: string) => {
             macLookups.push(id);
@@ -124,6 +126,9 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         renameContainer: async (id: string, newName: string) => {
             calls.push(`rename ${id}->${newName}`);
             if (failRenameFor.has(id)) throw new Error(`rename failed for ${id}`);
+            // Only the rename back to the real name fails, not the one to the temporary name.
+            if (failRenameBackFor.has(id) && !newName.includes('-recreating-')) throw new Error(`rename failed for ${id}`);
+            renamedTo = newName;
         },
         createContainer: async (name: string, body: Record<string, unknown>) => {
             if (name.includes('-dfm-probe-')) {
@@ -188,6 +193,7 @@ function fakeLifecycleClient(inspect: Partial<Dockerode.ContainerInspectInfo>) {
         failStop: (id: string) => failStopFor.add(id),
         failStart: (id: string) => failStartFor.add(id),
         failRename: (id: string) => failRenameFor.add(id),
+        failRenameBack: (id: string) => failRenameBackFor.add(id),
         failRemove: (id: string) => failRemoveFor.add(id),
         failCreate: (error: Error) => {
             failCreate = error;
@@ -218,6 +224,7 @@ describe('RecreateService', () => {
         docker = fakeLifecycleClient(inspect);
         service = new RecreateService(docker.client);
         service.probeWait = { removeTimeoutMs: 30, sweepRemoveTimeoutMs: 30, lookupRetryMs: 0 };
+        service.rollbackDelayMs = 0;
     }
 
     beforeEach(() => {
@@ -322,6 +329,52 @@ describe('RecreateService', () => {
             `rename ${OLD_ID}->${NAME}`,
             `start ${OLD_ID}`,
         ]);
+    });
+
+    describe('rollback of a failed recreate (issue #57)', () => {
+        const renameBackCalls = () => docker.calls.filter((c) => c === `rename ${OLD_ID}->${NAME}`);
+
+        it('a remove that fails and leaves the new container makes the error say so', async () => {
+            docker.failStart(NEW_ID);
+            docker.failRemove(NEW_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/could not be removed \(remove failed for new-id\)/);
+            expect(docker.calls.filter((c) => c === `remove ${NEW_ID} force=true`)).toHaveLength(3);
+        });
+
+        it('a rename back that keeps failing names the temporary name and still restarts the original', async () => {
+            docker.failStart(NEW_ID);
+            docker.failRenameBack(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(new RegExp(`still named ${NAME}-recreating-\\d+ \\(rename failed for ${OLD_ID}\\)`));
+            expect(result.error).toMatch(/by hand/);
+            expect(renameBackCalls()).toHaveLength(3);
+            expect(docker.calls).toContain(`start ${OLD_ID}`);
+        });
+
+        it('an original that did not restart is reported', async () => {
+            docker.failStart(NEW_ID);
+            docker.failStart(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.error).toMatch(/The original container did not start: start failed for/);
+        });
+
+        it('a create failure with a rename back that fails is reported too', async () => {
+            docker.failCreate(new Error('no such image'));
+            docker.failRenameBack(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.error).toMatch(new RegExp(`^Failed to create new container ${NAME}: no such image The original container is still named`));
+        });
     });
 
     it('succeeds: stops, renames, creates, starts the new one, and removes the old one', async () => {
