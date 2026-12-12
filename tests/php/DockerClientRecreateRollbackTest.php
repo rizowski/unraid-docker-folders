@@ -82,20 +82,15 @@ final class DockerClientRecreateRollbackTest extends TestCase
     {
         $client = $this->clientFor([
             ['method' => 'DELETE', 'match' => '/containers/newid', 'status' => 204],
-            // First inspect of the original: still under the temporary name.
-            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"Name":"/app-recreating-1","State":{}}', 'times' => 1],
             ['method' => 'POST', 'match' => '/containers/oldid/rename', 'status' => 204],
-            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"State":{}}'],
             ['method' => 'POST', 'match' => '/containers/oldid/start', 'status' => 204],
         ]);
 
         $this->assertSame('', $this->rollback($client, 'newid', true));
         $this->assertSame([
             'DELETE /containers/newid?force=1',
-            'GET /containers/newid/json',
-            'GET /containers/oldid/json',
             'POST /containers/oldid/rename?name=app',
-            'GET /containers/oldid/json',
+            'GET /containers/oldid/json', // start checks for a paused container first
             'POST /containers/oldid/start',
         ], $this->requests());
     }
@@ -108,7 +103,7 @@ final class DockerClientRecreateRollbackTest extends TestCase
             ['method' => 'DELETE', 'match' => '/containers/newid', 'status' => 500, 'body' => '{"message":"busy"}', 'times' => 1],
             ['method' => 'GET', 'match' => '/containers/newid/json', 'status' => 200, 'body' => '{"Id":"newid"}', 'times' => 1],
             ['method' => 'DELETE', 'match' => '/containers/newid', 'status' => 204],
-            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"Name":"/app","State":{}}'],
+            ['method' => 'POST', 'match' => '/containers/oldid/rename', 'status' => 204],
         ]);
 
         $this->assertSame('', $this->rollback($client, 'newid', false));
@@ -150,5 +145,17 @@ final class DockerClientRecreateRollbackTest extends TestCase
 
         $this->assertStringContainsString('could not be removed', $text);
         $this->assertStringContainsString('app-recreating-1', $text);
+    }
+
+    #[Test]
+    public function an_original_that_already_has_its_name_is_not_a_failure(): void
+    {
+        $client = $this->clientFor([
+            ['method' => 'POST', 'match' => '/rename', 'status' => 409, 'body' => '{"message":"same name"}'],
+            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"Name":"/app","State":{}}'],
+        ]);
+
+        $this->assertSame('', $this->rollback($client, null, false));
+        $this->assertCount(1, array_filter($this->requests(), fn($r) => str_contains($r, '/rename')));
     }
 }

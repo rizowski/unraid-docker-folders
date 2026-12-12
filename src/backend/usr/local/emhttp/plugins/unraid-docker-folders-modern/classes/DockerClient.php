@@ -3104,9 +3104,9 @@ class DockerClient
    * quietly leaves the original under its temporary name (issue #57).
    *
    * The new container must be gone before the rename, or it still holds the
-   * name. A remove that times out may still finish in the daemon, so the
-   * removal is confirmed with an inspect that answers 404, and repeated if it
-   * is not. The rename is tried a few times too. If a step still fails, the
+   * name. A remove that fails or times out may still finish in the daemon, so
+   * the failure is checked with an inspect that answers 404, and the remove is
+   * repeated if the container is still there. The rename is tried a few times too. If a step still fails, the
    * returned text names the container to fix by hand.
    *
    * @param string|null $newId The new container, or null when none was created
@@ -3123,36 +3123,41 @@ class DockerClient
 
     if ($newId) {
       $gone = false;
+      $removeError = '';
       for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$gone; $try++) {
         if ($try > 0) {
           sleep(self::ROLLBACK_DELAY);
         }
-        $this->removeContainer($newId, true);
-        $removeError = $this->lastError;
-        $this->inspectContainerRaw($newId);
-        $gone = $this->lastErrorCode === 404;
+        // A remove that answers success is final. After a failure, the
+        // daemon may still have finished it, so ask.
+        $gone = $this->removeContainer($newId, true);
+        if (!$gone) {
+          $removeError = $this->lastError;
+          $this->inspectContainerRaw($newId);
+          $gone = $this->lastErrorCode === 404;
+        }
       }
       if (!$gone) {
         $problems[] = "The new container {$newId} could not be removed" . ($removeError !== '' ? " ({$removeError})" : '') . ', so it may still hold the name.';
       }
     }
 
-    // The original may already have its name: the outer catch can run before
-    // the rename, and a rename that timed out here may have finished anyway.
+    // Rename the original back. After a failed try, it may already have its
+    // name: the outer catch can run before the rename, and a rename that
+    // timed out here may have finished anyway.
     $named = false;
     $renameError = '';
     for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$named; $try++) {
       if ($try > 0) {
         sleep(self::ROLLBACK_DELAY);
       }
-      $current = $this->inspectContainerRaw($oldId);
-      if ($current && ltrim($current['Name'] ?? '', '/') === $containerName) {
+      if ($this->renameContainer($oldId, $containerName)) {
         $named = true;
-      } elseif ($this->renameContainer($oldId, $containerName)) {
-        $named = true;
-      } else {
-        $renameError = $this->lastError;
+        continue;
       }
+      $renameError = $this->lastError;
+      $current = $this->inspectContainerRaw($oldId);
+      $named = $current && ltrim($current['Name'] ?? '', '/') === $containerName;
     }
     if (!$named) {
       $problems[] = "The original container is still named {$tempName} ({$renameError}). Rename it back to {$containerName} by hand.";
