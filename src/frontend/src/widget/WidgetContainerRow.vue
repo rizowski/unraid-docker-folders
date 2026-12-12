@@ -89,7 +89,7 @@
       v-if="!busy"
       type="button"
       class="icon-btn shrink-0"
-      :class="isRunning || isPaused ? (isPaused ? 'text-success' : 'text-error') : 'text-success'"
+      :class="isRunning ? 'text-error' : 'text-success'"
       :title="primary.label"
       :aria-label="`${primary.label} ${container.name}`"
       data-widget-primary
@@ -118,7 +118,7 @@ import ActionFailureLine from '@/components/docker/ActionFailureLine.vue';
 import PortProblemLine from '@/components/docker/PortProblemLine.vue';
 import WidgetStatGauges from './WidgetStatGauges.vue';
 import IconGlobe from '@/components/icons/IconGlobe.vue';
-import QuickActionButtons, { type QuickActionButton } from '@/components/docker/QuickActionButtons.vue';
+import QuickActionButtons from '@/components/docker/QuickActionButtons.vue';
 import KebabMenu, { type KebabMenuItem } from '@/components/KebabMenu.vue';
 import { useDockerStore, type Container } from '@/stores/docker';
 import { useSettingsStore } from '@/stores/settings';
@@ -126,7 +126,7 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
-import { QUICK_ACTIONS, QUICK_ACTION_SLOTS, recordQuickAction, resolveQuickActions, type QuickActionId } from '@/utils/quickActions';
+import { QUICK_ACTIONS, QUICK_ACTION_SLOTS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
 import { CONSOLE_ICON, EDIT_ICON, LOGS_ICON } from '@/utils/menuIcons';
 import { useNarrowFrame } from './useNarrowFrame';
 import { formatPercent } from '@/utils/format';
@@ -231,11 +231,8 @@ const availableQuickActions = computed<QuickActionId[]>(() => {
 
 // A narrow tile has room for one button beside Start/Stop.
 const narrow = useNarrowFrame();
-const quickButtons = computed<QuickActionButton[]>(() =>
-  resolveQuickActions(availableQuickActions.value, narrow.value ? 1 : QUICK_ACTION_SLOTS).map((id) => {
-    const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
-    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && editUrl.value ? { href: editUrl.value } : {}) };
-  }),
+const quickButtons = computed(() =>
+  toQuickButtons(resolveQuickActions(availableQuickActions.value, narrow.value ? 1 : QUICK_ACTION_SLOTS), editUrl.value || undefined),
 );
 
 function runQuickAction(id: QuickActionId) {

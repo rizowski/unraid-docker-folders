@@ -370,8 +370,8 @@ import SelectModal from '@/components/SelectModal.vue';
 import AdoptModal from '@/components/docker/AdoptModal.vue';
 import KebabMenu from '@/components/KebabMenu.vue';
 import QuickActionsModal from '@/components/QuickActionsModal.vue';
-import QuickActionButtons, { type QuickActionButton } from '@/components/docker/QuickActionButtons.vue';
-import { QUICK_ACTIONS, recordQuickAction, resolveQuickActions, type QuickActionId } from '@/utils/quickActions';
+import QuickActionButtons from '@/components/docker/QuickActionButtons.vue';
+import { QUICK_ACTIONS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
 import { AUTOSTART_ICON, CONSOLE_ICON, LOGS_ICON, SCHEDULE_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
@@ -1028,12 +1028,7 @@ const availableQuickActions = computed<QuickActionId[]>(() => {
   return QUICK_ACTIONS.map((a) => a.id).filter((id) => ok[id]);
 });
 
-const quickButtons = computed<QuickActionButton[]>(() =>
-  resolveQuickActions(availableQuickActions.value).map((id) => {
-    const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
-    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && editUrl.value ? { href: editUrl.value } : {}) };
-  }),
-);
+const quickButtons = computed(() => toQuickButtons(resolveQuickActions(availableQuickActions.value), editUrl.value || undefined));
 
 function runQuickAction(id: QuickActionId) {
   recordQuickAction(id);

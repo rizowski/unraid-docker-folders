@@ -35,6 +35,23 @@ export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
   { id: 'schedules', label: 'Schedules', icon: SCHEDULE_ICON },
 ];
 
+/** One button on a container row. */
+export interface QuickActionButton {
+  id: QuickActionId;
+  label: string;
+  icon: string;
+  /** Set for a plain link, such as Edit on an Unraid template. */
+  href?: string;
+}
+
+/** Turn resolved ids into buttons. Edit becomes a link when the container has an edit URL. */
+export function toQuickButtons(ids: readonly QuickActionId[], editUrl?: string): QuickActionButton[] {
+  return ids.map((id) => {
+    const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
+    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && editUrl ? { href: editUrl } : {}) };
+  });
+}
+
 const KNOWN = new Set<string>(QUICK_ACTIONS.map((a) => a.id));
 const isQuickActionId = (v: unknown): v is QuickActionId => typeof v === 'string' && KNOWN.has(v);
 
