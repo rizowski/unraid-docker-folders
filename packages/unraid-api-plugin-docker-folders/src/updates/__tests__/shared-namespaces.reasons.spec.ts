@@ -46,7 +46,7 @@ describe('planSharedNamespaces: why a Compose child is refused', () => {
         expect(plan.error).toContain('docker compose up -d');
     });
 
-    const refusal = (config: Record<string, any>, found: Array<Record<string, any>> = []) =>
+    const refusal = (config: Record<string, any>, found: Array<{ id: string; name: string; oneoff?: boolean }> = []) =>
         withStack((child) => planSharedNamespaces(child, async () => null, async () => found, {}, async () => config));
 
     it('blames the service when it has no container', async () => {
