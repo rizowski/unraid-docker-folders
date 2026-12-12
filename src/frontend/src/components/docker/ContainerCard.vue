@@ -131,6 +131,7 @@
       <button v-if="isPaused" @click="emit('resume', container.id)" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Resume"><IconPlay :size="20" /></button>
       <button v-else-if="isRunning" @click="confirmAction = 'stop'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-error hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Stop"><IconStop :size="20" /></button>
       <button v-else @click="emit('start', container.id)" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Start"><IconPlay :size="20" /></button>
+      <QuickActionButtons :items="quickButtons" :container-name="container.name" @run="runQuickAction" />
       <button v-if="isRunning" @click="confirmAction = 'restart'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Restart"><IconRestart :size="20" /></button>
       <button v-if="isStopped" @click="confirmAction = 'remove'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="20" /></button>
       <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="20" /></button>
@@ -151,6 +152,7 @@
         button-class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-text-secondary hover:text-text"
         :class="{ 'ml-auto': !resolvedWebui || !isRunning }"
         @select="handleMenuAction"
+        @track="recordQuickAction"
       />
     </div>
   </div>
@@ -271,6 +273,7 @@
         <button v-if="isPaused" @click="emit('resume', container.id)" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Resume"><IconPlay :size="18" /></button>
         <button v-else-if="isRunning" @click="confirmAction = 'stop'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-error hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Stop"><IconStop :size="18" /></button>
         <button v-else @click="emit('start', container.id)" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Start"><IconPlay :size="18" /></button>
+        <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="18" hide-on-phone @run="runQuickAction" />
         <button v-if="isRunning" @click="confirmAction = 'restart'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Restart"><IconRestart :size="18" /></button>
         <button v-if="isStopped" @click="confirmAction = 'remove'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="18" /></button>
         <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="18" /></button>
@@ -286,6 +289,7 @@
           button-class="action-btn flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-text-secondary hover:text-text"
           :icon-size="14"
           @select="handleMenuAction"
+          @track="recordQuickAction"
         />
       </div>
     </div>
@@ -334,6 +338,7 @@
       @confirm="handleFolderPicked"
       @cancel="showFolderPicker = false"
     />
+    <QuickActionsModal :is-open="showQuickPicker" @close="showQuickPicker = false" />
     <AdoptModal
       :is-open="adoptOpen"
       :container-name="container.name"
@@ -364,9 +369,12 @@ import InputModal from '@/components/InputModal.vue';
 import SelectModal from '@/components/SelectModal.vue';
 import AdoptModal from '@/components/docker/AdoptModal.vue';
 import KebabMenu from '@/components/KebabMenu.vue';
+import QuickActionsModal from '@/components/QuickActionsModal.vue';
+import QuickActionButtons, { type QuickActionButton } from '@/components/docker/QuickActionButtons.vue';
+import { QUICK_ACTIONS, recordQuickAction, resolveQuickActions, type QuickActionId } from '@/utils/quickActions';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
-import { AUTOSTART_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
+import { AUTOSTART_ICON, CONSOLE_ICON, LOGS_ICON, SCHEDULE_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
 import StatsBar from '@/components/common/StatsBar.vue';
 import DragHandle from '@/components/common/DragHandle.vue';
 import ChevronIcon from '@/components/common/ChevronIcon.vue';
@@ -965,18 +973,18 @@ const actionMenuItems = computed<KebabMenuItem[]>(() => [
     { label: 'Resume', icon: 'M6 4l14 8-14 8z', action: 'resume', class: 'text-success', show: onMobileList.value && isPaused.value },
     { label: 'Restart', icon: 'M1 4v6h6|M3.51 15a9 9 0 1 0 2.13-9.36L1 10', action: 'restart', class: 'text-primary', show: onMobileList.value && isRunning.value },
     { label: 'Stop', icon: 'M6 6h12v12H6z', action: 'stop', class: 'text-error', show: onMobileList.value && isRunning.value },
-    { label: 'Force Update', icon: DOWNLOAD_ICON, action: 'force-update', class: 'text-warning', show: !hasUpdate.value && !isCompose.value },
+    { label: 'Force Update', icon: DOWNLOAD_ICON, action: 'force-update', track: 'force-update', class: 'text-warning', show: !hasUpdate.value && !isCompose.value },
     // Shown before settings land so the menu doesn't grow an entry a moment
     // after it opens; disabled until we know update checks are actually on.
-    { label: updatesStore.isCheckingImage(props.container.image) ? 'Checking for Updates…' : 'Check for Updates', icon: REFRESH_ICON, action: 'check-updates', show: !settingsStore.loaded || settingsStore.enableUpdateChecks, disabled: !settingsStore.loaded, title: settingsStore.loaded ? undefined : 'Loading settings…' },
-    { label: 'Console', icon: 'M4 17l6-5-6-5|M12 19h8', action: 'console', show: isRunning.value && !isCompose.value },
-    { label: 'Logs', icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z|M14 2v6h6|M16 13H8|M16 17H8|M10 9H8', action: 'logs', show: !isCompose.value },
+    { label: updatesStore.isCheckingImage(props.container.image) ? 'Checking for Updates…' : 'Check for Updates', icon: REFRESH_ICON, action: 'check-updates', track: 'check-updates', show: !settingsStore.loaded || settingsStore.enableUpdateChecks, disabled: !settingsStore.loaded, title: settingsStore.loaded ? undefined : 'Loading settings…' },
+    { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
+    { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
     // `href` is empty for an unmanaged container, so KebabMenu falls through to
     // its button branch, which is the only one that honours disabled/title.
     // A compose container takes that branch on purpose: Unraid has no template
     // to open for it, and the file that actually defines it is the stack's.
     // Same label either way, so the entry keeps its place in the sorted list.
-    { label: 'Edit', icon: EDIT_ICON, ...editEntry.value },
+    { label: 'Edit', icon: EDIT_ICON, track: 'edit', ...editEntry.value },
   ]),
   { divider: true },
   { label: 'Remove', icon: TRASH_ICON, action: 'remove', class: 'text-error', show: onMobileList.value && isStopped.value },
@@ -991,8 +999,9 @@ const autostartMenuItems = computed<KebabMenuItem[]>(() => [
 /** Where the container lives and runs from: adoption, schedules, folder. */
 const optionMenuItems = computed<KebabMenuItem[]>(() => byLabel([
   { label: 'Adopt into Unraid', icon: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4|M17 8l-5-5-5 5|M12 3v12', action: 'adopt', show: canAdopt.value },
-  { label: 'Schedules', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z|M12 6v6l4 2', action: 'schedules' },
+  { label: 'Schedules', icon: SCHEDULE_ICON, action: 'schedules', track: 'schedules' },
   { label: `Security Findings (${securityFindings.value.length})`, icon: SHIELD_ICON, action: 'security', show: securityFindings.value.length > 0 },
+  { label: 'Quick actions…', icon: GEAR_ICON, action: 'quick-actions' },
   { label: `${folderVerb.value} to Folder…`, icon: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z|M12 11v6|M9 14h6', action: 'pick-folder', show: folderTargets.value.length > 0 },
 ]));
 
@@ -1002,6 +1011,39 @@ const linkMenuItems = computed<KebabMenuItem[]>(() => byLabel([
   { label: 'Project', icon: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71|M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71', href: projectUrl.value || imageLink.value || '', target: '_blank', show: !!(projectUrl.value || imageLink.value) },
   { label: 'Support', icon: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', href: supportUrl.value || '', target: '_blank', show: !!supportUrl.value },
 ]));
+
+const showQuickPicker = ref(false);
+
+/** Quick actions that make sense for this container's state. */
+const availableQuickActions = computed<QuickActionId[]>(() => {
+  const compose = isCompose.value;
+  const ok: Record<QuickActionId, boolean> = {
+    edit: !!editUrl.value || !!composeProject.value,
+    logs: !compose,
+    console: isRunning.value && !compose,
+    'force-update': !hasUpdate.value && !compose,
+    'check-updates': settingsStore.loaded && settingsStore.enableUpdateChecks,
+    schedules: true,
+  };
+  return QUICK_ACTIONS.map((a) => a.id).filter((id) => ok[id]);
+});
+
+const quickButtons = computed<QuickActionButton[]>(() =>
+  resolveQuickActions(availableQuickActions.value).map((id) => {
+    const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
+    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && editUrl.value ? { href: editUrl.value } : {}) };
+  }),
+);
+
+function runQuickAction(id: QuickActionId) {
+  recordQuickAction(id);
+  if (id === 'edit') {
+    // A link button navigates itself; only the compose editor needs a call.
+    if (!editUrl.value) emit('edit-compose', composeProject.value);
+  } else {
+    void handleMenuAction(id);
+  }
+}
 
 async function handleMenuAction(action: string) {
   if (action === 'stop') {
@@ -1036,6 +1078,8 @@ async function handleMenuAction(action: string) {
     emit('security', props.container.id);
   } else if (action === 'edit-compose') {
     emit('edit-compose', composeProject.value);
+  } else if (action === 'quick-actions') {
+    showQuickPicker.value = true;
   } else if (action === 'pick-folder') {
     showFolderPicker.value = true;
   } else if (action === 'console') {
