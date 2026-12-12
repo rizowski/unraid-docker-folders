@@ -2111,6 +2111,22 @@ class DockerClient
   const ROLLBACK_DELAY = 1;
 
   /**
+   * Seconds for the whole rollback. After it passes, no step starts another
+   * try. The first try of each step always runs. The rollback runs inside the
+   * pull.php request, and every remove or rename may wait 30 seconds.
+   */
+  const ROLLBACK_DEADLINE = 60;
+
+  /** @var float Seconds the rollback of a failed recreate may keep retrying */
+  private $rollbackDeadline = self::ROLLBACK_DEADLINE;
+
+  /** Change the rollback deadline (tests use a short one). */
+  public function setRollbackDeadline($seconds)
+  {
+    $this->rollbackDeadline = (float) $seconds;
+  }
+
+  /**
    * Whether a daemon reporting $apiVersion (the bare number from GET /version,
    * e.g. "1.52") keeps an endpoint's MacAddress on create. `network connect` ignores it at any version.
    */
@@ -3107,7 +3123,8 @@ class DockerClient
    * name. A remove that fails or times out may still finish in the daemon, so
    * the failure is checked with an inspect that answers 404, and the remove is
    * repeated if the container is still there. The rename is tried a few times too. If a step still fails, the
-   * returned text names the container to fix by hand.
+   * returned text names the container to fix by hand. The whole rollback has
+   * one deadline (ROLLBACK_DEADLINE): after it passes, no step tries again.
    *
    * @param string|null $newId The new container, or null when none was created
    * @param string $oldId The original container
@@ -3120,12 +3137,16 @@ class DockerClient
   private function rollbackRecreate($newId, $oldId, $containerName, $tempName, $restart)
   {
     $problems = [];
+    $deadline = microtime(true) + $this->rollbackDeadline;
 
     if ($newId) {
       $gone = false;
       $removeError = '';
       for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$gone; $try++) {
         if ($try > 0) {
+          if (microtime(true) >= $deadline) {
+            break;
+          }
           sleep(self::ROLLBACK_DELAY);
         }
         // A remove that answers success is final. After a failure, the
@@ -3149,6 +3170,9 @@ class DockerClient
     $renameError = '';
     for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$named; $try++) {
       if ($try > 0) {
+        if (microtime(true) >= $deadline) {
+          break;
+        }
         sleep(self::ROLLBACK_DELAY);
       }
       if ($this->renameContainer($oldId, $containerName)) {

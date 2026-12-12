@@ -415,6 +415,20 @@ describe('RecreateService', () => {
             expect(result.error).toMatch(new RegExp(`still named ${NAME}-recreating-\\d+ .*by hand`));
         });
 
+        it('stops retrying once the rollback deadline has passed, and still names the temporary name', async () => {
+            service.rollbackDeadlineMs = 0;
+            docker.failStart(NEW_ID);
+            docker.failRemove(NEW_ID);
+            docker.failRenameBack(OLD_ID);
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(docker.calls.filter((c) => c === `remove ${NEW_ID} force=true`)).toHaveLength(1);
+            expect(renameBackCalls()).toHaveLength(1);
+            expect(result.error).toMatch(new RegExp(`still named ${NAME}-recreating-\\d+ .*by hand`));
+            expect(docker.calls).toContain(`start ${OLD_ID}`);
+        });
+
         it('a create failure with a rename back that fails is reported too', async () => {
             docker.failCreate(new Error('no such image'));
             docker.failRenameBack(OLD_ID);

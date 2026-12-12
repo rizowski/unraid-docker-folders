@@ -22,6 +22,11 @@ const RECREATE_STOP_TIMEOUT_SECONDS = 30;
 
 /** Tries for each rollback step of a failed recreate (`DockerClient::ROLLBACK_ATTEMPTS`). */
 const ROLLBACK_ATTEMPTS = 3;
+/**
+ * Milliseconds for the whole rollback (`DockerClient::ROLLBACK_DEADLINE`).
+ * After it passes, no step tries again. The first try of each step always runs.
+ */
+const ROLLBACK_DEADLINE_MS = 60_000;
 
 export interface RecreateResult {
     success: boolean;
@@ -485,6 +490,8 @@ export class RecreateService {
 
     /** Milliseconds between rollback tries (`DockerClient::ROLLBACK_DELAY`). Tests shorten it. */
     rollbackDelayMs = 1_000;
+    /** Milliseconds the whole rollback may keep retrying (`DockerClient::ROLLBACK_DEADLINE`). Tests shorten it. */
+    rollbackDeadlineMs = ROLLBACK_DEADLINE_MS;
 
     /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
     probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
@@ -873,7 +880,8 @@ export class RecreateService {
      * that answers 404, and repeated if the container is still there. The
      * rename is tried a few times too. Returns '' when the original is back
      * under its own name, else ". Rollback: ..." to append to the error, which names
-     * the container to fix by hand. Never throws.
+     * the container to fix by hand. The whole rollback has one deadline
+     * (`rollbackDeadlineMs`): after it passes, no step tries again. Never throws.
      */
     private async rollbackRecreate(
         newId: string | null,
@@ -883,12 +891,16 @@ export class RecreateService {
         restart: boolean,
     ): Promise<string> {
         const problems: string[] = [];
+        const deadline = Date.now() + this.rollbackDeadlineMs;
 
         if (newId !== null) {
             let gone = false;
             let removeError = '';
             for (let attempt = 0; attempt < ROLLBACK_ATTEMPTS && !gone; attempt++) {
-                if (attempt > 0) await sleep(this.rollbackDelayMs);
+                if (attempt > 0) {
+                    if (Date.now() >= deadline) break;
+                    await sleep(this.rollbackDelayMs);
+                }
                 try {
                     await this.docker.getContainer(newId).remove({ force: true });
                     gone = true;
@@ -908,7 +920,10 @@ export class RecreateService {
         let named = false;
         let renameError = '';
         for (let attempt = 0; attempt < ROLLBACK_ATTEMPTS && !named; attempt++) {
-            if (attempt > 0) await sleep(this.rollbackDelayMs);
+            if (attempt > 0) {
+                if (Date.now() >= deadline) break;
+                await sleep(this.rollbackDelayMs);
+            }
             try {
                 await this.docker.renameContainer(oldId, containerName);
                 named = true;

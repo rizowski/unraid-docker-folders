@@ -201,4 +201,24 @@ final class DockerClientRecreateRollbackTest extends TestCase
         $this->assertStringContainsString('. Rollback: The original container is still named app-recreating-', $result['error']);
         $this->assertStringContainsString('by hand', $result['error']);
     }
+
+    #[Test]
+    public function the_rollback_stops_retrying_when_its_deadline_has_passed(): void
+    {
+        $client = $this->clientFor([
+            ['method' => 'DELETE', 'match' => '/containers/newid', 'status' => 500, 'body' => '{"message":"stuck"}'],
+            ['method' => 'GET', 'match' => '/containers/newid/json', 'status' => 200, 'body' => '{"Id":"newid"}'],
+            ['method' => 'GET', 'match' => '/containers/oldid/json', 'status' => 200, 'body' => '{"Name":"/app-recreating-1","State":{}}'],
+            ['method' => 'POST', 'match' => '/rename', 'status' => 409, 'body' => '{"message":"name in use"}'],
+        ]);
+        $client->setRollbackDeadline(0);
+
+        $text = $this->rollback($client, 'newid', false);
+
+        // One try for each step, then it gives up and still names the temporary name.
+        $this->assertCount(1, array_filter($this->requests(), fn($r) => str_starts_with($r, 'DELETE')));
+        $this->assertCount(1, array_filter($this->requests(), fn($r) => str_contains($r, '/rename')));
+        $this->assertStringContainsString('could not be removed', $text);
+        $this->assertStringContainsString('app-recreating-1', $text);
+    }
 }
