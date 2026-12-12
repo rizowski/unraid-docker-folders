@@ -56,6 +56,34 @@
 ## 2026.11.22-dev1
 ### Fixed
 - Force Update no longer fails for containers that share another container's network. (#43, #45)
+## 2026.11.22
+### New
+- Stacks can be removed from the plugin with a new Remove Stack item in the stack menu, with a confirm dialog that says what goes and what stays and an optional box to delete the plugin's own copy of the files. (#25, #28)
+- A new Settings option chooses whether a container's memory percentage is a share of its limit or of the host, shown on the card, details, list row and dashboard widget. (#29, #34)
+
+### Improved
+- Importing Compose Manager stacks now adopts them where they are instead of copying files, and earlier imported copies are merged back into one stack. (#25, #28)
+- The stacks pane groups Compose Manager stacks together under their own sub-header with a count. (#25, #28)
+- The Compose setup banners explain why stacks are read-only while Compose Manager is installed and how to migrate. (#25, #28)
+- Folder totals for memory now show a tooltip explaining what they measure. (#29, #34)
+
+### Fixed
+- Compose installed from the setup banner now stays installed after a reboot, unless you turned automatic reinstall off in Settings. (#26, #30)
+- At boot, the Compose reinstall retries the download several times and sends an Unraid notification only if every try fails. (#26, #30)
+- The banner shows a warning when Compose installs but its flash copy or the reinstall setting cannot be saved. (#26, #30)
+- After a plugin update, the Unraid API reloads so the new backend is used without a reboot. (#30)
+- Unraid's Docker tab no longer keeps showing "update ready" after the plugin updates and recreates a container. (#23, #24, #36)
+- Update checks no longer report a pulled image as out of date when it has several local digests. (#32, #33, #36)
+- The Folders tab and dashboard widget follow the Unraid theme when it switches without a page reload, such as a day/night toggle. (#27, #35, #36)
+- The dashboard tile no longer shows white rows under a dark color scheme. (#27, #35)
+- The Update tag link in the widget now keeps its warning color. (#35)
+- Folder headers can now be expanded and collapsed with the keyboard and are announced correctly by screen readers. (#31, #36)
+- A container memory limit set above host memory is now shown as a limit instead of "no limit". (#29, #36)
+- Kebab menus and their submenus on rows near the bottom of the window now open on screen. (#25, #28, #38)
+- A failed stack action now names the right action on the folder header instead of always saying Stop All. (#25, #28)
+
+### Internal
+- Internal fixes and performance improvements.
 
 ## 2026.11.20-dev2
 ### New
@@ -134,6 +162,36 @@
 ### Fixed
 - A container dragged to another folder no longer shows up in both folders until the page is reloaded.
 - Reordering containers within a folder no longer makes the card snap back while the new order saves.
+## 2026.10.25-2
+### Fixed
+- A container dragged to another folder no longer shows in both folders until the page is reloaded.
+- Reordering containers within a folder no longer makes the card snap back while the new order saves.
+
+## 2026.10.25
+### New
+- A stacks button on the Folders page toolbar opens a pane of compose stacks; picking a stack shows only its folders and containers, and each row offers the stack's actions.
+- The compose stacks pane slides in and out, and the folders column slides with it.
+- Stack Down and Recompose now open a confirm dialog explaining what is kept and lost, with a "Don't ask again" box and a toggle for each under Settings > Docker Folders > Docker Compose.
+- Containers that crashed are marked "Crashed" on cards, list rows and the dashboard widget, folders show a crashed count, and "Hide stopped" keeps them in view.
+- Containers killed for running out of memory show as "Crashed (out of memory)".
+- Running containers are checked once a minute: a dead process shows as crashed, unreachable ports show a warning line, and an Unraid notification is sent when a container crashes or goes unreachable.
+- Expanding a stopped container shows its last 200 log lines so you can see why it stopped.
+
+### Improved
+- The folder header's Stack Down button is now labelled "Stack Down (delete containers)" with a trash icon.
+- The details panel hides Block I/O, Net I/O, PIDs and Uptime for a stopped container.
+- While a stack is stopping or going down, its other compose actions are disabled everywhere.
+
+### Fixed
+- A failed start, stop or remove now shows Docker's own reason on the card, list row and dashboard widget.
+- A failed Stack Down or Stop All from a folder now shows its error instead of silently stopping the spinner.
+- Folders can be collapsed again while a search filter is active.
+- A container dragged into a folder now stays where it was dropped, and leaves its old stack's service preview.
+- The "Also delete the image" box in the container Remove dialog now shows on Unraid.
+- A failed folder assignment during compose sync no longer marks the container as assigned.
+
+### Internal
+- Internal fixes and performance improvements.
 
 ## 2026.10.25-dev1
 ### Improved
@@ -180,6 +238,17 @@
 ### Internal
 - Internal fixes and performance improvements.
 
+## 2026.10.24
+### Fixed
+- Stop rewriting unchanged stack rows on every sync
+- Stop recreating empty stack folders (#21)
+- Apply a pulled update without pulling again (#20)
+- Check moved-tag containers under their tag in GraphQL mode (#20)
+- Recreate after a pull instead of offering a restart (#20)
+
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.10.24-dev1
 ### Fixed
 - Compose sync no longer recreates an empty stack folder after you move the stack's containers elsewhere or delete the folder. (#21)
@@ -193,6 +262,18 @@
 - Apply Update and Recreate use the image already pulled instead of pulling again, so locally built images can be applied and the build you chose is the one used. (#20)
 - Containers created outside Unraid are updated, force-updated and checked for updates under their image tag after an earlier pull, instead of failing or never showing the next update. (#20)
 - A container that a pull fails to recreate is reported as an error instead of showing Pull complete. (#20)
+
+## 2026.10.19
+### New
+- A new memory calculation setting under Settings > Docker Folders > Display switches container memory usage between the Docker CLI method (the default) and the raw cgroup number. (#19)
+
+### Fixed
+- Container memory usage now matches `docker stats` instead of reading higher because page cache was counted. (#19)
+- Unfoldered containers keep their place in the list when they start or stop instead of jumping around.
+- Stats polling no longer reads the memory setting from the flash drive on every update. (#19)
+
+### Internal
+- Internal fixes and performance improvements.
 
 ## 2026.10.18-dev4
 ### Fixed
