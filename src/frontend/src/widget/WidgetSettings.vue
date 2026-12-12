@@ -18,10 +18,15 @@
       />
       {{ option.label }}
     </label>
+    <div class="mt-2 pt-2 border-t border-border" data-test="widget-quick-actions">
+      <span class="block text-xs font-semibold text-text-secondary mb-1">Quick action buttons</span>
+      <QuickActionsPicker />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import QuickActionsPicker from '@/components/QuickActionsPicker.vue';
 import type { WidgetSettings } from './widgetSettings';
 
 defineProps<{ settings: WidgetSettings }>();

@@ -234,10 +234,10 @@ describe('WidgetApp', () => {
     expect(wrapper.findAll('.widget-row span.rounded-full')).toHaveLength(3);
   });
 
-  it('offers Stop, Edit and Logs for a running managed container', async () => {
+  it('offers Stop, Edit, Console and Logs for a running managed container', async () => {
     const { wrapper, dockerStore } = await mountWidget(containers, []);
     const items = await openMenu(wrapper, 'plex');
-    expect(items.map((i) => i.text())).toEqual(['Stop', 'Edit', 'Logs']);
+    expect(items.map((i) => i.text())).toEqual(['Stop', 'Edit', 'Console', 'Logs']);
 
     await items[0].trigger('click');
     await flushPromises();

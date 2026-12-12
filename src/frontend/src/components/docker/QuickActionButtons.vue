@@ -3,7 +3,7 @@
     <a
       v-if="item.href"
       :href="item.href"
-      :class="[buttonClass, hideOnPhone ? 'hidden sm:flex' : 'flex']"
+      :class="[buttonClass ?? CARD_BUTTON_CLASS, hideOnPhone ? 'hidden sm:flex' : 'flex']"
       :title="item.label"
       :aria-label="`${item.label} ${containerName}`"
       data-quick-action
@@ -16,7 +16,7 @@
     <button
       v-else
       type="button"
-      :class="[buttonClass, hideOnPhone ? 'hidden sm:flex' : 'flex']"
+      :class="[buttonClass ?? CARD_BUTTON_CLASS, hideOnPhone ? 'hidden sm:flex' : 'flex']"
       :title="item.label"
       :aria-label="`${item.label} ${containerName}`"
       data-quick-action
@@ -46,9 +46,11 @@ withDefaults(defineProps<{
   size?: number;
   /** List rows hide these below the sm breakpoint. */
   hideOnPhone?: boolean;
+  /** Replaces the default card button look. */
+  buttonClass?: string;
 }>(), { size: 20, hideOnPhone: false });
 
 const emit = defineEmits<{ run: [id: QuickActionId] }>();
 
-const buttonClass = 'items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-text-secondary hover:text-text no-underline';
+const CARD_BUTTON_CLASS = 'items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-text-secondary hover:text-text no-underline';
 </script>
