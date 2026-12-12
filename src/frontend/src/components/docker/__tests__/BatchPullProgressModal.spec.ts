@@ -255,6 +255,24 @@ describe('BatchPullProgressModal', () => {
     expect(pending.length).toBe(2);
   });
 
+  it('waits through a container that is in no unit', async () => {
+    useSettingsStore().updateConcurrency = 3;
+    // c joins b, b joins a. Only a and c are selected.
+    useDockerStore().containers = [
+      makeContainer({ id: 'id-a', name: 'a' }),
+      makeContainer({ id: 'id-b', name: 'b', networkMode: 'container:id-a' }),
+      makeContainer({ id: 'id-c', name: 'c', networkMode: 'container:id-b' }),
+    ];
+
+    await mountModal([imageUnit('img-c:latest', ['c'], { c: 'container:id-b' }), imageUnit('img-a:latest', ['a'])]);
+    await settle();
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a']);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
   it('keeps an unrelated wait when two other units form a cycle', async () => {
     useSettingsStore().updateConcurrency = 3;
 
