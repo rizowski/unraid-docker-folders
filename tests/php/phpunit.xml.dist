@@ -83,6 +83,7 @@
     </testsuite>
     <testsuite name="ComposeExec">
       <file>ComposeExecTest.php</file>
+      <file>ProcessRunnerTest.php</file>
     </testsuite>
     <testsuite name="ComposeServiceNames">
       <file>ComposeServiceNamesTest.php</file>

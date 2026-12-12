@@ -116,6 +116,9 @@ export interface Container {
   networkSettings: Record<string, { IPAddress: string }>;
   /** HostConfig.NetworkMode, e.g. 'bridge', 'host', 'container:<id>'. */
   networkMode: string;
+  /** HostConfig.IpcMode and PidMode; `container:<ref>` when they join another container. */
+  ipcMode?: string;
+  pidMode?: string;
   privileged: boolean;
   capAdd: string[];
   /** Config.ExposedPorts keys, in Docker's own "8989/tcp" form. */
