@@ -39,6 +39,11 @@ function isNotModified(error: unknown): boolean {
     return (error as { statusCode?: number } | null)?.statusCode === 304;
 }
 
+/** Docker answers 404 when the container does not exist. */
+function isNotFound(error: unknown): boolean {
+    return (error as { statusCode?: number } | null)?.statusCode === 404;
+}
+
 type RawConfig = Record<string, unknown>;
 
 const asMap = (value: unknown): Record<string, unknown> => (isMap(value) ? value : {});
@@ -906,7 +911,7 @@ export class RecreateService {
                     gone = true;
                 } catch (error) {
                     removeError = errorMessage(error);
-                    gone = (error as { statusCode?: number } | null)?.statusCode === 404 || (await this.isGone(newId));
+                    gone = isNotFound(error) || (await this.isGone(newId));
                 }
             }
             if (!gone) {
@@ -930,7 +935,7 @@ export class RecreateService {
             } catch (error) {
                 renameError = errorMessage(error);
                 const current = await this.inspectOrNull(oldId);
-                named = current !== null && (current.Name ?? '').replace(/^\//, '') === containerName;
+                named = current !== null && stripLeadingSlash(current.Name ?? '') === containerName;
             }
         }
         if (!named) {
@@ -953,7 +958,7 @@ export class RecreateService {
             await this.docker.inspectContainerRaw(id);
             return false;
         } catch (error) {
-            return (error as { statusCode?: number } | null)?.statusCode === 404;
+            return isNotFound(error);
         }
     }
 }
