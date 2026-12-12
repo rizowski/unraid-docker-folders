@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.12-dev1
+### Improved
+- When an update has to refuse rebuilding a Compose container that joins another container, the message now says exactly what is wrong with the parent and how to fix it, such as running docker compose up -d for the stack. (#56)
+
+### Fixed
+- Updating a container whose parent was recreated outside the plugin now asks the stack's Compose files which container it joins, instead of guessing and possibly moving it off its VPN container. (#49, #53, #56)
+- Batch updates now wait for a parent container to finish rebuilding before updating containers that share its network, IPC or PID, so they no longer fail on outdated container ids. (#53, #56)
+
 ## 2026.12.06-dev3
 ### New
 - Updating a container now also rebuilds the containers that share its network, IPC or PID namespace, so they join the new container instead of being left stopped. (#43, #49, #53)
