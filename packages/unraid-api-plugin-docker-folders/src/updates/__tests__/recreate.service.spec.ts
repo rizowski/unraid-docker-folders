@@ -367,6 +367,25 @@ describe('RecreateService', () => {
             expect(result.error).toMatch(/The original container did not start: start failed for/);
         });
 
+        it('an inspect that answers with no Name does not make the rollback throw', async () => {
+            docker.failCreate(new Error('no such image'));
+            docker.failRenameBack(OLD_ID);
+            const base = docker.client.inspectContainerRaw;
+            let first = true;
+            docker.client.inspectContainerRaw = async (id: string) => {
+                if (first) {
+                    first = false;
+                    return base(id);
+                }
+                return {} as Dockerode.ContainerInspectInfo;
+            };
+
+            const result = await service.recreateContainer(OLD_ID);
+
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/by hand/);
+        });
+
         it('a create failure with a rename back that fails is reported too', async () => {
             docker.failCreate(new Error('no such image'));
             docker.failRenameBack(OLD_ID);

@@ -913,7 +913,7 @@ export class RecreateService {
             } catch (error) {
                 renameError = errorMessage(error);
                 const current = await this.inspectOrNull(oldId);
-                named = current !== null && current.Name.replace(/^\//, '') === containerName;
+                named = current !== null && (current.Name ?? '').replace(/^\//, '') === containerName;
             }
         }
         if (!named) {
