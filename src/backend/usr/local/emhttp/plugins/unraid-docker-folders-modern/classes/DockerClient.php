@@ -8,6 +8,7 @@
  */
 
 require_once __DIR__ . '/DockerStreamDemuxer.php';
+require_once __DIR__ . '/ProcessRunner.php';
 // pullDigestFromStatus() is called by pullImage(). include/config.php loads this
 // file too; require_once resolves both paths to one file, so it loads once. The
 // file only declares constants and functions and requires nothing.
@@ -3001,7 +3002,7 @@ class DockerClient
    * `docker compose config --format json` for a project, decoded, or null on
    * a non-zero exit, a timeout, a missing binary or invalid JSON. Arguments
    * are already validated by composeParentName(). They go in an argv array, so
-   * no shell runs. A timeout sends SIGTERM, then SIGKILL after 2 seconds. All profiles are on.
+   * no shell runs. A timeout sends SIGTERM, then SIGKILL after 2 seconds (ProcessRunner). All profiles are on.
    *
    * @param string[] $files
    * @param string[] $envFiles
@@ -3016,39 +3017,11 @@ class DockerClient
       array_push($cmd, '-f', $file);
     }
     array_push($cmd, 'config', '--format', 'json');
-    $process = @proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
-    if (!is_resource($process)) {
+    $result = ProcessRunner::run($cmd, self::COMPOSE_CONFIG_TIMEOUT, false, 2);
+    if ($result === null || $result['timed_out'] || $result['exit_code'] !== 0) {
       return null;
     }
-    stream_set_blocking($pipes[1], false);
-    $out = '';
-    $deadline = time() + self::COMPOSE_CONFIG_TIMEOUT;
-    while (!feof($pipes[1])) {
-      if (time() >= $deadline) {
-        // SIGTERM first: the docker CLI forwards it to the compose plugin, but
-        // not SIGKILL, which would leave the plugin running.
-        proc_terminate($process, 15);
-        $grace = microtime(true) + 2;
-        while (microtime(true) < $grace && (proc_get_status($process)['running'] ?? false)) {
-          usleep(50000);
-        }
-        if (proc_get_status($process)['running'] ?? false) {
-          proc_terminate($process, 9);
-        }
-        fclose($pipes[1]);
-        proc_close($process);
-        return null;
-      }
-      $read = [$pipes[1]];
-      $write = $except = null;
-      if (@stream_select($read, $write, $except, 1) > 0) {
-        $out .= (string) fread($pipes[1], 65536);
-      }
-    }
-    fclose($pipes[1]);
-    if (proc_close($process) !== 0) {
-      return null;
-    }
+    $out = $result['stdout'];
     $decoded = json_decode($out, true);
     return is_array($decoded) ? $decoded : null;
   }
