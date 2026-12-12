@@ -50,10 +50,22 @@ const selected = computed<QuickActionId[]>(() =>
   chosen.value ?? resolveQuickActions(QUICK_ACTIONS.map((a) => a.id).filter((id) => !isUnsupported(id))),
 );
 
+// Only ids this picker can offer count toward the limit: a card-only id in a
+// shared chosen set must not lock the widget's boxes.
+const offeredCount = computed(() => selected.value.filter((id) => !isUnsupported(id)).length);
 const isDisabled = (id: QuickActionId) =>
-  isUnsupported(id) || !selected.value.includes(id) && selected.value.length >= QUICK_ACTION_SLOTS;
+  isUnsupported(id) || (!selected.value.includes(id) && offeredCount.value >= QUICK_ACTION_SLOTS);
 
 function toggle(id: QuickActionId) {
-  setChosen(selected.value.includes(id) ? selected.value.filter((x) => x !== id) : [...selected.value, id]);
+  if (selected.value.includes(id)) return setChosen(selected.value.filter((x) => x !== id));
+  // The chosen set holds at most QUICK_ACTION_SLOTS ids. Keep card-only ids
+  // while there is room; when the new id would push the set over the limit,
+  // make room by dropping the card-only ids this picker cannot show, oldest first.
+  const next = [...selected.value, id];
+  for (const old of selected.value) {
+    if (next.length <= QUICK_ACTION_SLOTS) break;
+    if (isUnsupported(old)) next.splice(next.indexOf(old), 1);
+  }
+  setChosen(next);
 }
 </script>
