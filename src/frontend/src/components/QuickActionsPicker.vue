@@ -4,14 +4,15 @@
     <div class="flex items-center gap-2 text-xs text-text-secondary mb-2" data-test="quick-mode">
       <span class="font-semibold text-text">{{ isChosen ? 'Chosen by you' : 'Automatic' }}</span>
       <span v-if="!isChosen">The most used actions win.</span>
-      <button v-else type="button" class="text-primary underline cursor-pointer" data-test="quick-reset" @click="reset()">Reset to automatic</button>
+      <button v-else type="button" class="nav-btn text-primary underline cursor-pointer" data-test="quick-reset" @click="reset()">Reset to automatic</button>
     </div>
     <div role="group" aria-label="Quick actions" class="flex flex-col gap-1">
       <label
         v-for="action in QUICK_ACTIONS"
         :key="action.id"
-        class="flex items-center gap-2 text-sm text-text cursor-pointer"
-        :class="{ 'opacity-50 cursor-not-allowed': isDisabled(action.id) }"
+        class="flex items-center gap-2 text-sm text-text"
+        :class="isDisabled(action.id) ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'"
+        :title="isUnsupported(action.id) ? UNSUPPORTED_NOTE : undefined"
       >
         <input
           type="checkbox"
@@ -21,6 +22,7 @@
           @change="toggle(action.id)"
         />
         {{ action.label }}
+        <span v-if="isUnsupported(action.id)" class="text-xs text-text-secondary" data-test="quick-note">{{ UNSUPPORTED_NOTE }}</span>
       </label>
     </div>
   </div>
@@ -32,16 +34,24 @@ import { QUICK_ACTIONS, QUICK_ACTION_SLOTS, resolveQuickActions, useQuickActions
 
 // The mode line and the checkboxes. The picker modal and the widget settings
 // panel both show this, so the two cannot drift apart.
+const props = defineProps<{
+  /** Actions this surface can run. Others show disabled with a note. Default: all. */
+  supported?: readonly QuickActionId[];
+}>();
+
+const UNSUPPORTED_NOTE = 'Folders tab only';
+const isUnsupported = (id: QuickActionId) => !!props.supported && !props.supported.includes(id);
+
 const { chosen, setChosen, reset } = useQuickActions();
 const isChosen = computed(() => chosen.value !== null);
 // In automatic mode the boxes show what automatic would pick right now, so
 // choosing starts from what the user already sees.
 const selected = computed<QuickActionId[]>(() =>
-  chosen.value ?? resolveQuickActions(QUICK_ACTIONS.map((a) => a.id)),
+  chosen.value ?? resolveQuickActions(QUICK_ACTIONS.map((a) => a.id).filter((id) => !isUnsupported(id))),
 );
 
 const isDisabled = (id: QuickActionId) =>
-  !selected.value.includes(id) && selected.value.length >= QUICK_ACTION_SLOTS;
+  isUnsupported(id) || !selected.value.includes(id) && selected.value.length >= QUICK_ACTION_SLOTS;
 
 function toggle(id: QuickActionId) {
   setChosen(selected.value.includes(id) ? selected.value.filter((x) => x !== id) : [...selected.value, id]);

@@ -58,6 +58,15 @@ describe('quickActions', () => {
     expect(useQuickActions().chosen.value).toBeNull();
   });
 
+  it('stored ids that are all unknown fall back to automatic; an empty array stays empty', () => {
+    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["nope","gone"]');
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(useQuickActions().chosen.value).toBeNull();
+    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '[]');
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(useQuickActions().chosen.value).toEqual([]);
+  });
+
   it('a chosen set never moves with usage', () => {
     setChosenQuickActions(['schedules', 'console']);
     for (let i = 0; i < 5; i++) recordQuickAction('edit');

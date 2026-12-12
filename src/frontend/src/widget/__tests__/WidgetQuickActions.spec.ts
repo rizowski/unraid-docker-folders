@@ -80,6 +80,30 @@ describe('widget row quick actions', () => {
     expect(wrapper.find('[data-widget-primary]').exists()).toBe(true);
   });
 
+  const choose = (ids: string[]) => {
+    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(ids));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  };
+
+  it('a chosen set of card-only actions shows no quick buttons and does not backfill', () => {
+    choose(['force-update', 'schedules']);
+    const { wrapper } = mountRow();
+    expect(labels(wrapper)).toEqual([]);
+  });
+
+  it('a chosen set is filtered to what the widget supports', () => {
+    choose(['force-update', 'logs']);
+    const { wrapper } = mountRow();
+    expect(labels(wrapper)).toEqual(['Logs']);
+  });
+
+  it('the Start/Stop icon is a stroke icon', () => {
+    const { wrapper } = mountRow();
+    const svg = wrapper.get('[data-widget-primary] svg');
+    expect(svg.attributes('fill')).toBe('none');
+    expect(svg.attributes('stroke')).toBe('currentColor');
+  });
+
   it('the Start/Stop button acts and is not counted as a quick action', async () => {
     const { wrapper, docker } = mountRow();
     await wrapper.get('[data-widget-primary]').trigger('click');
@@ -118,6 +142,25 @@ describe('widget settings quick actions', () => {
     await w.get('[data-test="quick-edit"]').setValue(false);
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)!)).toEqual(['logs']);
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
+  });
+
+  it('shows card-only actions disabled with a note', () => {
+    const w = mountPanel();
+    for (const id of ['force-update', 'check-updates', 'schedules']) {
+      const box = w.get(`[data-test="quick-${id}"]`);
+      expect(box.attributes('disabled')).toBeDefined();
+      expect(box.element.closest('label')!.querySelector('[data-test="quick-note"]')!.textContent).toContain('Folders tab only');
+    }
+    expect(w.get('[data-test="quick-edit"]').attributes('disabled')).toBeUndefined();
+    expect(w.findAll('[data-test="quick-note"]')).toHaveLength(3);
+  });
+
+  it('automatic mode in the widget picker checks only supported actions', () => {
+    recordQuickAction('schedules');
+    recordQuickAction('schedules');
+    const w = mountPanel();
+    expect((w.get('[data-test="quick-schedules"]').element as HTMLInputElement).checked).toBe(false);
+    expect((w.get('[data-test="quick-edit"]').element as HTMLInputElement).checked).toBe(true);
   });
 
   it('allows an empty chosen set and resets to automatic', async () => {

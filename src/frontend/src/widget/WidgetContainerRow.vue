@@ -95,7 +95,7 @@
       data-widget-primary
       @click="onSelect(primary.action)"
     >
-      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path :d="primary.icon" /></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="primary.icon" /></svg>
     </button>
     <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="14" button-class="icon-btn shrink-0 text-text-secondary hover:text-text" @run="runQuickAction" />
     <KebabMenu
@@ -126,7 +126,7 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
-import { QUICK_ACTIONS, QUICK_ACTION_SLOTS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
+import { QUICK_ACTION_SLOTS, WIDGET_QUICK_ACTIONS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
 import { CONSOLE_ICON, EDIT_ICON, LOGS_ICON } from '@/utils/menuIcons';
 import { useNarrowFrame } from './useNarrowFrame';
 import { formatPercent } from '@/utils/format';
@@ -226,7 +226,7 @@ const availableQuickActions = computed<QuickActionId[]>(() => {
     logs: !isCompose.value,
     console: isRunning.value && !isCompose.value,
   };
-  return QUICK_ACTIONS.map((a) => a.id).filter((id) => ok[id]);
+  return WIDGET_QUICK_ACTIONS.filter((id) => ok[id]);
 });
 
 // A narrow tile has room for one button beside Start/Stop.

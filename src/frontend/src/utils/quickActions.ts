@@ -35,6 +35,13 @@ export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
   { id: 'schedules', label: 'Schedules', icon: SCHEDULE_ICON },
 ];
 
+/**
+ * The quick actions the dashboard widget can run. The others open dialogs that
+ * live on the Folders tab, so the widget skips them (no backfill: a chosen set
+ * never moves).
+ */
+export const WIDGET_QUICK_ACTIONS: readonly QuickActionId[] = ['edit', 'logs', 'console'];
+
 /** One button on a container row. */
 export interface QuickActionButton {
   id: QuickActionId;
@@ -70,7 +77,10 @@ function readCounts(): Record<string, number> {
 function readChosen(): QuickActionId[] | null {
   const raw = safeLocalStorageGetJson(QUICK_ACTION_CHOSEN_KEY);
   if (!Array.isArray(raw)) return null;
-  return [...new Set(raw.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
+  const known = [...new Set(raw.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
+  // Only unknown ids (a newer or older build wrote them): go automatic. A
+  // deliberately empty array stays empty.
+  return raw.length > 0 && known.length === 0 ? null : known;
 }
 
 const counts = ref(readCounts());
