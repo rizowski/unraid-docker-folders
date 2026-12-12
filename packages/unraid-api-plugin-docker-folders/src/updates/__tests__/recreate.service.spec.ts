@@ -1,8 +1,14 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { Logger } from '@nestjs/common';
 import type Dockerode from 'dockerode';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ComposeRunner } from '../../compose/compose-runner.js';
 import type { DockerLifecycleClient } from '../../containers/docker-client.js';
+import { planSharedNamespaces } from '../shared-namespaces.js';
 import { buildCreateBody, endpointMacsSupported, RecreateService } from '../recreate.service.js';
 
 const OLD_ID = 'old-id';
@@ -210,13 +216,17 @@ function stoppedInspect(): Dockerode.ContainerInspectInfo {
     return { ...runningInspect(), State: { Running: false } as Dockerode.ContainerInspectInfo['State'] };
 }
 
+/** A runner that never starts a process: every compose call fails. */
+const failingRunner = (): ComposeRunner =>
+    ({ exec: async () => ({ success: false, stdout: '', stderr: '', exitCode: 1, timedOut: false }) }) as unknown as ComposeRunner;
+
 describe('RecreateService', () => {
     let docker: ReturnType<typeof fakeLifecycleClient>;
     let service: RecreateService;
 
     function build(inspect: Dockerode.ContainerInspectInfo) {
         docker = fakeLifecycleClient(inspect);
-        service = new RecreateService(docker.client);
+        service = new RecreateService(docker.client, failingRunner());
         service.probeWait = { removeTimeoutMs: 30, sweepRemoveTimeoutMs: 30, lookupRetryMs: 0 };
     }
 
@@ -806,7 +816,7 @@ describe('RecreateService: a container that joins another one', () => {
             created.push(config);
             return NEW_ID;
         };
-        return { docker, created, service: new RecreateService(docker.client) };
+        return { docker, created, service: new RecreateService(docker.client, failingRunner()) };
     }
 
     it('creates the child on the parent by name when the id it holds is stale', async () => {
@@ -855,5 +865,64 @@ describe('RecreateService: a container that joins another one', () => {
         await service.recreateContainer(OLD_ID);
 
         expect((created[0].HostConfig as Record<string, unknown>).NetworkMode).toBe('container:vpn');
+    });
+});
+
+describe('RecreateService compose runner', () => {
+    it('reads compose config through the injected runner, never a real binary', async () => {
+        const exec = vi.fn(async () => ({ success: true, stdout: '{"services":{}}', stderr: '', exitCode: 0, timedOut: false }));
+        const service = new RecreateService({} as DockerLifecycleClient, { exec } as unknown as ComposeRunner);
+        const request = { project: 'stack', workingDir: '/srv/stack', files: ['/srv/stack/a.yaml'], envFiles: ['/srv/stack/.env'] };
+
+        expect(await (service as unknown as { composeConfig(r: typeof request): Promise<unknown> }).composeConfig(request)).toEqual({ services: {} });
+        expect(exec).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('RecreateService.findContainersByLabels: a docker compose run leftover', () => {
+    const entry = (Id: string, name: string, oneoff: string | undefined) => ({
+        Id,
+        Names: [`/${name}`],
+        Labels: oneoff === undefined ? {} : { 'com.docker.compose.oneoff': oneoff },
+    });
+
+    /** The real lookup over a stubbed list call; plans the `service:vpn` parent of a Compose child. */
+    async function parentOf(listed: ReturnType<typeof entry>[]) {
+        const dir = mkdtempSync(join(tmpdir(), 'dfm-oneoff-'));
+        try {
+            writeFileSync(join(dir, 'compose.yaml'), 'services: {}\n');
+            const docker = { listContainers: async () => listed } as unknown as DockerLifecycleClient;
+            const service = new RecreateService(docker, failingRunner());
+            const find = (labels: Record<string, string>) =>
+                (service as unknown as { findContainersByLabels(l: Record<string, string>): ReturnType<Parameters<typeof planSharedNamespaces>[2]> }).findContainersByLabels(labels);
+            const inspect = {
+                Id: OLD_ID,
+                HostConfig: { NetworkMode: 'container:gone' },
+                Config: {
+                    Labels: {
+                        'com.docker.compose.project': 'stack',
+                        'com.docker.compose.service': 'app',
+                        'com.docker.compose.project.working_dir': dir,
+                        'com.docker.compose.project.config_files': join(dir, 'compose.yaml'),
+                    },
+                },
+            } as unknown as Dockerode.ContainerInspectInfo;
+            return await planSharedNamespaces(inspect, async () => null, find, {}, async () => ({ services: { app: { network_mode: 'service:vpn' } } }));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+
+    it('is skipped when it carries oneoff=True, so the real container is the parent', async () => {
+        const plan = await parentOf([entry('b'.repeat(64), 'stack-vpn-run-1', 'True'), entry('d'.repeat(64), 'stack-vpn-1', 'False')]);
+
+        expect(plan.error).toBeNull();
+        expect(plan.modes).toEqual({ NetworkMode: 'container:stack-vpn-1' });
+    });
+
+    it('is the only match: no parent is chosen and the plan is refused', async () => {
+        const plan = await parentOf([entry('b'.repeat(64), 'stack-vpn-run-1', 'true')]);
+
+        expect(plan.error).not.toBeNull();
     });
 });

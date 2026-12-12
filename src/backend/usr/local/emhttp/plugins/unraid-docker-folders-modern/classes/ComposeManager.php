@@ -10,6 +10,7 @@
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/ComposeProjectName.php';
+require_once __DIR__ . '/ProcessRunner.php';
 
 class ComposeManager
 {
@@ -1172,98 +1173,30 @@ class ComposeManager
    */
   private function execCommand($cmd, $timeout = 120)
   {
-    $descriptors = [
-      0 => ['pipe', 'r'],
-      1 => ['pipe', 'w'],
-      2 => ['pipe', 'w'],
-    ];
-
-    $env = null;
-    $cwd = null;
-
-    $process = proc_open($cmd, $descriptors, $pipes, $cwd, $env);
-
-    if (!is_resource($process)) {
+    // $timeout was once accepted and never used. Reading both pipes together
+    // is ProcessRunner's job: reading stdout to the end before stderr could
+    // hang for good when a command fills the stderr pipe.
+    $result = ProcessRunner::run($cmd, (int) $timeout);
+    if ($result === null) {
       return ['success' => false, 'output' => '', 'error' => 'Failed to start process'];
     }
 
-    fclose($pipes[0]); // Close stdin
-
-    // Read both pipes together, and stop at $timeout. Reading stdout to the
-    // end before stderr could hang for good: a command that fills the stderr
-    // pipe waits for it to drain while this side waits for stdout to end.
-    // $timeout was also accepted and never used.
-    stream_set_blocking($pipes[1], false);
-    stream_set_blocking($pipes[2], false);
-
-    $stdout = '';
-    $stderr = '';
-    $exitCode = null;
-    $deadline = time() + $timeout;
-
-    while (true) {
-      // A pipe at EOF stays readable, so select would return at once on every
-      // pass and the loop would spin. Watch only the pipes still open, and
-      // sleep when none is left but the process has not exited yet.
-      $read = array_values(array_filter([$pipes[1], $pipes[2]], function ($p) {
-        return !feof($p);
-      }));
-      $write = null;
-      $except = null;
-      if (empty($read)) {
-        usleep(100000);
-      } elseif (@stream_select($read, $write, $except, 1) === false) {
-        break;
-      }
-      foreach ($read as $stream) {
-        $chunk = fread($stream, 8192);
-        if ($chunk === false || $chunk === '') {
-          continue;
-        }
-        if ($stream === $pipes[1]) {
-          $stdout .= $chunk;
-        } else {
-          $stderr .= $chunk;
-        }
-      }
-
-      $status = proc_get_status($process);
-      if (!$status['running']) {
-        // proc_get_status() reports the real exit code only once, and older
-        // PHP makes proc_close() return -1 after that. Keep this one.
-        $exitCode = $status['exitcode'];
-        $stdout .= (string) stream_get_contents($pipes[1]);
-        $stderr .= (string) stream_get_contents($pipes[2]);
-        break;
-      }
-
-      if ($timeout > 0 && time() >= $deadline) {
-        proc_terminate($process);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        proc_close($process);
-        return [
-          'success' => false,
-          'output' => $stdout,
-          // proc_terminate() signals only the shell. The command it started,
-          // such as docker compose, can still be running.
-          'error' => "Command timed out after {$timeout} seconds. It may still be running.",
-          'exit_code' => -1,
-        ];
-      }
+    if ($result['timed_out']) {
+      return [
+        'success' => false,
+        'output' => $result['stdout'],
+        // proc_terminate() signals only the shell. The command it started,
+        // such as docker compose, can still be running.
+        'error' => "Command timed out after {$timeout} seconds. It may still be running.",
+        'exit_code' => -1,
+      ];
     }
 
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    $closeCode = proc_close($process);
-    if ($exitCode === null) {
-      $exitCode = $closeCode;
-    }
-
+    $exitCode = $result['exit_code'];
     return [
       'success' => $exitCode === 0,
-      'output' => $stdout,
-      'error' => $exitCode !== 0 ? $stderr : null,
+      'output' => $result['stdout'],
+      'error' => $exitCode !== 0 ? $result['stderr'] : null,
       'exit_code' => $exitCode,
     ];
   }

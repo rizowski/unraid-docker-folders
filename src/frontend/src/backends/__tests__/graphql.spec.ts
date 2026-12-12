@@ -714,6 +714,7 @@ describe('graphql container list', () => {
     // The field has to be asked for, or GraphQL mode never sees it.
     const body = JSON.parse(String(vi.mocked(globalThis.fetch).mock.calls[0][1]?.body));
     expect(body.query).toContain('imageOutdated');
+    expect(body.query).toContain('ipcMode pidMode');
   });
 
   // The plugin does not own the update-check cron line yet, so these two
