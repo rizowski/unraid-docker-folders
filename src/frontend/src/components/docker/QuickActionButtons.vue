@@ -3,8 +3,8 @@
     :is="item.href ? 'a' : 'button'"
     v-for="item in items"
     :key="item.id"
-    v-bind="item.href ? { href: item.href } : { type: 'button' }"
-    :class="[buttonClass ?? CARD_BUTTON_CLASS, hideOnPhone ? 'hidden sm:flex' : 'flex']"
+    v-bind="item.href && !disabled ? { href: item.href } : item.href ? { 'aria-disabled': 'true' } : { type: 'button', disabled }"
+    :class="[buttonClass ?? CARD_BUTTON_CLASS, hideOnPhone ? 'hidden sm:flex' : 'flex', disabled ? 'opacity-50 cursor-not-allowed pointer-events-none' : '']"
     :title="item.label"
     :aria-label="`${item.label} ${containerName}`"
     data-quick-action
@@ -27,7 +27,9 @@ withDefaults(defineProps<{
   hideOnPhone?: boolean;
   /** Replaces the default card button look. */
   buttonClass?: string;
-}>(), { size: 20, hideOnPhone: false });
+  /** While the container runs an action, like the other card buttons. */
+  disabled?: boolean;
+}>(), { size: 20, hideOnPhone: false, disabled: false });
 
 const emit = defineEmits<{ run: [id: QuickActionId] }>();
 

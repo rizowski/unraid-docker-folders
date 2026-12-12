@@ -34,6 +34,16 @@ describe('ContainerCard quick actions', () => {
     expect(w.findAll('[data-quick-action]').every((b) => b.classes().includes('hidden') && b.classes().includes('sm:flex'))).toBe(true);
   });
 
+  it('shows no quick buttons while an action runs', () => {
+    for (const view of ['grid', 'list'] as const) {
+      const w = mount(ContainerCard, {
+        props: { container: makeContainer({ name: 'web' }), view, actionInProgress: 'stop' },
+        global: { plugins: [createPinia()], stubs: { Teleport: true } },
+      });
+      expect(w.findAll('[data-quick-action]')).toHaveLength(0);
+    }
+  });
+
   it('shows two buttons at most', () => {
     expect(mountCard().findAll('[data-quick-action]')).toHaveLength(2);
   });
