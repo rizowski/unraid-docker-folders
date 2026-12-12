@@ -1,10 +1,11 @@
 <template>
   <div>
-    <p class="flex items-center gap-2 text-xs text-text-secondary mb-2" data-test="quick-mode">
+    <!-- A div, not a p: main.css forces `display: block` on p inside the app root. -->
+    <div class="flex items-center gap-2 text-xs text-text-secondary mb-2" data-test="quick-mode">
       <span class="font-semibold text-text">{{ isChosen ? 'Chosen by you' : 'Automatic' }}</span>
       <span v-if="!isChosen">The most used actions win.</span>
       <button v-else type="button" class="text-primary underline cursor-pointer" data-test="quick-reset" @click="reset()">Reset to automatic</button>
-    </p>
+    </div>
     <div role="group" aria-label="Quick actions" class="flex flex-col gap-1">
       <label
         v-for="action in QUICK_ACTIONS"
