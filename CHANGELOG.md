@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.13-dev2
+### Fixed
+- Updates no longer fail when a container is slow to start. (#57, #59)
+- A failed update now says when the original container is left under a temporary name. (#57, #59)
+
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.12.12-dev1
 ### Improved
 - When an update has to refuse rebuilding a Compose container that joins another container, the message now says exactly what is wrong with the parent and how to fix it, such as running docker compose up -d for the stack. (#56)

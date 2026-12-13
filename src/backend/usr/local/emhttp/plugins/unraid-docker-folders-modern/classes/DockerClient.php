@@ -670,7 +670,7 @@ class DockerClient
     if (!empty($info['State']['Paused'])) {
       return $this->unpauseContainer($id);
     }
-    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/start");
+    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/start", null, self::START_TIMEOUT);
     return $response !== false;
   }
 
@@ -721,7 +721,7 @@ class DockerClient
    * @param int $timeout Seconds before the request is cut off
    * @return bool Success
    */
-  public function removeContainer($id, $force = false, $volumes = false, $timeout = 5)
+  public function removeContainer($id, $force = false, $volumes = false, $timeout = self::REMOVE_TIMEOUT)
   {
     $query = http_build_query(array_filter(['force' => $force ? 1 : 0, 'v' => $volumes ? 1 : 0]));
     $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . ($query !== '' ? "?{$query}" : ''), null, $timeout);
@@ -1919,7 +1919,7 @@ class DockerClient
    */
   public function renameContainer($id, $newName)
   {
-    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/rename?name=" . urlencode($newName));
+    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/rename?name=" . urlencode($newName), null, self::RENAME_TIMEOUT);
     return $response !== false;
   }
 
@@ -2123,6 +2123,39 @@ class DockerClient
 
   /** First API version that honors EndpointSettings.MacAddress on create (`network connect` ignores it at any version). */
   const ENDPOINT_MAC_API_VERSION = '1.44';
+
+  /**
+   * Client-side limits for the calls a recreate depends on (issue #57). The
+   * default of 5 seconds cut off a start that Docker was still doing: a large
+   * app, a slow disk or a busy daemon needs longer, and a start that times
+   * out leaves the container half started. A start waits for the process to be
+   * launched and for its networks, so it gets the longest limit. A rename or a
+   * forced remove is quicker, but a remove may have to kill the process and
+   * delete a big layer.
+   */
+  const START_TIMEOUT = 60;
+  const RENAME_TIMEOUT = 30;
+  const REMOVE_TIMEOUT = 30;
+
+  /** Tries, and seconds between them, for the rollback of a failed recreate. */
+  const ROLLBACK_ATTEMPTS = 3;
+  const ROLLBACK_DELAY = 1;
+
+  /**
+   * Seconds for the whole rollback. After it passes, no step starts another
+   * try. The first try of each step always runs. The rollback runs inside the
+   * pull.php request, and every remove or rename may wait 30 seconds.
+   */
+  const ROLLBACK_DEADLINE = 60;
+
+  /** @var float Seconds the rollback of a failed recreate may keep retrying */
+  private $rollbackDeadline = self::ROLLBACK_DEADLINE;
+
+  /** Change the rollback deadline (tests use a short one). */
+  public function setRollbackDeadline($seconds)
+  {
+    $this->rollbackDeadline = (float) $seconds;
+  }
 
   /**
    * Whether a daemon reporting $apiVersion (the bare number from GET /version,
@@ -3208,11 +3241,11 @@ class DockerClient
 
       // 4. Rename old container
       if (!$this->renameContainer($oldId, $tempName)) {
-        // Try to restart if it was running
-        if ($wasRunning) {
-          $this->startContainer($oldId);
-        }
-        $result['error'] = "Failed to rename container {$containerName}: " . $this->lastError;
+        // A rename that timed out may have finished in the daemon, leaving the
+        // original under its temporary name. The rollback checks for that.
+        $renameError = $this->lastError;
+        $rollback = $this->rollbackRecreate(null, $oldId, $containerName, $tempName, $wasRunning);
+        $result['error'] = "Failed to rename container {$containerName}: {$renameError}" . $rollback;
         return $result;
       }
 
@@ -3220,12 +3253,8 @@ class DockerClient
       $newId = $this->createContainer($containerName, $createBody, $macApiVersion);
       if (!$newId) {
         $createError = $this->lastError;
-        // Rollback: rename old container back
-        $this->renameContainer($oldId, $containerName);
-        if ($wasRunning) {
-          $this->startContainer($oldId);
-        }
-        $result['error'] = "Failed to create new container {$containerName}: {$createError}";
+        $rollback = $this->rollbackRecreate(null, $oldId, $containerName, $tempName, $wasRunning);
+        $result['error'] = "Failed to create new container {$containerName}: {$createError}" . $rollback;
         return $result;
       }
 
@@ -3233,12 +3262,8 @@ class DockerClient
       foreach ($toConnect as $netName => $endpoint) {
         if (!$this->connectNetwork($newId, $netName, $endpoint)) {
           $connectError = $this->lastError;
-          $this->removeContainer($newId, true);
-          $this->renameContainer($oldId, $containerName);
-          if ($wasRunning) {
-            $this->startContainer($oldId);
-          }
-          $result['error'] = "Failed to connect new container {$containerName} to network {$netName}: {$connectError}";
+          $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, $wasRunning);
+          $result['error'] = "Failed to connect new container {$containerName} to network {$netName}: {$connectError}" . $rollback;
           return $result;
         }
       }
@@ -3247,11 +3272,8 @@ class DockerClient
       if ($wasRunning) {
         if (!$this->startContainer($newId)) {
           $startError = $this->lastError;
-          // Rollback: remove new, rename old back, restart
-          $this->removeContainer($newId, true);
-          $this->renameContainer($oldId, $containerName);
-          $this->startContainer($oldId);
-          $result['error'] = "Failed to start new container {$containerName}: {$startError}";
+          $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, true);
+          $result['error'] = "Failed to start new container {$containerName}: {$startError}" . $rollback;
           return $result;
         }
       }
@@ -3265,17 +3287,91 @@ class DockerClient
 
     } catch (\Throwable $e) {
       // Emergency rollback
-      if ($newId) {
-        $this->removeContainer($newId, true);
-      }
-      // Try to rename old container back
-      $this->renameContainer($oldId, $containerName);
-      if ($wasRunning) {
-        $this->startContainer($oldId);
-      }
-      $result['error'] = $e->getMessage();
+      $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, $wasRunning);
+      $result['error'] = $e->getMessage() . $rollback;
       return $result;
     }
+  }
+
+  /**
+   * Undo a failed recreate: remove the new container, give the original its
+   * name back and restart it. Each step is checked, because a step that fails
+   * quietly leaves the original under its temporary name (issue #57).
+   *
+   * The new container must be gone before the rename, or it still holds the
+   * name. A remove that fails or times out may still finish in the daemon, so
+   * the failure is checked with an inspect that answers 404, and the remove is
+   * repeated if the container is still there. The rename is tried a few times too. If a step still fails, the
+   * returned text names the container to fix by hand. The whole rollback has
+   * one deadline (ROLLBACK_DEADLINE): after it passes, no step tries again.
+   *
+   * @param string|null $newId The new container, or null when none was created
+   * @param string $oldId The original container
+   * @param string $containerName The name the original had
+   * @param string $tempName The temporary name the original holds now
+   * @param bool $restart Start the original again
+   * @return string Empty when the original is back under its own name, else
+   *   ". Rollback: ..." to append to the error
+   */
+  private function rollbackRecreate($newId, $oldId, $containerName, $tempName, $restart)
+  {
+    $problems = [];
+    $deadline = microtime(true) + $this->rollbackDeadline;
+
+    if ($newId) {
+      $gone = false;
+      $removeError = '';
+      for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$gone; $try++) {
+        if ($try > 0) {
+          if (microtime(true) >= $deadline) {
+            break;
+          }
+          sleep(self::ROLLBACK_DELAY);
+        }
+        // A remove that answers success is final. After a failure, the
+        // daemon may still have finished it, so ask.
+        $gone = $this->removeContainer($newId, true);
+        if (!$gone) {
+          $removeError = $this->lastError;
+          $this->inspectContainerRaw($newId);
+          $gone = $this->lastErrorCode === 404;
+        }
+      }
+      if (!$gone) {
+        $problems[] = "The new container {$newId} could not be removed" . ($removeError !== '' ? " ({$removeError})" : '') . ', so it may still hold the name.';
+      }
+    }
+
+    // Rename the original back. After a failed try, it may already have its
+    // name: the outer catch can run before the rename, and a rename that
+    // timed out here may have finished anyway.
+    $named = false;
+    $renameError = '';
+    for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$named; $try++) {
+      if ($try > 0) {
+        if (microtime(true) >= $deadline) {
+          break;
+        }
+        sleep(self::ROLLBACK_DELAY);
+      }
+      if ($this->renameContainer($oldId, $containerName)) {
+        $named = true;
+        continue;
+      }
+      $renameError = $this->lastError;
+      $current = $this->inspectContainerRaw($oldId);
+      $named = $current && ltrim($current['Name'] ?? '', '/') === $containerName;
+    }
+    if (!$named) {
+      $problems[] = "The original container is still named {$tempName} ({$renameError}). Rename it back to {$containerName} by hand.";
+    }
+
+    // Start the original even when the rename failed, so the service stays up.
+    if ($restart && !$this->startContainer($oldId)) {
+      $problems[] = "The original container did not start: {$this->lastError}";
+    }
+
+    return $problems ? '. Rollback: ' . implode(' ', $problems) : '';
   }
 
   /**

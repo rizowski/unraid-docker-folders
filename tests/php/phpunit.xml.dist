@@ -38,6 +38,7 @@
       <file>RecreateTargetsTest.php</file>
       <file>RecreateDependentsTest.php</file>
       <file>RecreateLockTest.php</file>
+      <file>DockerClientRecreateRollbackTest.php</file>
     </testsuite>
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>
