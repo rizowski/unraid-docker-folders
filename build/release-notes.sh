@@ -112,9 +112,16 @@ notices:
 Rules:
 - Merge commits that make one change into one item. A fix for a bug that
   another commit in this same list added is internal, because no user saw it.
-- Write each item as one short sentence in plain English, in the present
-  tense, from the user's side: "Backup schedules can dump each Postgres
-  database to its own archive." Name the screen or setting where it helps.
+- Write each item as one short, plain sentence of at most 15 words, in the
+  present tense, from the user's side: "Backups can save each Postgres
+  database on its own." Say what changed for the user, not how. A reader who
+  is not technical must understand it. Use no implementation detail, such as
+  namespaces, IPC, PID, Compose files, ids or internal names.
+- Keep the list short. Give at most 6 items in new, improved and fixed
+  together. Merge related commits into one item. When more than 6 changes
+  qualify, keep the ones a user notices most and count the rest as internal.
+  An item for a commit that names a GitHub issue stays in the list, so merge
+  such items before you drop one.
 - Say only what the commits say. Do not invent details or numbers.
 - refs: the pull request and issue numbers that the commits behind an item
   name, such as "(#18)" in a squash merge subject, "Merge pull request #5",
