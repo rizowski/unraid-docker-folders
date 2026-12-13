@@ -24,7 +24,11 @@ import {
     stripLeadingSlash,
 } from './docker-refs.js';
 import type { DockerFoldersPullEvent } from './pull-events.js';
+import { imageRegistry, isRateLimitMessage, runWithPullRateLimitRetry } from './pull-rate-limit.js';
 import { RecreateService, type RecreateResult } from './recreate.service.js';
+import { dependentFailureMessage, dependentImageNote, recreatedDependentIds, recreateWithDependents, type DependentResult, type RecreateOutcome } from './recreate-dependents.js';
+import { withRecreateLock } from './recreate-lock.js';
+import { orderParentsFirst } from './shared-namespaces.js';
 import { parseRepo, toReleaseNote } from './release-notes.util.js';
 import { ReleaseNotesService } from './release-notes.service.js';
 import { UpdateLogService } from './update-log.service.js';
@@ -468,7 +472,16 @@ export class UpdatesService {
             return { success: false, message: `Update failed for ${containerName}: ${recreated.error}` };
         }
         await this.syncUnraidStatusAfterRecreate(image, pullDigest);
-        return { success: true, message: `Updated ${containerName} to the latest ${image}` };
+        await this.syncUnraidStatusForDependents(recreated.dependents, image);
+        let message = `Updated ${containerName} to the latest ${image}`;
+        for (const dep of recreated.dependents) {
+            message += dep.success
+                ? `. Recreated ${dep.name}, which joins it${dependentImageNote(dep)}`
+                : dep.id === ''
+                  ? `. ${dependentFailureMessage(dep)}`
+                  : `. ${dep.name}, which joins it, was not recreated: ${dep.error}`;
+        }
+        return { success: true, message };
     }
 
     /**
@@ -793,6 +806,41 @@ export class UpdatesService {
         image: string,
         emit: (event: DockerFoldersPullEvent) => void
     ): Promise<{ success: boolean; error: string | null; digest: string | null }> {
+        // A registry rate limit (429) is retried after a wait; other errors are not.
+        let result = { success: false, error: null as string | null, digest: null as string | null };
+        // The wait notice goes out as a status event, which the modals show.
+        // A progress event without a layer id is dropped by them. Once the
+        // retry reports a layer, a status line replaces the notice.
+        let noticeShown = false;
+        const emitPull = (event: DockerFoldersPullEvent): void => {
+            if (noticeShown && event.type === 'progress' && event.id !== '') {
+                noticeShown = false;
+                emit({ type: 'status', message: `Pulling ${image}...` });
+            }
+            emit(event);
+        };
+        await runWithPullRateLimitRetry(
+            async (hold) => {
+                result = await this.pullAttempt(image, emitPull, hold);
+                return result.success ? null : (result.error ?? 'Pull failed');
+            },
+            {
+                registry: imageRegistry(image),
+                notify: (status) => {
+                    noticeShown = true;
+                    emit({ type: 'status', message: status });
+                },
+            }
+        );
+        return result;
+    }
+
+    /** One pull attempt. With `hold`, a rate limit error line is not emitted, because a retry follows. */
+    private async pullAttempt(
+        image: string,
+        emit: (event: DockerFoldersPullEvent) => void,
+        hold: boolean
+    ): Promise<{ success: boolean; error: string | null; digest: string | null }> {
         let stream: NodeJS.ReadableStream;
         try {
             stream = await this.docker.pullImage(image);
@@ -809,7 +857,7 @@ export class UpdatesService {
         let streamError: string | null;
         let digest: string | null;
         try {
-            ({ error: streamError, digest } = await this.consumeChunksWithTimeout(stream, emit));
+            ({ error: streamError, digest } = await this.consumeChunksWithTimeout(stream, emit, hold));
         } catch (error) {
             const reason = errorMessage(error);
             this.logger.warn(`Docker pull stream error for ${image}: ${reason}`);
@@ -896,7 +944,8 @@ export class UpdatesService {
      */
     private consumeChunks(
         stream: NodeJS.ReadableStream,
-        emit: (event: DockerFoldersPullEvent) => void
+        emit: (event: DockerFoldersPullEvent) => void,
+        hold = false
     ): Promise<PullStreamOutcome> {
         return new Promise((resolve, reject) => {
             let buffer = '';
@@ -932,7 +981,9 @@ export class UpdatesService {
 
                     if (typeof parsed.error === 'string' && parsed.error !== '') {
                         lastError = parsed.error;
-                        emit({ type: 'error', message: parsed.error });
+                        if (!(hold && isRateLimitMessage(parsed.error))) {
+                            emit({ type: 'error', message: parsed.error });
+                        }
                         continue;
                     }
 
@@ -961,14 +1012,15 @@ export class UpdatesService {
      */
     private consumeChunksWithTimeout(
         stream: NodeJS.ReadableStream,
-        emit: (event: DockerFoldersPullEvent) => void
+        emit: (event: DockerFoldersPullEvent) => void,
+        hold = false
     ): Promise<PullStreamOutcome> {
         const destroyable = stream as NodeJS.ReadableStream & { destroy?: (error?: Error) => void };
         const timer = setTimeout(() => {
             destroyable.destroy?.(new Error('Pull timed out'));
         }, PULL_TIMEOUT_MS);
 
-        return this.consumeChunks(stream, emit).finally(() => clearTimeout(timer));
+        return this.consumeChunks(stream, emit, hold).finally(() => clearTimeout(timer));
     }
 
     /**
@@ -1022,6 +1074,23 @@ export class UpdatesService {
         });
 
         this.updateLog.log(`PULL DB updated ${image}: local=${localDigest ?? ''}, remote=${remoteDigest ?? ''}`);
+    }
+
+    /**
+     * `syncUnraidStatusForDependents()` in `config.php`: a dependent that was
+     * recreated may have moved to a newer build of its own tag. Mark each such
+     * tag current by the same rule as the batch image. The pull's digest is of
+     * the batch image only, so it is not passed on. Never throws.
+     */
+    private async syncUnraidStatusForDependents(dependents: DependentResult[], skipImage: string): Promise<void> {
+        const images = new Map<string, string>();
+        const skipKey = unraidImageKey(skipImage);
+        for (const dep of dependents) {
+            const image = dep.image ?? '';
+            const key = unraidImageKey(image); // null for an id or a digest
+            if (dep.imageChanged && key !== null && key !== skipKey) images.set(key, image);
+        }
+        for (const image of images.values()) await this.syncUnraidStatusAfterRecreate(image, null);
     }
 
     /**
@@ -1113,16 +1182,47 @@ export class UpdatesService {
                 });
             }
 
+            // Parents first, so each dependent is recreated once, on the new parent.
+            const ordered = await this.orderParentsFirst(matching);
+            const alreadyDone = new Set<string>();
+
             let anyRecreated = false;
-            for (const container of matching) {
+            const dependentResults: DependentResult[] = [];
+            for (const container of ordered) {
                 const { name, id } = container;
+                if (alreadyDone.has(id)) continue; // recreated, and reported, as a dependent of its parent
 
                 emit({ type: 'recreating', container: name, message: `Recreating ${name}...` });
 
-                const result = await this.runRecreate(name, id);
+                // Another update may be recreating. Say so now
+                // and every 15s, so the stream is not silent.
+                const result = await this.runRecreate(name, id, () =>
+                    emit({
+                        type: 'recreating',
+                        container: name,
+                        message: `Waiting for another update to finish before recreating ${name}...`,
+                    })
+                );
                 if (result.success) {
                     anyRecreated = true;
                     emit({ type: 'recreated', container: name, message: `${name} updated successfully` });
+                    dependentResults.push(...result.dependents);
+                    for (const id of recreatedDependentIds(result.dependents)) alreadyDone.add(id);
+                    for (const dep of result.dependents) {
+                        if (dep.success) {
+                            emit({
+                                type: 'recreated',
+                                container: dep.name,
+                                message: `${dep.name} recreated to join the new ${dep.parent}${dependentImageNote(dep)}`,
+                            });
+                        } else {
+                            emit({
+                                type: 'recreate_error',
+                                container: dep.name || dep.parent,
+                                message: dependentFailureMessage(dep),
+                            });
+                        }
+                    }
                 } else {
                     emit({
                         type: 'recreate_error',
@@ -1132,7 +1232,10 @@ export class UpdatesService {
                 }
             }
 
-            if (anyRecreated) await this.syncUnraidStatusAfterRecreate(image, pullDigest);
+            if (anyRecreated) {
+                await this.syncUnraidStatusAfterRecreate(image, pullDigest);
+                await this.syncUnraidStatusForDependents(dependentResults, image);
+            }
         } catch (error) {
             const message = errorMessage(error);
             this.updateLog.log(`RECREATE ERROR ${image}: ${message}`);
@@ -1181,21 +1284,52 @@ export class UpdatesService {
     }
 
     /**
-     * Recreate one container, with the update log lines `autoRecreate()` and
-     * `updateContainer()` share — `recreateOneContainer()` in `config.php`.
-     * `error` is never null on failure: it defaults to 'Unknown error' the
-     * same way PHP's caller-side `$result['error'] ?? 'Unknown error'` did,
-     * so every caller can use it directly in a message.
+     * Recreate one container and the ones that join its namespaces
+     * (`recreateOneContainer()` in `config.php`), with the update log lines
+     * `autoRecreate()` and `updateContainer()` share. See
+     * `recreateWithDependents()`.
      */
-    private async runRecreate(name: string, id: string): Promise<RecreateResult> {
-        this.updateLog.log(`RECREATE Starting recreate for ${name} (${id})`);
-        const result = await this.recreate.recreateContainer(id);
-        if (result.success) {
-            this.updateLog.log(`RECREATE OK ${name} -> new ID ${result.newId}`);
-            return result;
+    private async runRecreate(name: string, id: string, onWait?: (secondsWaited: number) => void): Promise<RecreateOutcome> {
+        const log = (line: string) => this.updateLog.log(line);
+        try {
+            // One recreate at a time (issue #49). The dependents run inside this
+            // call, under the same lock. While this waits, an update of its parent
+            // can recreate it as a dependent, which gives it a new id. Follow it by
+            // name then.
+            return await withRecreateLock(
+                async () => {
+                    const current = (await this.recreate.inspectOrNull(id))
+                        ? id
+                        : ((await this.recreate.inspectOrNull(name))?.Id ?? id);
+                    if (current !== id) {
+                        log(`RECREATE ${name} was recreated by another update while this waited; recreating the new one`);
+                    }
+                    return recreateWithDependents(this.recreate, log, name, current);
+                },
+                (secs) => {
+                    log(`RECREATE Waiting for another update before ${name} (${secs}s)`);
+                    onWait?.(secs);
+                }
+            );
+        } catch (error) {
+            const message = errorMessage(error);
+            log(`RECREATE FAIL ${name}: ${message}`);
+            return { success: false, newId: null, error: message, dependents: [] };
         }
-        const error = result.error ?? 'Unknown error';
-        this.updateLog.log(`RECREATE FAIL ${name}: ${error}`);
-        return { ...result, error };
+    }
+
+    /**
+     * Order a batch so a target that joins another target's namespaces comes
+     * after it, and the parent's dependent pass recreates the child once, on
+     * the new parent. One inspect pass, and only for a batch of two or more.
+     */
+    private async orderParentsFirst<T extends { id: string; name: string }>(targets: T[]): Promise<T[]> {
+        if (targets.length < 2) return targets;
+        try {
+            return orderParentsFirst(targets, await this.recreate.inspectAll());
+        } catch (error) {
+            this.updateLog.log(`RECREATE WARN dependents lookup failed: ${errorMessage(error)}`);
+            return [...targets];
+        }
     }
 }

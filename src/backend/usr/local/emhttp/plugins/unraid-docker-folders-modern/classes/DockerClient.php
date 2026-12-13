@@ -8,18 +8,23 @@
  */
 
 require_once __DIR__ . '/DockerStreamDemuxer.php';
+require_once __DIR__ . '/ProcessRunner.php';
 // pullDigestFromStatus() is called by pullImage(). include/config.php loads this
 // file too; require_once resolves both paths to one file, so it loads once. The
 // file only declares constants and functions and requires nothing.
 require_once dirname(__DIR__) . '/include/unraidUpdateStatus.php';
+// Retry for a registry rate limit, used by pullImage(). Declares functions only.
+require_once dirname(__DIR__) . '/include/pullRateLimit.php';
+// normalizePath() and safeProjectName() for the Compose label paths. Functions only.
+require_once dirname(__DIR__) . '/include/paths.php';
 
 class DockerClient
 {
   private $socketPath;
   private $apiVersion;
-  private $lastError = '';
+  protected $lastError = '';
   /** HTTP status behind the last failure, or 0 if it wasn't an HTTP error. */
-  private $lastErrorCode = 0;
+  protected $lastErrorCode = 0;
   /** The daemon's own message behind the last HTTP failure, or ''. */
   private $lastErrorReason = '';
   // The "Digest: sha256:..." line of the last pullImage() stream, or null.
@@ -64,7 +69,10 @@ class DockerClient
   // And to v4, when configImage joined it. A v3 entry carries none, so a
   // container whose tag moved to a newer image would show a bare sha256 id and
   // never report that the pulled image is waiting to be applied.
-  const FACTS_CACHE_PATH = '/tmp/unraid-docker-container-facts-v4.json';
+  //
+  // And to v5, when ipcMode and pidMode joined it. A v4 entry carries neither,
+  // so a container sharing a parent's ipc or pid would not show it.
+  const FACTS_CACHE_PATH = '/tmp/unraid-docker-container-facts-v5.json';
 
   // State.OOMKilled for containers whose last exit was 137, exited or
   // restarting. That code is both a `docker stop` that timed out and a kill
@@ -181,6 +189,7 @@ class DockerClient
     if (!$response) {
       return [];
     }
+    $response = self::withoutProbes($response);
 
     // Build autostart lookup from Unraid XML templates
     $autostartMap = $this->getAutostartMap();
@@ -199,6 +208,10 @@ class DockerClient
     foreach ($response as $container) {
       $facts = $factsMap[$container['Id']] ?? [];
       $formatted = $this->formatContainer($container, $facts['configImage'] ?? '');
+      // Docker's list carries only NetworkMode, so the other two joins come
+      // from inspect. The update dialog reads all three to order its units.
+      $formatted['ipcMode'] = $facts['ipcMode'] ?? '';
+      $formatted['pidMode'] = $facts['pidMode'] ?? '';
       $autostartInfo = $autostartMap[$formatted['name']] ?? null;
       $formatted['autostart'] = $autostartInfo ? $autostartInfo['autostart'] : false;
       $formatted['autostartDelay'] = $autostartInfo ? $autostartInfo['autostartDelay'] : 0;
@@ -263,6 +276,7 @@ class DockerClient
         // the container id, unlike the list's Image, which turns into a bare
         // sha256 id once that reference moves to a newer image.
         $facts['configImage'] = (string) ($inspect['Config']['Image'] ?? '');
+        $facts += self::extractNamespaceModes($inspect);
         // Asked for whenever the container states a user at all. Docker copies
         // the image's own USER into Config.User, so the value alone cannot say
         // whether anybody chose it. Gating on "looks like root" here instead
@@ -488,6 +502,21 @@ class DockerClient
   }
 
   /**
+   * HostConfig.IpcMode and PidMode from one inspect payload. Docker's list
+   * reports only NetworkMode, and these two can also be `container:<ref>`.
+   *
+   * @param array $inspect Raw /containers/{id}/json payload
+   * @return array {ipcMode, pidMode}
+   */
+  public static function extractNamespaceModes(array $inspect)
+  {
+    return [
+      'ipcMode' => (string) ($inspect['HostConfig']['IpcMode'] ?? ''),
+      'pidMode' => (string) ($inspect['HostConfig']['PidMode'] ?? ''),
+    ];
+  }
+
+  /**
    * Pull everything the container list needs out of one inspect payload.
    *
    * Pure transform, like AdoptBuilder::build() — no socket, no filesystem — so
@@ -641,7 +670,7 @@ class DockerClient
     if (!empty($info['State']['Paused'])) {
       return $this->unpauseContainer($id);
     }
-    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/start");
+    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/start", null, self::START_TIMEOUT);
     return $response !== false;
   }
 
@@ -688,12 +717,14 @@ class DockerClient
    *
    * @param string $id Container ID or name
    * @param bool $force Force removal
+   * @param bool $volumes Also remove the anonymous volumes the container made itself (a volume of a source container stays)
+   * @param int $timeout Seconds before the request is cut off
    * @return bool Success
    */
-  public function removeContainer($id, $force = false)
+  public function removeContainer($id, $force = false, $volumes = false, $timeout = self::REMOVE_TIMEOUT)
   {
-    $params = $force ? '?force=1' : '';
-    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . "{$params}");
+    $query = http_build_query(array_filter(['force' => $force ? 1 : 0, 'v' => $volumes ? 1 : 0]));
+    $response = $this->request('DELETE', "/containers/" . rawurlencode($id) . ($query !== '' ? "?{$query}" : ''), null, $timeout);
     return $response !== false;
   }
 
@@ -1690,7 +1721,7 @@ class DockerClient
   public function listContainersRaw()
   {
     $response = $this->request('GET', '/containers/json?all=1');
-    return is_array($response) ? $response : null;
+    return is_array($response) ? self::withoutProbes($response) : null;
   }
 
   /**
@@ -1725,7 +1756,7 @@ class DockerClient
    * autostart and facts maps, which a lookup by label does not need.
    *
    * @param array $labels label => value
-   * @return array[] ['id' => string, 'name' => string]
+   * @return array[] ['id' => string, 'name' => string, 'oneoff' => bool]
    */
   public function findContainersByLabels(array $labels)
   {
@@ -1737,7 +1768,12 @@ class DockerClient
 
     $found = [];
     foreach (is_array($response) ? $response : [] as $c) {
-      $found[] = ['id' => $c['Id'], 'name' => ltrim($c['Names'][0] ?? '', '/')];
+      $found[] = [
+        'id' => $c['Id'],
+        'name' => ltrim($c['Names'][0] ?? '', '/'),
+        // `docker compose run` leaves one of these behind. It is never a parent.
+        'oneoff' => strcasecmp((string) ($c['Labels']['com.docker.compose.oneoff'] ?? ''), 'true') === 0,
+      ];
     }
     return $found;
   }
@@ -1883,7 +1919,7 @@ class DockerClient
    */
   public function renameContainer($id, $newName)
   {
-    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/rename?name=" . urlencode($newName));
+    $response = $this->request('POST', "/containers/" . rawurlencode($id) . "/rename?name=" . urlencode($newName), null, self::RENAME_TIMEOUT);
     return $response !== false;
   }
 
@@ -1892,15 +1928,1201 @@ class DockerClient
    *
    * @param string $name Container name
    * @param array $config Container create body (Config + HostConfig + NetworkingConfig)
+   * @param string|null $apiVersion API version for this call only, e.g. 'v1.44'; null uses the client's own
    * @return string|false New container ID or false on failure
    */
-  public function createContainer($name, $config)
+  public function createContainer($name, $config, $apiVersion = null)
   {
-    $response = $this->request('POST', "/containers/create?name=" . urlencode($name), $config, 30);
+    $response = $this->request('POST', "/containers/create?name=" . urlencode($name), $config, 30, $apiVersion);
     if ($response && isset($response['Id'])) {
       return $response['Id'];
     }
     return false;
+  }
+
+  /**
+   * Remove ExposedPorts from a create body whose HostConfig.NetworkMode is
+   * `container:<id|name>`. Docker refuses that combination.
+   */
+  public static function dropExposedPortsForSharedNetwork(array $createBody): array
+  {
+    $mode = (string) ($createBody['HostConfig']['NetworkMode'] ?? '');
+    if (strncmp($mode, 'container:', 10) === 0) {
+      unset($createBody['ExposedPorts']);
+    }
+    return $createBody;
+  }
+
+  /**
+   * Make the empty maps of a create body encode as `{}`. PHP's json_decode
+   * turns an empty JSON object into `[]`, and Docker refuses an array where
+   * it wants a map ("cannot unmarshal array into ...").
+   */
+  public static function emptyMapsToObjects(array $createBody): array
+  {
+    $isEmpty = static fn($v) => is_array($v) && $v === [];
+
+    if (isset($createBody['Labels']) && $isEmpty($createBody['Labels'])) {
+      $createBody['Labels'] = (object) [];
+    }
+    // ExposedPorts and Volumes are maps whose values are empty objects too.
+    foreach (['ExposedPorts', 'Volumes'] as $field) {
+      if (!isset($createBody[$field]) || !is_array($createBody[$field])) {
+        continue;
+      }
+      foreach ($createBody[$field] as $key => $val) {
+        if ($isEmpty($val)) {
+          $createBody[$field][$key] = (object) [];
+        }
+      }
+      if ($createBody[$field] === []) {
+        $createBody[$field] = (object) [];
+      }
+    }
+
+    $hc = $createBody['HostConfig'] ?? null;
+    if (is_array($hc)) {
+      foreach (['Sysctls', 'StorageOpt', 'Tmpfs', 'Annotations'] as $field) {
+        if (isset($hc[$field]) && $isEmpty($hc[$field])) {
+          $hc[$field] = (object) [];
+        }
+      }
+      if (isset($hc['LogConfig']['Config']) && $isEmpty($hc['LogConfig']['Config'])) {
+        $hc['LogConfig']['Config'] = (object) [];
+      }
+      // A `--gpus` container has DeviceRequests[].Options, a map that is `{}`.
+      if (isset($hc['DeviceRequests']) && is_array($hc['DeviceRequests'])) {
+        foreach ($hc['DeviceRequests'] as $i => $req) {
+          if (is_array($req) && isset($req['Options']) && $isEmpty($req['Options'])) {
+            $hc['DeviceRequests'][$i]['Options'] = (object) [];
+          }
+        }
+      }
+      // PortBindings is a map. Each value is a list, so an empty one stays [].
+      if (isset($hc['PortBindings']) && is_array($hc['PortBindings'])) {
+        $hc['PortBindings'] = (object) $hc['PortBindings'];
+      }
+      if (isset($hc['Mounts']) && is_array($hc['Mounts'])) {
+        foreach ($hc['Mounts'] as $i => $mount) {
+          if (isset($mount['VolumeOptions']['Labels']) && $isEmpty($mount['VolumeOptions']['Labels'])) {
+            $hc['Mounts'][$i]['VolumeOptions']['Labels'] = (object) [];
+          }
+          if (isset($mount['VolumeOptions']['DriverConfig']['Options']) && $isEmpty($mount['VolumeOptions']['DriverConfig']['Options'])) {
+            $hc['Mounts'][$i]['VolumeOptions']['DriverConfig']['Options'] = (object) [];
+          }
+        }
+      }
+      $createBody['HostConfig'] = $hc;
+    }
+
+    return $createBody;
+  }
+
+  /**
+   * Work out which networks a recreated container joins.
+   *
+   * Returns the primary network (the one in HostConfig.NetworkMode, else the
+   * first) and, per network, the endpoint settings to send: only the fields a
+   * user sets (IPAMConfig, Aliases, Links, DriverOpts), and only when they
+   * hold something. Inspect gives `IPAMConfig: {}` for a network added with
+   * `docker network connect`, which PHP would send back as `[]`.
+   *
+   * With $keepMacs, every endpoint also carries the MAC address the container
+   * has on that network, set by the user or generated by Docker. Inspect
+   * cannot tell the two apart, and a DHCP reservation on the router is keyed
+   * on the MAC, so all are kept. Docker honors EndpointSettings.MacAddress on
+   * create only from API 1.44 (the plugin talks 1.41, where it is ignored),
+   * and never on `network connect`; see endpointMacsSupported().
+   *
+   * With $derivedMacs (a daemon before Docker 28, see generatedMacsAreDerived),
+   * a generated MAC that is built from the endpoint's IPv4 (02:42 plus its
+   * four bytes) is NOT kept unless the endpoint keeps a fixed IP. The new
+   * container gets a new IP, and another container can then get the old one,
+   * and with it the same derived MAC. A user-set MAC can have that shape too
+   * (`--mac-address 02:42:ac:11:00:03` on a container that gets .3). On the
+   * primary network it is kept anyway: a daemon before Docker 28 still reports
+   * it in Config.MacAddress, and the Config.MacAddress rule below hands it to
+   * the primary endpoint. Known gap: on a secondary network nothing tells a
+   * user-set MAC from a generated one, so a user-set MAC of that shape without
+   * a fixed IPv4 is dropped there. Only a fixed IPv4 keeps it: an endpoint
+   * with `--ip6` alone still gets a new IPv4, so its MAC is dropped too, and a
+   * user-set MAC of that shape on such an endpoint is lost on Docker before 28.
+   *
+   * @return array{primary: ?string, endpoints: array<string, object>}
+   */
+  public static function planNetworks(array $inspect, bool $keepMacs = false, bool $derivedMacs = false): array
+  {
+    $networks = $inspect['NetworkSettings']['Networks'] ?? [];
+    $plan = ['primary' => null, 'endpoints' => []];
+    if (!is_array($networks) || $networks === []) {
+      return $plan;
+    }
+
+    foreach ($networks as $netName => $net) {
+      $endpoint = [];
+      foreach (['IPAMConfig', 'Aliases', 'Links', 'DriverOpts'] as $field) {
+        if (!empty($net[$field])) {
+          $endpoint[$field] = $net[$field];
+        }
+      }
+      if ($keepMacs && !empty($net['MacAddress'])) {
+        // Only a fixed IPv4 keeps the IPv4-derived MAC valid: with --ip6 alone the
+        // IPv4 still changes on recreate, and the old MAC would follow the old IPv4.
+        $fixedIp = !empty($net['IPAMConfig']['IPv4Address']);
+        $derived = $derivedMacs && strtolower((string) $net['MacAddress']) === self::ipDerivedMac((string) ($net['IPAddress'] ?? ''));
+        if (!$derived || $fixedIp) {
+          $endpoint['MacAddress'] = $net['MacAddress'];
+        }
+      }
+      $plan['endpoints'][$netName] = (object) $endpoint;
+    }
+
+    $mode = (string) ($inspect['HostConfig']['NetworkMode'] ?? '');
+    if ($mode === 'default') {
+      $mode = 'bridge';
+    }
+    $plan['primary'] = array_key_exists($mode, $networks) ? $mode : (string) array_key_first($networks);
+
+    // A stopped container that ran has its user-set MAC in Config.MacAddress
+    // only: its endpoints report an empty one. Hand it to the primary endpoint,
+    // or the recreate gets a random MAC.
+    $configMac = (string) ($inspect['Config']['MacAddress'] ?? '');
+    if (
+      $keepMacs && $configMac !== '' && !in_array($plan['primary'], ['host', 'none'], true)
+      && empty($plan['endpoints'][$plan['primary']]->MacAddress)
+    ) {
+      $plan['endpoints'][$plan['primary']]->MacAddress = $configMac;
+    }
+    return $plan;
+  }
+
+  /** The MAC that Docker before 28 generates for an IPv4 address ('' when it is not one). */
+  public static function ipDerivedMac(string $ip): string
+  {
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+      return '';
+    }
+    return vsprintf('02:42:%02x:%02x:%02x:%02x', array_map('intval', explode('.', $ip)));
+  }
+
+  /**
+   * Whether a daemon at $apiVersion builds a generated MAC from the IPv4
+   * address: every Docker before 28 (API 1.48), and one that cannot be read.
+   */
+  public static function generatedMacsAreDerived(?string $apiVersion): bool
+  {
+    return $apiVersion === null || $apiVersion === '' || version_compare(ltrim($apiVersion, 'v'), '1.48', '<');
+  }
+
+  /** The Config of an image's inspect, or null when the inspect failed. */
+  private function getImageConfig(string $ref): ?array
+  {
+    $info = $this->getImageInfo($ref);
+    return is_array($info) && isset($info['Config']) && is_array($info['Config']) ? $info['Config'] : null;
+  }
+
+  /** First API version that honors EndpointSettings.MacAddress on create (`network connect` ignores it at any version). */
+  const ENDPOINT_MAC_API_VERSION = '1.44';
+
+  /**
+   * Client-side limits for the calls a recreate depends on (issue #57). The
+   * default of 5 seconds cut off a start that Docker was still doing: a large
+   * app, a slow disk or a busy daemon needs longer, and a start that times
+   * out leaves the container half started. A start waits for the process to be
+   * launched and for its networks, so it gets the longest limit. A rename or a
+   * forced remove is quicker, but a remove may have to kill the process and
+   * delete a big layer.
+   */
+  const START_TIMEOUT = 60;
+  const RENAME_TIMEOUT = 30;
+  const REMOVE_TIMEOUT = 30;
+
+  /** Tries, and seconds between them, for the rollback of a failed recreate. */
+  const ROLLBACK_ATTEMPTS = 3;
+  const ROLLBACK_DELAY = 1;
+
+  /**
+   * Seconds for the whole rollback. After it passes, no step starts another
+   * try. The first try of each step always runs. The rollback runs inside the
+   * pull.php request, and every remove or rename may wait 30 seconds.
+   */
+  const ROLLBACK_DEADLINE = 60;
+
+  /** @var float Seconds the rollback of a failed recreate may keep retrying */
+  private $rollbackDeadline = self::ROLLBACK_DEADLINE;
+
+  /** Change the rollback deadline (tests use a short one). */
+  public function setRollbackDeadline($seconds)
+  {
+    $this->rollbackDeadline = (float) $seconds;
+  }
+
+  /**
+   * Whether a daemon reporting $apiVersion (the bare number from GET /version,
+   * e.g. "1.52") keeps an endpoint's MacAddress on create. `network connect` ignores it at any version.
+   */
+  public static function endpointMacsSupported(?string $apiVersion): bool
+  {
+    return $apiVersion !== null && $apiVersion !== ''
+      && version_compare(ltrim($apiVersion, 'v'), self::ENDPOINT_MAC_API_VERSION, '>=');
+  }
+
+  /**
+   * The API version the daemon speaks (GET /version ApiVersion), or null when
+   * it cannot be read.
+   */
+  public function getDaemonApiVersion(): ?string
+  {
+    $version = $this->request('GET', '/version');
+    $v = is_array($version) ? ($version['ApiVersion'] ?? null) : null;
+    return is_string($v) && $v !== '' ? $v : null;
+  }
+
+  /**
+   * Attach a container to a network with the given endpoint settings.
+   * Docker ignores an endpoint MacAddress here, at every API version.
+   */
+  public function connectNetwork($containerId, $network, $endpoint)
+  {
+    $response = $this->request(
+      'POST',
+      '/networks/' . rawurlencode((string) $network) . '/connect',
+      ['Container' => $containerId, 'EndpointConfig' => $endpoint],
+      30
+    );
+    return $response !== false;
+  }
+
+  /**
+   * Reduce a container's inspect Config to what the user set.
+   *
+   * Inspect Config merges the image's own defaults with the user's
+   * overrides. Copying all of it onto the new image pins the old image's Env,
+   * Cmd, Entrypoint, WorkingDir, Healthcheck, Labels and so on. This keeps
+   * only what differs from the old image's Config, so the new image's
+   * defaults apply to the rest.
+   *
+   * Known gap: a user who set a variable to the same value as the old image's
+   * default looks the same as the default and is dropped. If the new image
+   * changes that default, the container silently takes the new value. The
+   * same holds for a Cmd or Label set equal to the old image's.
+   *
+   * With $imageConfig null (the old image could not be inspected) the whole
+   * Config is kept, apart from the Hostname rule.
+   *
+   * @param array $config inspect Config of the old container
+   * @param array|null $imageConfig inspect Config of the old image
+   * @param string $oldId id of the old container
+   * @param string $networkMode HostConfig.NetworkMode of the old container
+   * @param string $utsMode HostConfig.UTSMode of the old container
+   */
+  public static function userSettingsConfig(array $config, ?array $imageConfig, string $oldId, string $networkMode = '', string $utsMode = ''): array
+  {
+    // A generated hostname (the first 12 characters of the id) follows the new
+    // container. A user-set one stays. Docker refuses a hostname together with
+    // a shared network namespace, and inspect shows the host's name for the
+    // host network, so those two never carry one. It refuses one with
+    // `--uts=host` too ("conflicting options: hostname and the UTS mode").
+    $hostname = (string) ($config['Hostname'] ?? '');
+    if (
+      $hostname === substr($oldId, 0, 12)
+      || strncmp($networkMode, 'container:', 10) === 0
+      || $networkMode === 'host'
+      || $utsMode === 'host'
+    ) {
+      unset($config['Hostname']);
+    }
+
+    if ($imageConfig === null) {
+      return $config;
+    }
+
+    if (isset($config['Env']) && is_array($config['Env'])) {
+      $config['Env'] = array_values(array_diff($config['Env'], (array) ($imageConfig['Env'] ?? [])));
+    }
+
+    if (isset($config['Labels']) && is_array($config['Labels'])) {
+      $imageLabels = (array) ($imageConfig['Labels'] ?? []);
+      foreach ($config['Labels'] as $key => $value) {
+        if (array_key_exists($key, $imageLabels) && $imageLabels[$key] === $value) {
+          unset($config['Labels'][$key]);
+        }
+      }
+    }
+    foreach (['ExposedPorts', 'Volumes'] as $field) {
+      if (isset($config[$field]) && is_array($config[$field])) {
+        $config[$field] = array_diff_key($config[$field], (array) ($imageConfig[$field] ?? []));
+      }
+    }
+
+    // Single values: copy only when they differ from the image's.
+    // Strict comparison: null, '' and [] all mean "unset" (Docker reports an
+    // unset Entrypoint as null on one side and [] on the other), anything else
+    // must match as JSON. A loose == would call "1e1" and "10" equal.
+    $unset = static fn ($v) => $v === null || $v === '' || $v === [];
+    $same = static function ($a, $b) use ($unset): bool {
+      if ($unset($a) || $unset($b)) {
+        return $unset($a) && $unset($b);
+      }
+      return json_encode($a) === json_encode($b);
+    };
+    // Docker does not refill Cmd from the image when an Entrypoint is set. So a
+    // kept Entrypoint keeps the Cmd with it, even a Cmd equal to the image's.
+    $keepEntrypoint = array_key_exists('Entrypoint', $config) && !$same($config['Entrypoint'], $imageConfig['Entrypoint'] ?? null);
+    // A healthcheck is merged field by field: `--health-interval` alone gives
+    // {Interval}, and Docker fills Test and the rest from the image. Keep only
+    // the fields that differ from the image's. 0 means unset for the durations.
+    if (isset($config['Healthcheck']) && is_array($config['Healthcheck'])) {
+      $imageHealth = (array) ($imageConfig['Healthcheck'] ?? []);
+      foreach ($config['Healthcheck'] as $key => $value) {
+        $theirs = $imageHealth[$key] ?? null;
+        if ($same($value === 0 ? null : $value, $theirs === 0 ? null : $theirs)) {
+          unset($config['Healthcheck'][$key]);
+        }
+      }
+      if ($config['Healthcheck'] === []) {
+        unset($config['Healthcheck']);
+      }
+    }
+    foreach (['Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Shell', 'OnBuild'] as $field) {
+      if ($field === 'Cmd' && $keepEntrypoint) {
+        continue;
+      }
+      if (array_key_exists($field, $config) && $same($config[$field], $imageConfig[$field] ?? null)) {
+        unset($config[$field]);
+      }
+    }
+
+    return $config;
+  }
+
+  /** Label on a probe container (see buildProbeBody). */
+  const PROBE_LABEL = 'net.dfm.probe';
+
+  /** Seconds the one best-effort probe removal may take. A removal that is still running past it finishes in the daemon on its own. */
+  const PROBE_REMOVE_TIMEOUT = 10;
+
+  /** Seconds the sweep gives each removal: one attempt, so a stuck probe never holds up an update for long. */
+  const PROBE_SWEEP_REMOVE_TIMEOUT = 2;
+
+  /** Seconds to wait before the by-name lookup is tried once more. */
+  protected float $probeLookupRetryDelay = 1.0;
+
+  /** A probe younger than this many seconds may belong to a recreate in flight, so the sweep leaves it. */
+  const PROBE_SWEEP_MIN_AGE = 600;
+
+  /** Label on a volume mount this code pinned: the container's own anonymous volume, kept by path. */
+  const OWNED_LABEL = 'net.dfm.owned';
+
+  private static function isHexName($name): bool
+  {
+    return preg_match('/^[0-9a-f]{64}$/', (string) $name) === 1;
+  }
+
+  /** A HostConfig.Mounts entry that names a 64-hex volume: a pin of this code, an older pin, or a user's `--mount src=<hex>`. */
+  private static function isHexVolumeMount(array $mount): bool
+  {
+    return ($mount['Type'] ?? '') === 'volume' && self::isHexName($mount['Source'] ?? '');
+  }
+
+  /** A hex pin that carries OWNED_LABEL. */
+  private static function isOwnedPin(array $mount): bool
+  {
+    return self::isHexVolumeMount($mount) && (($mount['VolumeOptions']['Labels'][self::OWNED_LABEL] ?? null) === '1');
+  }
+
+  /** A hex pin as an older version wrote it (no label, no options): shape only, so a user's own mount looks the same. */
+  private static function isLegacyPin(array $mount): bool
+  {
+    return self::isHexVolumeMount($mount) && !array_diff(array_keys($mount), ['Type', 'Source', 'Target', 'ReadOnly']);
+  }
+
+  /**
+   * The body of the probe: a container that is created and never started, only
+   * to ask the daemon which paths the NEW image gives this container a fresh
+   * volume of its own. It carries what decides that and nothing else: the
+   * image, the user's Config.Volumes, Binds, VolumesFrom and HostConfig.Mounts
+   * without the hex pins (the pins are what the probe is asked about). No
+   * network, ports or env, so it never joins a stack. PROBE_LABEL marks it, so
+   * a probe left behind can be found and kept out of the lists. A placeholder
+   * Cmd keeps the create from failing with "no command specified" for an image
+   * that sets neither a command nor an entrypoint (the user supplied one). The
+   * probe is never started, so the command never runs.
+   */
+  public static function buildProbeBody(array $inspect, ?array $oldImageConfig, string $image): array
+  {
+    $hostConfig = $inspect['HostConfig'] ?? [];
+    $config = self::userSettingsConfig($inspect['Config'] ?? [], $oldImageConfig, (string) ($inspect['Id'] ?? ''));
+    $body = ['Image' => $image, 'Cmd' => ['true'], 'Labels' => [self::PROBE_LABEL => '1'], 'HostConfig' => ['NetworkMode' => 'none']];
+    if (!empty($config['Volumes'])) {
+      $body['Volumes'] = $config['Volumes'];
+    }
+    foreach (['Binds', 'VolumesFrom'] as $key) {
+      if (!empty($hostConfig[$key])) {
+        $body['HostConfig'][$key] = $hostConfig[$key];
+      }
+    }
+    $mounts = array_values(array_filter((array) ($hostConfig['Mounts'] ?? []), fn($m) => !self::isHexVolumeMount((array) $m)));
+    if ($mounts) {
+      $body['HostConfig']['Mounts'] = $mounts;
+    }
+    return self::emptyMapsToObjects($body);
+  }
+
+  /**
+   * The paths where the probe got a fresh anonymous volume of its own. The
+   * probe is never started, and the daemon makes a volume for each of its
+   * VOLUME / Config.Volumes / no-source mounts, then lists them in the probe's
+   * Mounts. A volume there is the container's OWN when it is not one a
+   * VolumesFrom source supplies (its name is in $sourceNames) and not a named
+   * volume the plugin passed itself (its name is in $explicitNames). Nothing
+   * here depends on removing the probe.
+   *
+   * $sourceNames is null when a VolumesFrom source could not be inspected. Then
+   * no mount of the probe can be told from a source's, so this throws: an
+   * empty answer would make reuseAnonymousVolumes drop the container's
+   * existing pins and bring it back with empty volumes. The recreate fails
+   * before anything is stopped.
+   *
+   * @param array[] $probeMounts Mounts of the probe's inspect
+   * @param string[]|null $sourceNames volume names in the VolumesFrom sources' Mounts, null when unknown
+   * @param string[] $explicitNames named volumes the probe body names (see explicitVolumeNames)
+   * @return string[]
+   */
+  public static function probeOwnPaths(array $probeMounts, ?array $sourceNames, array $explicitNames = []): array
+  {
+    if ($sourceNames === null) {
+      throw new \RuntimeException('A volumes-from source could not be inspected, so the probe cannot tell its own volumes from the source\'s');
+    }
+    $paths = [];
+    foreach ($probeMounts as $mount) {
+      $name = (string) ($mount['Name'] ?? '');
+      if (($mount['Type'] ?? '') === 'volume' && !in_array($name, $sourceNames, true) && !in_array($name, $explicitNames, true)) {
+        $paths[] = (string) $mount['Destination'];
+      }
+    }
+    return $paths;
+  }
+
+  /** The named volumes a probe body asks for itself: `name:/path` binds and `Mounts` volumes with a source. They are not the container's anonymous volumes. */
+  public static function explicitVolumeNames(array $probeBody): array
+  {
+    $names = [];
+    foreach ((array) ($probeBody['HostConfig']['Binds'] ?? []) as $bind) {
+      $source = explode(':', (string) $bind, 2)[0];
+      if ($source !== '' && $source[0] !== '/') {
+        $names[] = $source;
+      }
+    }
+    foreach ((array) ($probeBody['HostConfig']['Mounts'] ?? []) as $mount) {
+      if (($mount['Type'] ?? '') === 'volume' && !empty($mount['Source'])) {
+        $names[] = (string) $mount['Source'];
+      }
+    }
+    return $names;
+  }
+
+  /**
+   * Whether the probe can tell anything. Own paths come from a volume the
+   * daemon makes for the probe, and that needs one of: a VOLUME of the new
+   * image (or an unknown image config), a user Config.Volumes entry, a bind
+   * with no host side, a mount with no source, or VolumesFrom. Without all of
+   * those the probe has no volume at all, so the answer is no paths and the
+   * create, inspect and remove can be skipped.
+   *
+   * @param array $probeBody see buildProbeBody
+   * @param array|null $newImageConfig inspect Config of the new image, null when unknown
+   */
+  public static function probeNeeded(array $probeBody, ?array $newImageConfig): bool
+  {
+    if ($newImageConfig === null || !empty($newImageConfig['Volumes']) || !empty($probeBody['Volumes'])) {
+      return true;
+    }
+    $host = (array) ($probeBody['HostConfig'] ?? []);
+    if (!empty($host['VolumesFrom'])) {
+      return true;
+    }
+    foreach ((array) ($host['Binds'] ?? []) as $bind) {
+      if (strpos((string) $bind, ':') === false) {
+        return true;
+      }
+    }
+    foreach ((array) ($host['Mounts'] ?? []) as $mount) {
+      if (($mount['Type'] ?? '') === 'volume' && empty($mount['Source'])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a Docker list entry is a volume probe: it carries PROBE_LABEL=1 and
+   * its state is anything but running, paused or restarting (a probe that was
+   * started and exited stays a probe). The dev1 to dev3 releases made probes
+   * without a label: a name ending in `-dfm-probe-<10 digits>` in state
+   * `created` is one too.
+   */
+  public static function isProbeContainer(array $c): bool
+  {
+    $state = (string) ($c['State'] ?? '');
+    $labels = (array) ($c['Labels'] ?? []);
+    if (($labels[self::PROBE_LABEL] ?? null) === '1') {
+      return !in_array($state, ['running', 'paused', 'restarting'], true);
+    }
+    $name = ltrim((string) (((array) ($c['Names'] ?? []))[0] ?? ''), '/');
+    return $state === 'created' && preg_match('/-dfm-probe-\d{10}$/', $name) === 1;
+  }
+
+  /** A container list without the probes: they are no container of the user's. */
+  public static function withoutProbes(array $list): array
+  {
+    return array_values(array_filter($list, fn($c) => !self::isProbeContainer((array) $c)));
+  }
+
+  /**
+   * HostConfig.Mounts for a recreate that keeps the old anonymous volumes.
+   *
+   * A recreate would otherwise give the container a new empty volume for each
+   * one and orphan the old data. Whether the new container gets a volume of
+   * its own at a path is not guessed: the probe (buildProbeBody) was created
+   * from the new image and $ownPaths holds the paths where it got one.
+   *
+   * An old 64-hex volume of the container is kept only at such a path, as
+   * `{Type: volume, Source: <hex>, Target, ReadOnly?, VolumeOptions: {Labels:
+   * {OWNED_LABEL: "1"}}}`. A path a source container supplies, or that the new
+   * image no longer declares, has no own volume in the probe, so nothing is
+   * pinned there. A marked pin at a path the probe no longer shows is dropped.
+   * Binds, named volumes, bind mounts and other mounts pass as the user set
+   * them. A mount with an empty Source (`--mount type=volume,dst=/x`) gets the
+   * old volume back, unmarked.
+   *
+   * An unmarked hex pin (an older version's, or a user's `--mount src=<hex>`)
+   * follows the old rule once: dropped at a path the old image declared and the
+   * new one does not, kept otherwise, and marked only where the probe shows an
+   * own volume, so a user's mount at a path no image declares stays.
+   *
+   * @param string[] $ownPaths see probeOwnPaths
+   * @param array|null $oldImageConfig inspect Config of the old image (unmarked pins only)
+   * @param array|null $newImageConfig inspect Config of the new image (unmarked pins only)
+   */
+  public static function reuseAnonymousVolumes(array $inspect, array $ownPaths, ?array $oldImageConfig = null, ?array $newImageConfig = null): array
+  {
+    $removedByImage = [];
+    if ($oldImageConfig !== null && $newImageConfig !== null) {
+      $removedByImage = array_diff_key((array) ($oldImageConfig['Volumes'] ?? []), (array) ($newImageConfig['Volumes'] ?? []));
+    }
+    $own = array_flip($ownPaths);
+    $marker = ['Labels' => [self::OWNED_LABEL => '1']];
+
+    $mounts = [];
+    foreach ((array) ($inspect['HostConfig']['Mounts'] ?? []) as $mount) {
+      $target = (string) ($mount['Target'] ?? '');
+      if (self::isOwnedPin($mount)) {
+        if (isset($own[$target])) {
+          $mounts[] = $mount;
+        }
+        continue;
+      }
+      if (self::isLegacyPin($mount)) {
+        if (array_key_exists($target, $removedByImage)) {
+          continue;
+        }
+        if (isset($own[$target])) {
+          $mount['VolumeOptions'] = $marker;
+        }
+      }
+      $mounts[] = $mount;
+    }
+
+    $named = [];
+    $targets = [];
+    foreach ((array) ($inspect['HostConfig']['Binds'] ?? []) as $bind) {
+      $parts = explode(':', (string) $bind);
+      $named[$parts[0]] = true;
+      if (isset($parts[1])) {
+        $targets[$parts[1]] = true;
+      }
+    }
+    foreach ($mounts as $mount) {
+      if (!empty($mount['Source'])) {
+        $named[$mount['Source']] = true;
+      }
+      if (!empty($mount['Target'])) {
+        $targets[$mount['Target']] = true;
+      }
+    }
+
+    foreach ((array) ($inspect['Mounts'] ?? []) as $mount) {
+      $name = (string) ($mount['Name'] ?? '');
+      $target = (string) ($mount['Destination'] ?? '');
+      if (($mount['Type'] ?? '') !== 'volume' || $target === '' || !self::isHexName($name) || isset($named[$name])) {
+        continue;
+      }
+      foreach ($mounts as $i => $declared) {
+        if (($declared['Type'] ?? '') === 'volume' && ($declared['Target'] ?? '') === $target && empty($declared['Source'])) {
+          $mounts[$i]['Source'] = $name;
+          continue 2;
+        }
+      }
+      if (isset($own[$target]) && !isset($targets[$target])) {
+        $entry = ['Type' => 'volume', 'Source' => $name, 'Target' => $target];
+        if (($mount['RW'] ?? true) === false) {
+          $entry['ReadOnly'] = true;
+        }
+        $entry['VolumeOptions'] = $marker;
+        $mounts[] = $entry;
+      }
+    }
+
+    return $mounts;
+  }
+
+  /**
+   * The create body of a recreate, from the old container's inspect data.
+   *
+   * Pure: no Docker calls, so the tests can feed it fixtures. NetworkingConfig
+   * is not part of it (see planNetworks).
+   *
+   * @param array|null $oldImageConfig inspect Config of the old image, null when unknown
+   * @param array|null $newImageConfig inspect Config of the image the new container uses, null when unknown
+   * @param string $image the resolved image tag the new container uses
+   * @param string[] $ownPaths where the probe got a fresh volume (see
+   *   probeOwnPaths). Required: a default of [] would drop every anonymous
+   *   volume for a caller that forgot it.
+   * @param bool $endpointMacs true when the endpoints carry the MACs (the
+   *   daemon is at API 1.44 or later): the deprecated Config.MacAddress is
+   *   dropped then, because the primary endpoint has it
+   */
+  public static function buildRecreateBody(array $inspect, ?array $oldImageConfig, ?array $newImageConfig, string $image, array $ownPaths, bool $endpointMacs = false): array
+  {
+    $config = self::userSettingsConfig(
+      $inspect['Config'] ?? [],
+      $oldImageConfig,
+      (string) ($inspect['Id'] ?? ''),
+      (string) ($inspect['HostConfig']['NetworkMode'] ?? ''),
+      (string) ($inspect['HostConfig']['UTSMode'] ?? '')
+    );
+    $config['Image'] = $image;
+    if ($endpointMacs) {
+      // The primary endpoint carries it: planNetworks copies it there when
+      // the endpoint's own MAC is empty (a stopped container).
+      unset($config['MacAddress']);
+    }
+
+    $createBody = $config;
+    $createBody['HostConfig'] = $inspect['HostConfig'] ?? [];
+
+    // Remove read-only HostConfig fields
+    unset($createBody['HostConfig']['ContainerIDFile']);
+
+    // Keep anonymous volumes (and their data) across the recreate.
+    $mounts = self::reuseAnonymousVolumes($inspect, $ownPaths, $oldImageConfig, $newImageConfig);
+    // Empty means every mount was dropped: the copy of the inspect's own
+    // Mounts must go too, or the dropped volume comes back.
+    if ($mounts !== []) {
+      $createBody['HostConfig']['Mounts'] = $mounts;
+    } else {
+      unset($createBody['HostConfig']['Mounts']);
+    }
+
+    $createBody = self::emptyMapsToObjects($createBody);
+
+    // A container that joins another's network namespace cannot declare ports.
+    // Docker answers 400 "conflicting options: port exposing and the container
+    // type network mode", yet inspect lists the image's EXPOSE ports in
+    // Config.ExposedPorts. Drop them (issue #43).
+    return self::dropExposedPortsForSharedNetwork($createBody);
+  }
+
+  /**
+   * Ask the daemon where the new container would get a fresh volume of its
+   * own: create the probe (never start it), inspect it, and read its Mounts
+   * against the volumes the VolumesFrom sources show (probeOwnPaths). The
+   * answer does not depend on removing the probe. The probe is then removed
+   * as best-effort cleanup (removeProbeBestEffort). Nothing has been stopped
+   * yet, so a failed create or inspect fails the recreate cleanly.
+   *
+   * @return array ['paths' => string[]|null, 'error' => string|null]
+   */
+  public function probeOwnVolumePaths(array $probeBody, string $probeName): array
+  {
+    $probeId = $this->createContainer($probeName, $probeBody);
+    if (!$probeId) {
+      // Only a transport error leaves the outcome unknown: the daemon may
+      // still have finished the create. A 4xx means it refused.
+      $createError = $this->lastError;
+      if ($this->lastErrorCode === 0) {
+        $this->removeProbesNamed($probeName);
+      }
+      return ['paths' => null, 'error' => "Could not create the volume probe container {$probeName}: " . $createError];
+    }
+    $paths = null;
+    $error = null;
+    try {
+      $info = $this->inspectContainerRaw($probeId);
+      if ($info) {
+        $paths = self::probeOwnPaths(
+          (array) ($info['Mounts'] ?? []),
+          $this->sourceVolumeNames((array) ($probeBody['HostConfig']['VolumesFrom'] ?? [])),
+          self::explicitVolumeNames($probeBody)
+        );
+      } else {
+        $error = "Could not inspect the volume probe container {$probeName}: " . $this->lastError;
+      }
+    } catch (\Throwable $e) {
+      $error = "Volume probe {$probeName} failed: " . $e->getMessage();
+    } finally {
+      $this->removeProbeBestEffort($probeId, $probeName);
+    }
+    return $error !== null ? ['paths' => null, 'error' => $error] : ['paths' => $paths, 'error' => null];
+  }
+
+  /**
+   * The volume names in the Mounts of the VolumesFrom sources ("name" or
+   * "name:ro"). Throws, naming the source, when one cannot be inspected: the
+   * probe's volumes could not then be told from a source's (see probeOwnPaths).
+   *
+   * @param string[] $volumesFrom
+   * @return string[]
+   */
+  private function sourceVolumeNames(array $volumesFrom): array
+  {
+    $names = [];
+    foreach ($volumesFrom as $entry) {
+      $source = explode(':', (string) $entry, 2)[0];
+      $info = $this->inspectContainerRaw($source);
+      if (!$info) {
+        throw new \RuntimeException("Could not inspect the volumes-from source {$source}: " . $this->lastError);
+      }
+      foreach ((array) ($info['Mounts'] ?? []) as $mount) {
+        if (($mount['Type'] ?? '') === 'volume' && !empty($mount['Name'])) {
+          $names[] = (string) $mount['Name'];
+        }
+      }
+    }
+    return $names;
+  }
+
+  /** A fresh id for one recreate run: digits only, so it can end a container name. */
+  public static function newProbeRunId(): string
+  {
+    return sprintf('%012d', random_int(0, 999999999999));
+  }
+
+  /**
+   * Remove a probe with its own volumes (v=1 leaves a source container's
+   * volumes alone): one request, no wait, no retry. The answer to the recreate
+   * does not depend on it, so a failure (a timeout while the daemon is still
+   * deleting, a 409) is only logged with its real text. A 404 means it is gone.
+   * A probe that stays is swept by a later recreate.
+   */
+  private function removeProbeBestEffort(string $id, string $name, int $timeout = self::PROBE_REMOVE_TIMEOUT): void
+  {
+    if ($this->removeContainer($id, true, true, $timeout) || $this->lastErrorCode === 404) {
+      return;
+    }
+    error_log("Could not remove the volume probe container {$name}, a later recreate sweeps it: " . $this->lastError);
+  }
+
+  /**
+   * Docker's raw list of the containers, in any state, whose name
+   * has a probe's infix, or null (logged) when the lookup failed. The daemon's
+   * name filter is only a pre-filter: see listProbeCandidates.
+   */
+  public function listProbeNamed(): ?array
+  {
+    $filters = rawurlencode(json_encode(['name' => ['-dfm-probe-']]));
+    $response = $this->request('GET', '/containers/json?all=1&filters=' . $filters);
+    if ($response === false || $this->lastError !== '') {
+      error_log('Could not look up volume probe containers: ' . $this->lastError);
+      return null;
+    }
+    return (array) $response;
+  }
+
+  /** The raw list entries that isProbeContainer accepts, or null when the lookup failed. */
+  public function listProbeCandidates(): ?array
+  {
+    $list = $this->listProbeNamed();
+    return $list === null ? null : array_values(array_filter($list, fn($c) => self::isProbeContainer((array) $c)));
+  }
+
+  /**
+   * Remove the probe with this exact name, if one exists: a create that failed
+   * with a transport error may still have finished in the daemon, a moment
+   * later, so the lookup is tried twice. One removal attempt each. Best
+   * effort: a later recreate sweeps what is left.
+   */
+  private function removeProbesNamed(string $probeName): void
+  {
+    for ($try = 0; $try < 2; $try++) {
+      if ($try > 0) {
+        usleep((int) ($this->probeLookupRetryDelay * 1000000));
+      }
+      $mine = array_filter($this->listProbeCandidates() ?? [], fn($c) => ltrim((string) ($c['Names'][0] ?? ''), '/') === $probeName);
+      foreach ($mine as $found) {
+        $this->removeProbeBestEffort((string) $found['Id'], $probeName);
+      }
+      if ($mine) {
+        return;
+      }
+    }
+  }
+
+  /**
+   * Remove the probes an earlier recreate left behind (a create that finished
+   * after the client gave up, a process that died): the probes isProbeContainer
+   * accepts that are older than PROBE_SWEEP_MIN_AGE, except one in state
+   * `removing`, which the daemon is already deleting. A younger one may belong
+   * to a recreate running right now. One attempt per probe per call, each with
+   * a PROBE_SWEEP_REMOVE_TIMEOUT limit. It never throws, so a failure never
+   * fails the update, and the next update tries again.
+   */
+  public function sweepProbes(?int $now = null): void
+  {
+    $now ??= time();
+    foreach ($this->listProbeCandidates() ?? [] as $found) {
+      $created = (int) ($found['Created'] ?? 0);
+      if (($found['State'] ?? '') === 'removing' || $created <= 0 || $now - $created < self::PROBE_SWEEP_MIN_AGE) {
+        continue;
+      }
+      $this->removeProbeBestEffort((string) ($found['Id'] ?? ''), ltrim((string) ($found['Names'][0] ?? ''), '/'), self::PROBE_SWEEP_REMOVE_TIMEOUT);
+    }
+  }
+
+  /**
+   * Point NetworkMode, IpcMode and PidMode that join another container
+   * (`container:<ref>`) at that container's current name.
+   *
+   * A recreate gives the parent a new id, so a mode that holds the old id
+   * makes the child's start fail with "No such container" (issue #49). Unraid's
+   * own templates store the name, which survives later parent recreates.
+   *
+   * When <ref> no longer exists (and the template does not name it), a Compose
+   * child's parent is read from its own Compose files by composeParentName():
+   * `docker compose config` says whether the mode is `service:<name>` or
+   * `container:<name>`. Anything it cannot answer is an error, so the caller
+   * fails before it stops or renames anything.
+   *
+   * Pure apart from the lookups, so the tests can feed them.
+   *
+   * @param callable $inspectRef fn(string $ref): ?array container inspect, null when gone
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name']
+   * @param array $templateModes HostConfig field => parent ref the Unraid template names
+   * @param callable|null $composeConfig fn(string $project, string $workingDir, string[] $files, string[] $envFiles): ?array
+   *        the decoded `docker compose config --format json`, null on any failure.
+   *        Defaults to runComposeConfig(). Receives only normalized absolute paths.
+   *        Called at most once per plan: every field reads the same answer.
+   * @param callable|null $log fn(string $message): void, told which parent a Compose child will join.
+   *        Only the real recreate path passes one.
+   * @return array ['modes' => [HostConfig field => new value], 'error' => ?string]
+   */
+  public static function planSharedNamespaces(array $inspect, callable $inspectRef, callable $findByLabels, array $templateModes = [], ?callable $composeConfig = null, ?callable $log = null): array
+  {
+    $modes = [];
+    $hostConfig = $inspect['HostConfig'] ?? [];
+    $selfId = (string) ($inspect['Id'] ?? '');
+    $runConfig = $composeConfig ?? [self::class, 'runComposeConfig'];
+    $answered = false;
+    $answer = null;
+    $readConfig = function (string $project, string $workingDir, array $files, array $envFiles) use ($runConfig, &$answered, &$answer): ?array {
+      if (!$answered) {
+        $answer = $runConfig($project, $workingDir, $files, $envFiles);
+        $answered = true;
+      }
+      return $answer;
+    };
+    foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+      $mode = (string) ($hostConfig[$field] ?? '');
+      if (strpos($mode, 'container:') !== 0) {
+        continue;
+      }
+      $ref = substr($mode, strlen('container:'));
+      $parent = $ref === '' ? null : $inspectRef($ref);
+      if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+        $name = ltrim((string) ($parent['Name'] ?? ''), '/');
+        if ($name !== '') {
+          $modes[$field] = 'container:' . $name;
+          continue;
+        }
+      }
+
+      // Docker stores the id, not the name, in the child's HostConfig. An
+      // Unraid template keeps the name the user typed in its extra parameters.
+      $name = null;
+      $templateRef = $templateModes[$field] ?? null;
+      if ($templateRef !== null) {
+        $parent = $inspectRef($templateRef);
+        if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+          $name = ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
+        }
+      }
+      $why = null;
+      $filesHere = false;
+      $fromCompose = $name === null;
+      $name ??= self::composeParentName($inspect, $field, $inspectRef, $findByLabels, $readConfig, $why, $filesHere);
+      if ($name === null) {
+        $shown = strlen($ref) > 12 ? substr($ref, 0, 12) : $ref;
+        $reason = $why === null ? '' : " ({$why})";
+        $labels = $inspect['Config']['Labels'] ?? [];
+        $stack = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
+        $isCompose = $stack !== null && ($labels['com.docker.compose.service'] ?? '') !== '';
+        $fix = $isCompose
+          ? ($filesHere
+            ? "Run `docker compose up -d` for the stack {$stack} instead"
+            : "Recreate the stack {$stack} from the tool that manages it instead")
+          : "Recreate this container from its template with the parent's name instead of its id";
+        return ['modes' => [], 'error' => "{$field} joins container {$shown}, which no longer exists, and its replacement cannot be found{$reason}. Nothing was changed. {$fix}"];
+      }
+      if ($fromCompose && $log !== null) {
+        $log("Shared namespaces: {$field} of " . ltrim((string) ($inspect['Name'] ?? ''), '/') . " will join {$name}, chosen through docker compose config");
+      }
+      $modes[$field] = 'container:' . $name;
+    }
+    return ['modes' => $modes, 'error' => null];
+  }
+
+  /**
+   * The `--net=container:X`, `--ipc=container:X` and `--pid=container:X` in an
+   * Unraid template's ExtraParams, as HostConfig field => X. Empty when the
+   * container has no template.
+   */
+  private static function templateSharedModes(string $containerName): array
+  {
+    $xml = @simplexml_load_file('/boot/config/plugins/dockerMan/templates-user/my-' . basename($containerName) . '.xml');
+    return $xml ? self::parseSharedModes((string) $xml->ExtraParams) : [];
+  }
+
+  public static function parseSharedModes(string $extraParams): array
+  {
+    $fields = ['net' => 'NetworkMode', 'network' => 'NetworkMode', 'ipc' => 'IpcMode', 'pid' => 'PidMode'];
+    $modes = [];
+    if (preg_match_all('/--(net|network|ipc|pid)[= ]container:([A-Za-z0-9][A-Za-z0-9_.-]*)/', $extraParams, $m, PREG_SET_ORDER)) {
+      foreach ($m as $hit) {
+        $modes[$fields[$hit[1]]] = $hit[2];
+      }
+    }
+    return $modes;
+  }
+
+  /**
+   * The name of the container a Compose child joined through `$field`, or null.
+   *
+   * Docker stores `container:<full id>` for `network_mode: service:p` and no
+   * record maps a dead id to a name. The child's Compose labels cannot tell
+   * `network_mode: service:p` from `network_mode: container:<other>`, so a
+   * guess from `depends_on` could silently move a container off its VPN.
+   * Compose itself is asked instead.
+   *
+   * Only a child with a `com.docker.compose.project` label is considered.
+   * Its project name, `config_files` and `working_dir` labels are
+   * attacker-influenced, so the project goes through safeProjectName() and
+   * every path must be absolute, normalizePath()-clean, and (for files) an
+   * existing regular file. No containment root applies: a stack lives
+   * anywhere. Then `docker compose config --format json` runs, and the
+   * child's service gives the mode: `service:<s>` names the one container of
+   * that service in the project (none or several refuse), `container:<n>`
+   * names that container if it exists (a `docker compose run` leftover, label
+   * `com.docker.compose.oneoff=True`, never counts). Anything else gives null,
+   * and the caller refuses.
+   *
+   * Every profile is switched on (`--profile '*'`), so a child that sits in a
+   * profile is still in the answer. The env files the stack was started with
+   * (`com.docker.compose.project.environment_file`) are passed as `--env-file`;
+   * Compose needs them for `${VAR:?}`. A listed file that is gone refuses.
+   *
+   * A stack started by a manager inside a container has Compose files that are
+   * not on this host: $why then says so. There is no fallback guess.
+   *
+   * @param callable $inspectRef fn(string $ref): ?array
+   * @param callable $findByLabels fn(array $labels): array[] of ['id', 'name', 'oneoff'?]
+   * @param callable $composeConfig fn(string $project, string $workingDir, string[] $files, string[] $envFiles): ?array
+   * @param string|null $why set to the reason when the answer is null and a label is the cause
+   * @param bool $filesHere set true once every Compose file and env file is found on this host
+   */
+  private static function composeParentName(array $inspect, string $field, callable $inspectRef, callable $findByLabels, callable $composeConfig, ?string &$why = null, bool &$filesHere = false): ?string
+  {
+    $labels = $inspect['Config']['Labels'] ?? [];
+    $project = safeProjectName((string) ($labels['com.docker.compose.project'] ?? ''));
+    $service = (string) ($labels['com.docker.compose.service'] ?? '');
+    $key = ['NetworkMode' => 'network_mode', 'IpcMode' => 'ipc', 'PidMode' => 'pid'][$field] ?? null;
+    if ($project === null || $service === '' || $key === null) {
+      return null;
+    }
+    $notHere = "the stack's Compose files are not on this host; a stack managed from inside another container keeps them there";
+    $workingDir = normalizePath((string) ($labels['com.docker.compose.project.working_dir'] ?? ''));
+    if ($workingDir === null || !is_dir($workingDir)) {
+      $why = $notHere;
+      return null;
+    }
+    $files = [];
+    foreach (explode(',', (string) ($labels['com.docker.compose.project.config_files'] ?? '')) as $file) {
+      $file = normalizePath(trim($file));
+      if ($file === null || !is_file($file)) {
+        $why = $notHere;
+        return null;
+      }
+      $files[] = $file;
+    }
+    if ($files === []) {
+      $why = $notHere;
+      return null;
+    }
+    $envFiles = [];
+    foreach (explode(',', (string) ($labels['com.docker.compose.project.environment_file'] ?? '')) as $file) {
+      if (trim($file) === '') {
+        continue;
+      }
+      $file = normalizePath(trim($file));
+      if ($file === null || !is_file($file)) {
+        $why = "an env file the stack was started with is not on this host";
+        return null;
+      }
+      $envFiles[] = $file;
+    }
+    $filesHere = true;
+
+    $config = $composeConfig($project, $workingDir, $files, $envFiles);
+    if (!is_array($config)) {
+      $why = "docker compose config failed for project {$project}";
+      return null;
+    }
+    $why = "docker compose config for project {$project} gives {$service} no usable {$key} parent";
+    $value = $config['services'][$service][$key] ?? null;
+    if (!is_string($value)) {
+      return null;
+    }
+    $selfId = (string) ($inspect['Id'] ?? '');
+    if (strpos($value, 'service:') === 0) {
+      $target = substr($value, strlen('service:'));
+      if ($target === '') {
+        return null;
+      }
+      $found = [];
+      $oneOff = 0;
+      foreach ($findByLabels(['com.docker.compose.project' => $project, 'com.docker.compose.service' => $target]) as $c) {
+        if (($c['id'] ?? '') === $selfId || ($c['name'] ?? '') === '') {
+          continue;
+        }
+        if (empty($c['oneoff'])) {
+          $found[] = $c['name'];
+        } else {
+          $oneOff++;
+        }
+      }
+      if (count($found) === 1) {
+        return $found[0];
+      }
+      $why = count($found) > 1 ? "service {$target} has " . count($found) . ' containers'
+        : ($oneOff > 0 ? "service {$target} has only a one-off container" : "service {$target} has no container");
+      return null;
+    }
+    if (strpos($value, 'container:') === 0) {
+      $named = substr($value, strlen('container:'));
+      $parent = $inspectRef($named);
+      if (is_array($parent) && ($parent['Id'] ?? '') !== $selfId) {
+        return ltrim((string) ($parent['Name'] ?? ''), '/') ?: null;
+      }
+      $why = "container {$named} does not exist";
+    }
+    return null;
+  }
+
+  /** Longest `docker compose config` may run, in seconds. */
+  const COMPOSE_CONFIG_TIMEOUT = 30;
+
+  /**
+   * `docker compose config --format json` for a project, decoded, or null on
+   * a non-zero exit, a timeout, a missing binary or invalid JSON. Arguments
+   * are already validated by composeParentName(). They go in an argv array, so
+   * no shell runs. A timeout sends SIGTERM, then SIGKILL after 2 seconds (ProcessRunner). All profiles are on.
+   *
+   * @param string[] $files
+   * @param string[] $envFiles
+   */
+  public static function runComposeConfig(string $project, string $workingDir, array $files, array $envFiles = []): ?array
+  {
+    $cmd = ['docker', 'compose', '--profile', '*', '-p', $project, '--project-directory', $workingDir];
+    foreach ($envFiles as $file) {
+      array_push($cmd, '--env-file', $file);
+    }
+    foreach ($files as $file) {
+      array_push($cmd, '-f', $file);
+    }
+    array_push($cmd, 'config', '--format', 'json');
+    $result = ProcessRunner::run($cmd, self::COMPOSE_CONFIG_TIMEOUT, false, 2);
+    if ($result === null || $result['timed_out'] || $result['exit_code'] !== 0) {
+      return null;
+    }
+    $out = $result['stdout'];
+    $decoded = json_decode($out, true);
+    return is_array($decoded) ? $decoded : null;
+  }
+
+  /**
+   * Which containers join each parent's namespaces.
+   *
+   * A child holds `container:<ref>` in NetworkMode, IpcMode or PidMode, and
+   * Docker stores the parent's id there, so a recreated parent leaves every
+   * child with a dead id (issue #49). A child counts when <ref> is the
+   * parent's id or its name. Pure, so the tests can feed it.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   * @param array[] $inspects container inspect payloads, parents included
+   * @return array parent id => list of ['id', 'name', 'running']
+   */
+  public static function dependentsByParent(array $parents, array $inspects): array
+  {
+    $found = [];
+    foreach ($parents as $parent) {
+      $found[$parent['id']] = [];
+    }
+    foreach ($inspects as $child) {
+      $childId = (string) ($child['Id'] ?? '');
+      foreach ($parents as $parent) {
+        if ($childId === '' || $childId === $parent['id']) {
+          continue;
+        }
+        foreach (['NetworkMode', 'IpcMode', 'PidMode'] as $field) {
+          $mode = (string) ($child['HostConfig'][$field] ?? '');
+          if ($mode === 'container:' . $parent['id'] || $mode === 'container:' . $parent['name']) {
+            $found[$parent['id']][] = [
+              'id' => $childId,
+              'name' => ltrim((string) ($child['Name'] ?? ''), '/'),
+              'running' => ($child['State']['Running'] ?? false) === true,
+            ];
+            break;
+          }
+        }
+      }
+    }
+    return $found;
+  }
+
+  /**
+   * Every container's inspect, one call each. A container whose inspect fails
+   * is left out. Throws when the list cannot be read.
+   *
+   * @throws \RuntimeException when the container list cannot be read
+   */
+  public function inspectAll(): array
+  {
+    $list = $this->listContainersRaw();
+    if ($list === null) {
+      throw new \RuntimeException($this->getLastError() ?: 'Could not list containers');
+    }
+    $ids = array_filter(array_map(fn($c) => $c['Id'] ?? '', $list));
+    return array_values(array_filter($this->inspectMany(array_values($ids))));
+  }
+
+  /**
+   * dependentsByParent() over every container on the host.
+   *
+   * @param array[] $parents each ['id' => string, 'name' => string]
+   */
+  public function findDependents(array $parents): array
+  {
+    return self::dependentsByParent($parents, $this->inspectAll());
   }
 
   /**
@@ -1910,9 +3132,11 @@ class DockerClient
    * On failure: clean up new container, rename old back, restart if needed
    *
    * @param string $id Container ID or name
+   * @param array $parentRenames old id => name of a parent that was just recreated,
+   *   so a `container:<old id>` in this container's modes resolves to the new parent
    * @return array ['success' => bool, 'newId' => string|null, 'error' => string|null]
    */
-  public function recreateContainer($id)
+  public function recreateContainer($id, array $parentRenames = [])
   {
     $result = ['success' => false, 'newId' => null, 'error' => null];
 
@@ -1930,81 +3154,80 @@ class DockerClient
     $newId = null;
 
     // 2. Build create body from inspect data
-    $config = $inspect['Config'] ?? [];
-
-    // Remove read-only fields that shouldn't be in create body
-    unset($config['Hostname']); // Let Docker assign based on container name
-
+    // Copy only what the user set. The old image is inspected by its id: the
+    // tag already points at the new image after the pull. It stays on disk
+    // while the old container exists. If the inspect fails, copy everything.
+    $imageConfig = $this->getImageConfig((string) ($inspect['Image'] ?? ''));
+    if ($imageConfig === null) {
+      error_log("recreateContainer {$containerName}: old image inspect failed, copying the whole container config");
+    }
     // Ensure Image is a tag reference, not a SHA digest
-    $config['Image'] = $this->resolveImageTag($config['Image'] ?? '', $containerName);
+    $image = $this->resolveImageTag($inspect['Config']['Image'] ?? '', $containerName);
 
-    // Fix empty-object fields: PHP json_decode turns {} into [] (empty array),
-    // but Docker expects {} (empty object) for ExposedPorts and Volumes values.
-    foreach (['ExposedPorts', 'Volumes'] as $field) {
-      if (isset($config[$field]) && is_array($config[$field])) {
-        if (empty($config[$field])) {
-          $config[$field] = (object) [];
-        } else {
-          foreach ($config[$field] as $key => $val) {
-            if (is_array($val) && empty($val)) {
-              $config[$field][$key] = (object) [];
-            }
-          }
-        }
+    // The image the new container will use, inspected right before the create
+    // (after the pull). Only the migration rule for older pins reads it.
+    $newImageConfig = $this->getImageConfig($image);
+
+    // Preflight, before anything is stopped: a container that joins another's
+    // namespace must name a parent that exists now.
+    $shared = self::planSharedNamespaces(
+      $inspect,
+      fn($ref) => $this->inspectContainerRaw($parentRenames[$ref] ?? $ref),
+      fn($labels) => $this->findContainersByLabels($labels),
+      self::templateSharedModes($containerName),
+      null,
+      fn(string $message) => error_log($message)
+    );
+    if ($shared['error'] !== null) {
+      $result['error'] = "Cannot recreate {$containerName}: " . $shared['error'];
+      return $result;
+    }
+    // Ask the daemon where the new image gives this container a volume of its
+    // own. Before anything is stopped: a failure here changes nothing.
+    $probeBody = self::buildProbeBody($inspect, $imageConfig, $image);
+    $probe = ['paths' => [], 'error' => null];
+    $this->sweepProbes();
+    if (self::probeNeeded($probeBody, $newImageConfig)) {
+      $probe = $this->probeOwnVolumePaths($probeBody, $containerName . '-dfm-probe-' . self::newProbeRunId());
+    }
+    if ($probe['error'] !== null) {
+      $result['error'] = "Recreate of {$containerName} not started: " . $probe['error'];
+      return $result;
+    }
+
+    // MAC addresses. From API 1.44 each endpoint's MacAddress is kept, set by
+    // the user or generated by Docker, so a router's DHCP reservation stays
+    // valid. The create call is sent at 1.44 with every endpoint; every other
+    // call keeps the client's version. `network connect` ignores a MAC at any
+    // version (proven on Docker 29), so no network is attached afterwards.
+    // Before 1.44 Docker takes one endpoint at create and ignores its MAC, so
+    // only Config.MacAddress (a user-set MAC on the primary network) survives,
+    // in the config copy, and the MACs on other networks change.
+    $daemonApi = $this->getDaemonApiVersion();
+    $keepMacs = self::endpointMacsSupported($daemonApi);
+    $macApiVersion = $keepMacs ? 'v' . self::ENDPOINT_MAC_API_VERSION : null;
+    $createBody = self::buildRecreateBody($inspect, $imageConfig, $newImageConfig, $image, $probe['paths'], $keepMacs);
+
+    foreach ($shared['modes'] as $field => $value) {
+      $createBody['HostConfig'][$field] = $value;
+    }
+
+    // Docker before API 1.44 refuses a create with more than one endpoint, so
+    // there create with the primary network and connect the rest afterwards.
+    $networkPlan = self::planNetworks($inspect, $keepMacs, self::generatedMacsAreDerived($daemonApi));
+    if (!$keepMacs && count($networkPlan['endpoints']) > 1) {
+      $api = $daemonApi ?? 'unknown';
+      error_log("recreateContainer {$containerName}: Docker API {$api} is below " . self::ENDPOINT_MAC_API_VERSION . ", so MAC addresses on secondary networks cannot be kept");
+    }
+    $toConnect = [];
+    if ($networkPlan['primary'] !== null) {
+      $createEndpoints = $networkPlan['endpoints'];
+      if (!$keepMacs) {
+        $createEndpoints = [$networkPlan['primary'] => $createEndpoints[$networkPlan['primary']]];
+        $toConnect = $networkPlan['endpoints'];
+        unset($toConnect[$networkPlan['primary']]);
       }
-    }
-
-    $createBody = $config;
-    $createBody['HostConfig'] = $inspect['HostConfig'] ?? [];
-
-    // Remove read-only HostConfig fields
-    unset($createBody['HostConfig']['ContainerIDFile']);
-
-    // The same {} to [] problem for string maps. Docker refuses an array
-    // where it wants a map, so a container with no labels failed to recreate
-    // with "cannot unmarshal array into ... Config.Labels".
-    if (isset($createBody['Labels']) && $createBody['Labels'] === []) {
-      $createBody['Labels'] = (object) [];
-    }
-    foreach (['Sysctls', 'StorageOpt', 'Tmpfs', 'Annotations'] as $field) {
-      if (isset($createBody['HostConfig'][$field]) && $createBody['HostConfig'][$field] === []) {
-        $createBody['HostConfig'][$field] = (object) [];
-      }
-    }
-    if (isset($createBody['HostConfig']['LogConfig']['Config']) && $createBody['HostConfig']['LogConfig']['Config'] === []) {
-      $createBody['HostConfig']['LogConfig']['Config'] = (object) [];
-    }
-
-    // Fix PortBindings: PHP json_decode turns {} into [] (empty array),
-    // but Docker expects an object/map for PortBindings and each binding value.
-    if (isset($createBody['HostConfig']['PortBindings'])) {
-      $pb = $createBody['HostConfig']['PortBindings'];
-      if (is_array($pb) && empty($pb)) {
-        $createBody['HostConfig']['PortBindings'] = (object) [];
-      } elseif (is_array($pb)) {
-        foreach ($pb as $port => $bindings) {
-          if (is_array($bindings) && empty($bindings)) {
-            $pb[$port] = [];
-          }
-        }
-        $createBody['HostConfig']['PortBindings'] = (object) $pb;
-      }
-    }
-
-    // Build NetworkingConfig from existing networks
-    $networks = $inspect['NetworkSettings']['Networks'] ?? [];
-    if (!empty($networks)) {
-      $endpointsConfig = [];
-      foreach ($networks as $netName => $netConfig) {
-        // Only keep user-configurable fields, not dynamic ones
-        $endpointsConfig[$netName] = [
-          'IPAMConfig' => $netConfig['IPAMConfig'] ?? null,
-          'Aliases' => $netConfig['Aliases'] ?? null,
-          'Links' => $netConfig['Links'] ?? null,
-          'DriverOpts' => $netConfig['DriverOpts'] ?? null,
-        ];
-      }
-      $createBody['NetworkingConfig'] = ['EndpointsConfig' => $endpointsConfig];
+      $createBody['NetworkingConfig'] = ['EndpointsConfig' => (object) $createEndpoints];
     }
 
     try {
@@ -2018,36 +3241,39 @@ class DockerClient
 
       // 4. Rename old container
       if (!$this->renameContainer($oldId, $tempName)) {
-        // Try to restart if it was running
-        if ($wasRunning) {
-          $this->startContainer($oldId);
-        }
-        $result['error'] = "Failed to rename container {$containerName}: " . $this->lastError;
+        // A rename that timed out may have finished in the daemon, leaving the
+        // original under its temporary name. The rollback checks for that.
+        $renameError = $this->lastError;
+        $rollback = $this->rollbackRecreate(null, $oldId, $containerName, $tempName, $wasRunning);
+        $result['error'] = "Failed to rename container {$containerName}: {$renameError}" . $rollback;
         return $result;
       }
 
       // 5. Create new container with original name
-      $newId = $this->createContainer($containerName, $createBody);
+      $newId = $this->createContainer($containerName, $createBody, $macApiVersion);
       if (!$newId) {
         $createError = $this->lastError;
-        // Rollback: rename old container back
-        $this->renameContainer($oldId, $containerName);
-        if ($wasRunning) {
-          $this->startContainer($oldId);
-        }
-        $result['error'] = "Failed to create new container {$containerName}: {$createError}";
+        $rollback = $this->rollbackRecreate(null, $oldId, $containerName, $tempName, $wasRunning);
+        $result['error'] = "Failed to create new container {$containerName}: {$createError}" . $rollback;
         return $result;
+      }
+
+      // 5b. Attach the other networks. A failure rolls back like a create failure.
+      foreach ($toConnect as $netName => $endpoint) {
+        if (!$this->connectNetwork($newId, $netName, $endpoint)) {
+          $connectError = $this->lastError;
+          $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, $wasRunning);
+          $result['error'] = "Failed to connect new container {$containerName} to network {$netName}: {$connectError}" . $rollback;
+          return $result;
+        }
       }
 
       // 6. Start new container if old was running
       if ($wasRunning) {
         if (!$this->startContainer($newId)) {
           $startError = $this->lastError;
-          // Rollback: remove new, rename old back, restart
-          $this->removeContainer($newId, true);
-          $this->renameContainer($oldId, $containerName);
-          $this->startContainer($oldId);
-          $result['error'] = "Failed to start new container {$containerName}: {$startError}";
+          $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, true);
+          $result['error'] = "Failed to start new container {$containerName}: {$startError}" . $rollback;
           return $result;
         }
       }
@@ -2061,17 +3287,91 @@ class DockerClient
 
     } catch (\Throwable $e) {
       // Emergency rollback
-      if ($newId) {
-        $this->removeContainer($newId, true);
-      }
-      // Try to rename old container back
-      $this->renameContainer($oldId, $containerName);
-      if ($wasRunning) {
-        $this->startContainer($oldId);
-      }
-      $result['error'] = $e->getMessage();
+      $rollback = $this->rollbackRecreate($newId, $oldId, $containerName, $tempName, $wasRunning);
+      $result['error'] = $e->getMessage() . $rollback;
       return $result;
     }
+  }
+
+  /**
+   * Undo a failed recreate: remove the new container, give the original its
+   * name back and restart it. Each step is checked, because a step that fails
+   * quietly leaves the original under its temporary name (issue #57).
+   *
+   * The new container must be gone before the rename, or it still holds the
+   * name. A remove that fails or times out may still finish in the daemon, so
+   * the failure is checked with an inspect that answers 404, and the remove is
+   * repeated if the container is still there. The rename is tried a few times too. If a step still fails, the
+   * returned text names the container to fix by hand. The whole rollback has
+   * one deadline (ROLLBACK_DEADLINE): after it passes, no step tries again.
+   *
+   * @param string|null $newId The new container, or null when none was created
+   * @param string $oldId The original container
+   * @param string $containerName The name the original had
+   * @param string $tempName The temporary name the original holds now
+   * @param bool $restart Start the original again
+   * @return string Empty when the original is back under its own name, else
+   *   ". Rollback: ..." to append to the error
+   */
+  private function rollbackRecreate($newId, $oldId, $containerName, $tempName, $restart)
+  {
+    $problems = [];
+    $deadline = microtime(true) + $this->rollbackDeadline;
+
+    if ($newId) {
+      $gone = false;
+      $removeError = '';
+      for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$gone; $try++) {
+        if ($try > 0) {
+          if (microtime(true) >= $deadline) {
+            break;
+          }
+          sleep(self::ROLLBACK_DELAY);
+        }
+        // A remove that answers success is final. After a failure, the
+        // daemon may still have finished it, so ask.
+        $gone = $this->removeContainer($newId, true);
+        if (!$gone) {
+          $removeError = $this->lastError;
+          $this->inspectContainerRaw($newId);
+          $gone = $this->lastErrorCode === 404;
+        }
+      }
+      if (!$gone) {
+        $problems[] = "The new container {$newId} could not be removed" . ($removeError !== '' ? " ({$removeError})" : '') . ', so it may still hold the name.';
+      }
+    }
+
+    // Rename the original back. After a failed try, it may already have its
+    // name: the outer catch can run before the rename, and a rename that
+    // timed out here may have finished anyway.
+    $named = false;
+    $renameError = '';
+    for ($try = 0; $try < self::ROLLBACK_ATTEMPTS && !$named; $try++) {
+      if ($try > 0) {
+        if (microtime(true) >= $deadline) {
+          break;
+        }
+        sleep(self::ROLLBACK_DELAY);
+      }
+      if ($this->renameContainer($oldId, $containerName)) {
+        $named = true;
+        continue;
+      }
+      $renameError = $this->lastError;
+      $current = $this->inspectContainerRaw($oldId);
+      $named = $current && ltrim($current['Name'] ?? '', '/') === $containerName;
+    }
+    if (!$named) {
+      $problems[] = "The original container is still named {$tempName} ({$renameError}). Rename it back to {$containerName} by hand.";
+    }
+
+    // Start the original even when the rename failed, so the service stays up.
+    if ($restart && !$this->startContainer($oldId)) {
+      $problems[] = "The original container did not start: {$this->lastError}";
+    }
+
+    return $problems ? '. Rollback: ' . implode(' ', $problems) : '';
   }
 
   /**
@@ -2112,6 +3412,29 @@ class DockerClient
    */
   public function pullImage($imageName, callable $onProgress)
   {
+    // A registry rate limit (429) is retried after a wait. Other errors are not.
+    return dfmRunPullWithRateLimitRetry(
+      function ($emit, $holdRateLimit) use ($imageName) {
+        return $this->pullImageOnce($imageName, $emit, $holdRateLimit);
+      },
+      function () {
+        return $this->lastError;
+      },
+      $onProgress,
+      null,
+      null,
+      null,
+      dfmImageRegistry($imageName)
+    );
+  }
+
+  /**
+   * One pull attempt. With $holdRateLimit, a rate limit error line is kept
+   * from $onProgress, because pullImage() will retry and a caller must not
+   * see that line as the end of the pull.
+   */
+  private function pullImageOnce($imageName, callable $onProgress, $holdRateLimit = false)
+  {
     // This path does not go through request(), which is what resets it.
     $this->lastError = '';
     $this->lastErrorReason = '';
@@ -2149,7 +3472,7 @@ class DockerClient
     // nothing, and an "error" line lost like that made a failed pull look
     // like a success. Only whole lines are decoded; the rest waits.
     $pending = '';
-    $handleLine = function ($line) use ($onProgress, &$streamError, &$apiMessage) {
+    $handleLine = function ($line) use ($onProgress, $holdRateLimit, &$streamError, &$apiMessage) {
       $line = trim($line);
       if ($line === '') return;
       $decoded = json_decode($line, true);
@@ -2164,6 +3487,9 @@ class DockerClient
       if (isset($decoded['message']) && $apiMessage === '') {
         $apiMessage = (string) $decoded['message'];
       }
+      // A 429 arrives as an "error" line inside a 200 stream, or as one
+      // {"message"} object under a 429 status. Neither is progress.
+      if ($holdRateLimit && dfmIsHeldRateLimitChunk($decoded)) return;
       $onProgress($decoded);
     };
 
@@ -2651,7 +3977,7 @@ class DockerClient
    * exception: /distribution/ takes a full image reference, which comes from
    * Docker's own list or from pull.php's validation, and it is sent as is.
    */
-  private function request($method, $path, $data = null, $timeout = 5)
+  protected function request($method, $path, $data = null, $timeout = 5, $apiVersion = null)
   {
     $this->lastError = '';
     $this->lastErrorCode = 0;
@@ -2663,7 +3989,7 @@ class DockerClient
       return false;
     }
 
-    $url = "http://localhost/{$this->apiVersion}{$path}";
+    $url = 'http://localhost/' . ($apiVersion ?? $this->apiVersion) . $path;
 
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_UNIX_SOCKET_PATH, $this->socketPath);
@@ -2713,6 +4039,11 @@ class DockerClient
         . ($this->lastErrorReason !== '' ? ": {$this->lastErrorReason}" : '');
       error_log($this->lastError);
       return false;
+    }
+
+    // A 2xx with no body (network connect answers 200 and nothing) is success.
+    if ($response === '') {
+      return true;
     }
 
     // Decode JSON response

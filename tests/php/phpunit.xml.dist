@@ -25,11 +25,23 @@
       <file>DockerClientStatsTest.php</file>
       <file>DockerClientErrorReasonTest.php</file>
       <file>DockerClientOomPlanTest.php</file>
+      <file>DockerClientSharedNetworkTest.php</file>
+      <file>DockerClientSharedNamespaceTest.php</file>
+      <file>DockerClientRecreateNetworksTest.php</file>
+      <file>DockerClientRecreateUserSettingsTest.php</file>
+      <file>DockerClientRecreateBodyTest.php</file>
+      <file>DockerClientVolumeProbeTest.php</file>
       <file>DockerClientLogsTest.php</file>
     </testsuite>
     <testsuite name="ImageReference">
       <file>ImageReferenceTest.php</file>
       <file>RecreateTargetsTest.php</file>
+      <file>RecreateDependentsTest.php</file>
+      <file>RecreateLockTest.php</file>
+      <file>DockerClientRecreateRollbackTest.php</file>
+    </testsuite>
+    <testsuite name="PullRateLimit">
+      <file>PullRateLimitTest.php</file>
     </testsuite>
     <testsuite name="UpdateCheck">
       <file>UpdateCheckTest.php</file>
@@ -71,6 +83,7 @@
     </testsuite>
     <testsuite name="ComposeExec">
       <file>ComposeExecTest.php</file>
+      <file>ProcessRunnerTest.php</file>
     </testsuite>
     <testsuite name="ComposeServiceNames">
       <file>ComposeServiceNamesTest.php</file>

@@ -11,6 +11,7 @@
  */
 
 import Dockerode from 'dockerode';
+import { isProbeContainer, PROBE_NAME_FILTER } from '../updates/docker-refs.js';
 
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
@@ -39,7 +40,7 @@ export interface DockerInspectInfo {
         Pid?: number;
         Restarting?: boolean;
     };
-    HostConfig?: { PortBindings?: unknown; Privileged?: unknown; CapAdd?: unknown; NetworkMode?: string } | null;
+    HostConfig?: { PortBindings?: unknown; Privileged?: unknown; CapAdd?: unknown; NetworkMode?: string; IpcMode?: string; PidMode?: string } | null;
     Config?: {
         ExposedPorts?: unknown;
         User?: unknown;
@@ -63,7 +64,8 @@ export interface DockerContainerHandle {
     stop(options: { t: number }): Promise<unknown>;
     restart(options: { t: number }): Promise<unknown>;
     unpause(): Promise<unknown>;
-    remove(options: { force: boolean }): Promise<unknown>;
+    /** `v` also removes the anonymous volumes the container made itself. */
+    remove(options: { force: boolean; v?: boolean }): Promise<unknown>;
 }
 
 export interface DockerImageHandle {
@@ -81,7 +83,7 @@ export interface DockerImageHandle {
      */
     inspect(): Promise<{
         Id?: string;
-        Config?: { User?: unknown; Labels?: Record<string, string> | null } | null;
+        Config?: { User?: unknown; Labels?: Record<string, string> | null; [field: string]: unknown } | null;
         RepoDigests?: string[];
     }>;
 }
@@ -143,7 +145,7 @@ export interface DockerEventsOptions {
 }
 
 export interface DockerClient {
-    listContainers(options: { all: boolean }): Promise<DockerListContainer[]>;
+    listContainers(options: { all: boolean; filters?: Record<string, string[]> }): Promise<DockerListContainer[]>;
     getContainer(id: string): DockerContainerHandle;
     getImage(id: string): DockerImageHandle;
     getEvents(options: DockerEventsOptions): Promise<NodeJS.ReadableStream>;
@@ -225,6 +227,16 @@ export interface DockerLifecycleClient extends DockerClient {
      * `NetworkSettings` payload to rebuild a create body from it.
      */
     inspectContainerRaw(id: string): Promise<Dockerode.ContainerInspectInfo>;
+    /**
+     * The `Config.MacAddress` of one container, read at API v1.41, or '' when
+     * there is none. Docker 29 drops that field from a stopped container's
+     * inspect at the newer API versions dockerode negotiates, and the endpoints
+     * report an empty MAC too, so v1.41 (what PHP pins) is the only place a
+     * `--mac-address` that was set survives.
+     */
+    inspectConfigMac(id: string): Promise<string>;
+    /** `GET /version` ApiVersion, e.g. '1.47'. Optional: a client without it reads as an old daemon. */
+    daemonApiVersion?(): Promise<string>;
     /** `POST /containers/{id}/rename?name=...` — `DockerClient::renameContainer`. */
     renameContainer(id: string, newName: string): Promise<void>;
     /** `POST /containers/create?name=...` — `DockerClient::createContainer`. Resolves to the new container's id. */
@@ -244,6 +256,25 @@ export type EveryDockerClientShape = DockerLifecycleClient &
     BrowserDockerClient &
     ExecutorDockerClient;
 
+/** The API version PHP pins (`DOCKER_API_VERSION`); inspect there still reports `Config.MacAddress`. */
+const LEGACY_INSPECT_API_VERSION = 'v1.41';
+
+/**
+ * A container list without the volume probes of a recreate in flight. They are
+ * no container of the user's, so every caller gets the list without them, by
+ * the rule of `isProbeContainer` (the probe label and a state a never-started
+ * probe can be in), so a running container that carries the label stays. Only the
+ * recreate's own sweep, which filters on the probe name, sees them.
+ */
+export async function listWithoutProbes(
+    list: (options: { all: boolean; filters?: Record<string, string[]> }) => Promise<DockerListContainer[]>,
+    options: { all: boolean; filters?: Record<string, string[]> }
+): Promise<DockerListContainer[]> {
+    const containers = await list(options);
+    const wantsProbes = (options.filters?.name ?? []).includes(PROBE_NAME_FILTER);
+    return wantsProbes ? containers : containers.filter((container) => !isProbeContainer(container));
+}
+
 export function createDockerClient(): EveryDockerClientShape {
     const dockerode = new Dockerode({ socketPath: DOCKER_SOCKET_PATH });
 
@@ -255,7 +286,7 @@ export function createDockerClient(): EveryDockerClientShape {
     // straight through, so this is the only place that checks their
     // signatures still match.
     const client: EveryDockerClientShape = {
-        listContainers: (options) => dockerode.listContainers(options),
+        listContainers: (options) => listWithoutProbes((o) => dockerode.listContainers(o), options),
         getContainer: (id) => dockerode.getContainer(id),
         getImage: (id) => dockerode.getImage(id),
         getNetwork: (name) => dockerode.getNetwork(name),
@@ -263,6 +294,21 @@ export function createDockerClient(): EveryDockerClientShape {
         distributionInspect: (imageRef) => distributionInspect(dockerode, imageRef),
         pullImage: (imageRef) => dockerode.pull(imageRef),
         inspectContainerRaw: (id) => dockerode.getContainer(id).inspect(),
+        inspectConfigMac: async (id) => {
+            const info = await new Promise<{ Config?: { MacAddress?: unknown } }>((resolve, reject) => {
+                dockerode.modem.dial(
+                    {
+                        path: `/${LEGACY_INSPECT_API_VERSION}/containers/${encodeURIComponent(id)}/json?`,
+                        method: 'GET',
+                        statusCodes: { 200: true, 404: 'no such container', 500: 'server error' },
+                    },
+                    (err: unknown, data: unknown) => (err ? reject(err) : resolve(data as { Config?: { MacAddress?: unknown } }))
+                );
+            });
+            const mac = info.Config?.MacAddress;
+            return typeof mac === 'string' ? mac : '';
+        },
+        daemonApiVersion: async () => String(((await dockerode.version()) as { ApiVersion?: string }).ApiVersion ?? ''),
         renameContainer: async (id, newName) => {
             await dockerode.getContainer(id).rename({ name: newName });
         },

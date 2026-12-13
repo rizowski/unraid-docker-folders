@@ -140,6 +140,12 @@ export class DockerFoldersContainer {
     @Field(() => String, { description: "HostConfig.NetworkMode, such as 'bridge' or 'host'." })
     networkMode!: string;
 
+    @Field(() => String, { description: "HostConfig.IpcMode, 'container:<ref>' when it joins another container." })
+    ipcMode!: string;
+
+    @Field(() => String, { description: "HostConfig.PidMode, 'container:<ref>' when it joins another container." })
+    pidMode!: string;
+
     @Field(() => Boolean)
     privileged!: boolean;
 

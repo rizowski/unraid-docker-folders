@@ -14,6 +14,7 @@ import type {
 import { DatabaseService } from '../../db/database.service.js';
 import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
+import { resetPullRateLimitState } from '../pull-rate-limit.js';
 import type { RecreateResult, RecreateService } from '../recreate.service.js';
 import { ReleaseNotesService, type ReleaseFetcher } from '../release-notes.service.js';
 import { UpdateLogService } from '../update-log.service.js';
@@ -164,6 +165,9 @@ function releaseNotesServiceThatNeverFetches(dbPath: string, log: UpdateLogServi
 function fakeRecreate(results: Map<string, RecreateResult> = new Map()) {
     const calls: string[] = [];
     const service = {
+        // No container joins another's namespaces in these suites.
+        inspectOrNull: async () => null,
+        inspectAll: async () => [],
         recreateContainer: async (id: string) => {
             calls.push(id);
             return results.get(id) ?? { success: true, newId: `new-${id}`, error: null };
@@ -567,6 +571,55 @@ describe('UpdatesService', () => {
             const result = await service.pullImage(PLEX);
 
             expect(result).toEqual({ success: false, image: PLEX, error: 'Pull failed' });
+        });
+
+        it('waits and retries when the stream reports a registry rate limit, without failing the pull', async () => {
+            vi.useFakeTimers();
+            try {
+                resetPullRateLimitState();
+                const promise = service.pullImage(PLEX);
+                docker.streamFor(PLEX).end('{"error":"toomanyrequests: You have reached your pull rate limit"}\n');
+                await vi.advanceTimersByTimeAsync(30_000);
+                docker.streamFor(PLEX).end('{"status":"Pull complete"}\n');
+
+                await expect(promise).resolves.toEqual({ success: true, image: PLEX, error: null });
+                expect(docker.calls.filter((c) => c === `pullImage ${PLEX}`)).toHaveLength(2);
+            } finally {
+                vi.useRealTimers();
+                resetPullRateLimitState();
+            }
+        });
+
+        it('shows the rate limit wait as a status event, never an id-less progress event', async () => {
+            vi.useFakeTimers();
+            try {
+                resetPullRateLimitState();
+                const seen: { type: string; message?: string; id?: string }[] = [];
+                const done = new Promise<void>((resolve) => {
+                    service.pullImageEvents(PLEX).subscribe({
+                        next: (event) => {
+                            seen.push(event as (typeof seen)[number]);
+                            if (event.type === 'done') resolve();
+                        },
+                    });
+                });
+                docker.streamFor(PLEX).end('{"error":"toomanyrequests: You have reached your pull rate limit"}\n');
+                await vi.advanceTimersByTimeAsync(30_000);
+                docker.streamFor(PLEX).end('{"status":"Pull complete","id":"abc"}\n');
+                await done;
+
+                const messages = seen.filter((e) => e.type === 'status').map((e) => e.message);
+                expect(messages).toEqual([
+                    `Pulling ${PLEX}...`,
+                    'Rate limited by the registry, retrying in 5s',
+                    `Pulling ${PLEX}...`,
+                ]);
+                expect(seen.filter((e) => e.type === 'progress' && e.id === '')).toEqual([]);
+                expect(seen.filter((e) => e.type === 'error')).toEqual([]);
+            } finally {
+                vi.useRealTimers();
+                resetPullRateLimitState();
+            }
         });
 
         it('fails when the stream reports a mid-pull error, without writing the cache (deliberate PHP divergence)', async () => {
@@ -1059,18 +1112,45 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
     // Container name -> the image id it runs once recreated.
     let recreatedOnto: Map<string, string>;
     let listed: DockerListContainer[];
+    // Parent id -> the containers that join it, and id -> the image id an inspect reports.
+    let dependentsOf: Map<string, { id: string; name: string; running: boolean }[]>;
+    let inspectedImage: Map<string, string>;
+    // When set, a recreated container is not running and starting it fails.
+    let startFails: boolean;
 
     beforeEach(() => {
         temp = createMigratedDatabase();
         docker = fakeDocker();
         dir = mkdtempSync(join(tmpdir(), 'dfm-unraid-svc-'));
+        dependentsOf = new Map();
+        startFails = false;
+        inspectedImage = new Map();
         paths = { status: join(dir, 'unraid-update-status.json'), webui: join(dir, 'docker.json') };
         recreatedOnto = new Map();
         listed = [];
         const recreate = {
+            // No container joins another's namespaces unless a test says so.
+            inspectOrNull: async (id: string) =>
+                inspectedImage.has(id)
+                    ? ({ Id: id, Image: inspectedImage.get(id), Config: { Image: SONARR }, State: { Running: !startFails } } as never)
+                    : null,
+            inspectAll: async () =>
+                [...dependentsOf].flatMap(([parent, kids]) =>
+                    kids.map((kid) => ({
+                        Id: kid.id,
+                        Name: `/${kid.name}`,
+                        Image: inspectedImage.get(kid.id),
+                        HostConfig: { NetworkMode: `container:${parent}` },
+                        State: { Running: kid.running },
+                    }))
+                ),
+            startContainer: async () => {
+                if (startFails) throw new Error('port is already allocated');
+            },
             recreateContainer: async (id: string) => {
                 listed = listed.map((c) => (c.Id === id ? { ...c, ImageID: recreatedOnto.get(c.Id) ?? c.ImageID } : c));
                 docker.setContainers(listed);
+                if (recreatedOnto.has(id) && inspectedImage.has(id)) inspectedImage.set(id, recreatedOnto.get(id) as string);
                 return { success: true, newId: id, error: null };
             },
         } as unknown as RecreateService;
@@ -1146,6 +1226,62 @@ describe('UpdatesService and Unraid’s update status (issue #23)', () => {
 
         expect(readStatus()[PLEX]).toEqual({ local: D_PULLED, remote: D_PULLED, status: 'true' });
         expect(Object.keys(JSON.parse(readFileSync(paths.webui, 'utf8')))).toEqual(['sonarr']);
+    });
+
+    it('emits a recreated or recreate_error event per dependent, with no recreated flag', async () => {
+        const run = async () => {
+            const seen: { type: string; container?: string; recreated?: boolean }[] = [];
+            const done = new Promise<void>((resolve) => {
+                service.pullImageEvents(PLEX, { recreate: true, containers: [CONTAINER_IDS.plex] }).subscribe({
+                    next: (event) => {
+                        seen.push(event as (typeof seen)[number]);
+                        if (event.type === 'done') resolve();
+                    },
+                });
+            });
+            docker.streamFor(PLEX).end(`${digestLine}\n`);
+            await done;
+            return seen;
+        };
+        setListed([container('plex', PLEX, PLEX_IMAGE_ID), container('sonarr', SONARR, SONARR_IMAGE_ID)]);
+        dependentsOf.set(CONTAINER_IDS.plex, [{ id: CONTAINER_IDS.sonarr, name: 'sonarr', running: true }]);
+        inspectedImage.set(CONTAINER_IDS.plex, PLEX_IMAGE_ID);
+        inspectedImage.set(CONTAINER_IDS.sonarr, SONARR_IMAGE_ID);
+
+        const ok = await run();
+        expect(ok.find((e) => e.container === 'sonarr' && e.type === 'recreated')).toBeDefined();
+        expect(ok.find((e) => e.container === 'plex' && e.type === 'recreated')).toBeDefined();
+        expect(ok.some((e) => 'recreated' in e)).toBe(false);
+
+        startFails = true;
+        docker.setContainers(listed);
+        const failed = await run();
+        const error = failed.find((e) => e.type === 'recreate_error' && e.container === 'sonarr');
+        expect(error).toBeDefined();
+        expect(error && 'recreated' in error).toBe(false);
+    });
+
+    it('marks the tag of a dependent that moved to a newer build current, after the batch image', async () => {
+        const NEW_SONARR_ID = 'sha256:image-sonarr-new';
+        setListed([container('plex', PLEX, PLEX_IMAGE_ID), container('sonarr', SONARR, SONARR_IMAGE_ID)]);
+        dependentsOf.set(CONTAINER_IDS.plex, [{ id: CONTAINER_IDS.sonarr, name: 'sonarr', running: true }]);
+        inspectedImage.set(CONTAINER_IDS.plex, PLEX_IMAGE_ID);
+        inspectedImage.set(CONTAINER_IDS.sonarr, SONARR_IMAGE_ID);
+        docker.setImageId(PLEX, NEW_PLEX_ID);
+        recreatedOnto.set(CONTAINER_IDS.plex, NEW_PLEX_ID);
+        docker.setImageId(SONARR, NEW_SONARR_ID);
+        recreatedOnto.set(CONTAINER_IDS.sonarr, NEW_SONARR_ID);
+        docker.setRemoteDigest(SONARR, D_REMOTE);
+        docker.setLocalDigests(SONARR, [`linuxserver/sonarr@${D_REMOTE}`]);
+        writeFileSync(paths.status, JSON.stringify({ [SONARR]: { local: D_OLD, remote: D_REMOTE, status: 'false' } }));
+
+        const promise = service.pullImage(PLEX, { recreate: true, containers: [CONTAINER_IDS.plex] });
+        docker.streamFor(PLEX).end(`${digestLine}\n`);
+        expect((await promise).success).toBe(true);
+
+        expect(readStatus()[SONARR]).toEqual({ local: D_REMOTE, remote: D_REMOTE, status: 'true' });
+        // The pull's digest is of the batch image: it is not used for the dependent's tag.
+        expect(readStatus()[PLEX]).toEqual({ local: D_PULLED, remote: D_PULLED, status: 'true' });
     });
 
     it('leaves Unraid alone while another container on the tag still runs the old image', async () => {

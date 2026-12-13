@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isImageOutdated, isTagReference, resolveImageTag, selectRecreateTargets } from '../docker-refs.js';
+import { isImageOutdated, isProbeContainer, isTagReference, resolveImageTag, selectRecreateTargets } from '../docker-refs.js';
 
 const SHA = `sha256:${'a'.repeat(64)}`;
 
@@ -70,5 +70,29 @@ describe('selectRecreateTargets', () => {
             targets: [],
             missing: ['gone'],
         });
+    });
+});
+
+describe('isProbeContainer', () => {
+    const labelled = { 'net.dfm.probe': '1' };
+
+    it('is a labelled probe in any state but running, paused or restarting', () => {
+        for (const State of ['created', 'exited', 'removing', 'dead']) {
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: labelled })).toBe(true);
+        }
+        for (const State of ['running', 'paused', 'restarting']) {
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State, Labels: labelled })).toBe(false);
+        }
+    });
+
+    it('is no probe without the label, even with a twelve digit name', () => {
+        expect(isProbeContainer({ Names: ['/app-dfm-probe-000000000001'], State: 'created', Labels: {} })).toBe(false);
+    });
+
+    it('is an old-release probe only when created, unlabelled and ten digits', () => {
+        expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State: 'created', Labels: {} })).toBe(true);
+        for (const State of ['exited', 'running', 'removing', 'dead']) {
+            expect(isProbeContainer({ Names: ['/app-dfm-probe-1700000000'], State, Labels: {} })).toBe(false);
+        }
     });
 });

@@ -58,8 +58,10 @@ import { useBackend } from '@/backends';
 import { SseHttpError, SseNoStreamError } from '@/backends/sse';
 import { useParentModal } from '@/composables/useParentModal';
 import { useSettingsStore } from '@/stores/settings';
+import { useDockerStore } from '@/stores/docker';
 import BaseModal from '@/components/BaseModal.vue';
 import { unitLabel, type UpdateUnit } from '@/utils/updateUnits';
+import { waitsFor } from '@/utils/updateWaits';
 
 interface Props {
   isOpen: boolean;
@@ -83,6 +85,7 @@ interface LayerProgress {
 type UnitResult = 'success' | 'error' | 'cancelled';
 
 const settingsStore = useSettingsStore();
+const dockerStore = useDockerStore();
 
 // All per-unit state is keyed by unit id — several units run at once, so
 // nothing here can be a single in-flight value.
@@ -346,6 +349,27 @@ function applyEvent(
   return null;
 }
 
+/**
+ * The ids of a unit's containers as they are now, found by name, just before
+ * the unit runs. A recreate (an earlier unit's, or one made outside the dialog)
+ * gives a container a new id, and the backend refuses an id that no longer exists. A name that is gone keeps the
+ * id the dialog captured, so the backend reports it as before.
+ *
+ * The list comes straight from the backend, not through the docker store, so
+ * a failed lookup cannot set the app-wide `dockerStore.error`. On failure the
+ * captured ids are used and the batch goes on.
+ */
+async function currentIds(unit: Extract<UpdateUnit, { kind: 'image' }>): Promise<string[]> {
+  const byName = new Map<string, string>();
+  try {
+    const { ok, data } = await useBackend().containers.list();
+    if (ok) for (const c of data.containers ?? []) byName.set(c.name, c.id);
+  } catch {
+    // Keep the captured ids.
+  }
+  return unit.containers.map((c) => byName.get(c.name) ?? c.id);
+}
+
 async function runUnit(unit: UpdateUnit, recreate = false): Promise<UnitResult> {
   unitRunning.value = { ...unitRunning.value, [unit.id]: true };
   setStatus(unit.id, 'Preparing...');
@@ -372,7 +396,7 @@ async function runUnit(unit: UpdateUnit, recreate = false): Promise<UnitResult> 
     } else {
       // Send the exact container set the confirm dialog listed, so the
       // backend recreates those and nothing else.
-      const containerIds = unit.containers.map((c) => c.id);
+      const containerIds = await currentIds(unit);
       await useBackend().streams.pull(
         unit.image,
         // The recreate pass applies the image just pulled, so no second pull.
@@ -405,21 +429,37 @@ function finishUnit(unit: UpdateUnit, result: UnitResult) {
 
 /**
  * Run units through a pool of `updateConcurrency` workers that share one
- * cursor, so a fast unit immediately picks up the next instead of waiting on
- * a slow sibling.
+ * queue, so a fast unit immediately picks up the next instead of waiting on
+ * a slow sibling. A unit that joins another unit's container waits until that
+ * unit has finished (see `waitsFor`). Every image unit looks its container ids
+ * up by name just before it starts.
  */
 async function runPool(units: UpdateUnit[], recreate: boolean) {
   const limit = Math.max(1, Math.min(settingsStore.updateConcurrency, units.length));
-  let cursor = 0;
+  const waits = waitsFor(units, dockerStore.containers);
+  const queue = [...units];
+  const finished = new Set<string>();
+  let wake: (() => void)[] = [];
+
   const worker = async () => {
-    while (cursor < units.length) {
-      const unit = units[cursor++];
-      if (cancelled) {
-        finishUnit(unit, 'cancelled');
+    while (queue.length > 0) {
+      const next = queue.findIndex((u) => [...(waits.get(u.id) ?? [])].every((id) => finished.has(id)));
+      if (next === -1) {
+        // Every queued unit waits on one that is still running.
+        await new Promise<void>((resolve) => wake.push(resolve));
         continue;
       }
-      const result = await runUnit(unit, recreate);
-      finishUnit(unit, cancelled && result === 'error' ? 'cancelled' : result);
+      const [unit] = queue.splice(next, 1);
+      if (cancelled) {
+        finishUnit(unit, 'cancelled');
+      } else {
+        const result = await runUnit(unit, recreate);
+        finishUnit(unit, cancelled && result === 'error' ? 'cancelled' : result);
+      }
+      finished.add(unit.id);
+      const waiting = wake;
+      wake = [];
+      for (const resolve of waiting) resolve();
     }
   };
 

@@ -78,6 +78,27 @@ describe('PullProgressModal', () => {
     expect(recreateButton(wrapper)).toBeUndefined();
   });
 
+  it('shows the registry rate limit wait while it waits, then the usual line', async () => {
+    // pull.php sends the wait as a status event. An id-less progress event
+    // is dropped, which made the pull look frozen for the whole wait.
+    let emit!: Emit;
+    mocks.pull.mockImplementation(async (_image: string, _opts: unknown, onEvent: Emit) => {
+      emit = onEvent;
+      onEvent('status', { message: 'Pulling nginx:latest...' });
+      onEvent('status', { message: 'Rate limited by the registry, retrying in 6s' });
+      await new Promise(() => {});
+    });
+
+    const wrapper = await mountOpen();
+    expect(wrapper.text()).toContain('Rate limited by the registry, retrying in 6s');
+
+    emit('status', { message: 'Pulling nginx:latest...' });
+    emit('progress', { id: 'abc', status: 'Downloading', current: 1, total: 4 });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('retrying in');
+    expect(wrapper.text()).toContain('Pulling nginx:latest...');
+  });
+
   it('does not offer Recreate for pull only', async () => {
     useSettingsStore().postPullAction = 'pull_only';
     playScripts(pulled);

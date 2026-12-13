@@ -33,7 +33,7 @@ export const DB_PATH_TOKEN = 'DOCKER_FOLDERS_DB_PATH';
  * Readers need it too, which is not obvious under WAL, where a reader does not
  * block on a writer. They need it because a checkpoint does take an exclusive
  * lock, and SQLite checkpoints on its own once the WAL passes a thousand
- * pages, which a burst of PHP writes reaches. Seen on tower: the first load of
+ * pages, which a burst of PHP writes reaches. Seen on a test Unraid server: the first load of
  * the folder page in GraphQL mode answered "database is locked" and rendered
  * no folders, while `containers.php` was doing its reconcile-and-sync write on
  * the same request. A reload a second later was fine, which is what an
@@ -47,7 +47,7 @@ const BUSY_TIMEOUT_MS = 5000;
  * Closing a handle is the expensive part, not opening it. `/boot` is a vfat
  * USB stick mounted with `flush`, and the close of the last connection
  * checkpoints the WAL and deletes it, which waits on the stick. Measured on
- * tower: open 0.1ms, query 0.3ms, close 205 to 310ms. `node:sqlite` is
+ * a test Unraid server: open 0.1ms, query 0.3ms, close 205 to 310ms. `node:sqlite` is
  * synchronous, so each close also stalls the whole Unraid API for that long.
  * With a handle per call, the Folders page load made about a dozen closes and
  * its queries queued behind each other.

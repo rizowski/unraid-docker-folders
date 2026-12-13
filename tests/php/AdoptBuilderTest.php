@@ -192,7 +192,7 @@ final class AdoptBuilderTest extends TestCase
     {
         $inspect = self::inspect();
         $inspect['Config']['Env'][] = 'HOST_OS=Unraid';
-        $inspect['Config']['Env'][] = 'HOST_HOSTNAME=Tower';
+        $inspect['Config']['Env'][] = 'HOST_HOSTNAME=unraid-test';
         $inspect['Config']['Env'][] = 'HOST_CONTAINERNAME=Adopt2';
 
         $names = array_column(self::ofType(AdoptBuilder::build($inspect, self::image()), 'Variable'), 'Target');
@@ -499,13 +499,13 @@ final class AdoptBuilderTest extends TestCase
         $inspect = self::inspect();
         $inspect['HostConfig']['NetworkMode'] = 'br0';
         $inspect['NetworkSettings']['Networks'] = [
-            'br0' => ['IPAMConfig' => ['IPv4Address' => '10.1.1.50']],
+            'br0' => ['IPAMConfig' => ['IPv4Address' => '192.0.2.50']],
         ];
 
         $fields = AdoptBuilder::build($inspect, self::image())['fields'];
 
         $this->assertSame('br0', $fields['contNetwork']);
-        $this->assertSame('10.1.1.50', $fields['contMyIP']);
+        $this->assertSame('192.0.2.50', $fields['contMyIP']);
     }
 
     #[Test]

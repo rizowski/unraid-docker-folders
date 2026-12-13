@@ -1,5 +1,69 @@
 # Changelog
 
+## 2026.12.13-dev2
+### Fixed
+- Updates no longer fail when a container is slow to start. (#57, #59)
+- A failed update now says when the original container is left under a temporary name. (#57, #59)
+
+### Internal
+- Internal fixes and performance improvements.
+
+## 2026.12.12-dev1
+### Improved
+- When an update has to refuse rebuilding a Compose container that joins another container, the message now says exactly what is wrong with the parent and how to fix it, such as running docker compose up -d for the stack. (#56)
+
+### Fixed
+- Updating a container whose parent was recreated outside the plugin now asks the stack's Compose files which container it joins, instead of guessing and possibly moving it off its VPN container. (#49, #53, #56)
+- Batch updates now wait for a parent container to finish rebuilding before updating containers that share its network, IPC or PID, so they no longer fail on outdated container ids. (#53, #56)
+
+## 2026.12.06-dev3
+### New
+- Updating a container now also rebuilds the containers that share its network, IPC or PID namespace, so they join the new container instead of being left stopped. (#43, #49, #53)
+
+### Fixed
+- Updating a container that joins another container's network no longer fails at start and leaves it exited after the parent was updated. (#43, #49, #53)
+- Batch updates no longer refuse a container whose ID changed because an earlier step in the same batch rebuilt it. (#53)
+
+## 2026.12.06-dev2
+### Fixed
+- The volume list in container details now links only share mounts, showing other sources like the Docker socket or named volumes as plain text and tmpfs mounts by their type. (#42, #55)
+
+## 2026.12.06-dev1
+### Fixed
+- The container details pane now lists every volume mount instead of only the first two. (#42, #54)
+
+## 2026.12.05-dev4
+### Fixed
+- Updating a container no longer fails for images that have neither a command nor an entrypoint. (#52)
+- Updates no longer abort with a "remove it by hand" error when cleaning up after a slow Docker removal. (#52)
+- Leftover temporary probe containers from updates are cleaned up automatically and no longer appear in container lists. (#52)
+
+## 2026.12.05-dev3
+### Fixed
+- The pull progress window now shows the registry rate-limit wait notice instead of looking frozen while a pull waits to retry. (#50)
+- Image pulls no longer announce an extra one-second retry wait and sleep longer than needed when a rate-limit wait ends. (#50)
+
+## 2026.12.05-dev2
+### Fixed
+- Updating a container now keeps only the settings you set, so the new image's defaults (environment, command, entrypoint, healthcheck, labels) are no longer overridden by the old image's. (#47)
+- Updating a container keeps the MAC address on every network, including secondary networks and stopped containers, so router DHCP reservations no longer break. (#47)
+- Updating a container keeps your custom hostname and the data in its anonymous volumes, and drops volumes the new image no longer declares. (#47)
+
+### Internal
+- Internal fixes and performance improvements.
+
+## 2026.11.23-dev1
+### Fixed
+- Updating a container that is connected to two or more networks no longer fails; the container is recreated with all its networks attached. (#46)
+- Containers that use GPU device requests are recreated correctly during an update. (#46)
+
+## 2026.11.22-dev2
+### Improved
+- Image updates now wait and retry automatically when a registry rate-limits pulls, instead of failing right away. (#44)
+
+## 2026.11.22-dev1
+### Fixed
+- Force Update no longer fails for containers that share another container's network. (#43, #45)
 ## 2026.11.22
 ### New
 - Stacks can be removed from the plugin with a new Remove Stack item in the stack menu, with a confirm dialog that says what goes and what stays and an optional box to delete the plugin's own copy of the files. (#25, #28)

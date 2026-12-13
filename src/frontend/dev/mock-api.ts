@@ -49,6 +49,9 @@ const containers = [
     hostPorts: [{ hostIp: '0.0.0.0', hostPort: 5432, containerPort: 5432, type: 'tcp' }],
     mounts: [
       { Source: '/mnt/user/appdata/postgres', Destination: '/var/lib/postgresql/data', Type: 'bind', RW: true },
+      { Source: '/mnt/user/appdata/postgres-config', Destination: '/config', Type: 'bind', RW: true },
+      { Source: '/mnt/user/backups', Destination: '/backups', Type: 'bind', RW: false },
+      { Source: '/mnt/user/appdata/postgres-logs', Destination: '/logs', Type: 'bind', RW: true },
     ],
     networkSettings: { bridge: { IPAddress: '172.17.0.3' } },
     labels: { 'com.docker.compose.project': 'db-stack' },

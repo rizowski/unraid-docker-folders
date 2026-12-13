@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import BatchPullProgressModal from '../BatchPullProgressModal.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { makeContainer } from '@/test/fixtures';
+import { useDockerStore } from '@/stores/docker';
 import type { UpdateUnit } from '@/utils/updateUnits';
 
 /**
@@ -15,6 +16,8 @@ interface PendingPull {
   body: string;
   /** Emit `before` (raw SSE), then `complete` + `done`, and close the stream. */
   finish: (event?: 'complete' | 'error', before?: string) => void;
+  /** Push raw SSE and keep the stream open. */
+  send: (chunk: string) => void;
   aborted: () => boolean;
 }
 
@@ -22,6 +25,11 @@ let pending: PendingPull[] = [];
 let inFlight = 0;
 let maxInFlight = 0;
 let pinia: ReturnType<typeof createPinia>;
+/** What the container list answers with, as the container ids change mid-batch. */
+let listed: { id: string; name: string }[] = [];
+/** How many times the container list was asked for, and whether it fails. */
+let listCalls = 0;
+let listFails = false;
 
 function installFetchMock() {
   const encoder = new TextEncoder();
@@ -29,6 +37,12 @@ function installFetchMock() {
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init: RequestInit) => {
+      if (url.includes('containers.php')) {
+        listCalls++;
+        if (listFails) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) });
+        const containers = listed.map((c) => makeContainer(c));
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ containers }) });
+      }
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
 
@@ -55,6 +69,7 @@ function installFetchMock() {
         finish(event = 'complete', before = '') {
           release?.(event, before);
         },
+        send: push,
         aborted: () => signal?.aborted ?? false,
       };
       pending.push(entry);
@@ -93,12 +108,13 @@ function installFetchMock() {
   );
 }
 
-function imageUnit(image: string, names: string[]): UpdateUnit {
+/** `modes` gives a container's `networkMode`, as `name => 'container:<ref>'`. */
+function imageUnit(image: string, names: string[], modes: Record<string, string> = {}): UpdateUnit {
   return {
     kind: 'image',
     id: `image:${image}`,
     image,
-    containers: names.map((name) => makeContainer({ id: `id-${name}`, name, image })),
+    containers: names.map((name) => makeContainer({ id: `id-${name}`, name, image, networkMode: modes[name] ?? 'bridge' })),
   };
 }
 
@@ -139,6 +155,9 @@ describe('BatchPullProgressModal', () => {
     pinia = createPinia();
     setActivePinia(pinia);
     pending = [];
+    listed = [];
+    listCalls = 0;
+    listFails = false;
     inFlight = 0;
     maxInFlight = 0;
     installFetchMock();
@@ -173,6 +192,155 @@ describe('BatchPullProgressModal', () => {
     expect(pending.length).toBe(5);
     expect(maxInFlight).toBe(3);
     expect(wrapper.emitted('complete')).toBeTruthy();
+  });
+
+  it('sends the id a container has now, not the one the dialog captured', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+
+    // The vpn unit recreates app, which joins its network, so app has a new id
+    // by the time the app unit runs. A name that is gone keeps its captured id.
+    const units = [imageUnit('img-vpn:latest', ['vpn']), imageUnit('img-app:latest', ['app', 'gone'])];
+    await mountModal(units);
+    await settle();
+    listed = [
+      { id: 'new-vpn', name: 'vpn' },
+      { id: 'new-app', name: 'app' },
+    ];
+    pending[0].finish('complete', 'event: recreated\ndata: {"container":"app","message":"app recreated"}\n\n');
+    await settle();
+
+    expect(new URLSearchParams(pending[0].body).get('containers')).toBe('id-vpn');
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-app,id-gone');
+  });
+
+  it('holds a unit back until the unit that owns its network parent has finished', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+
+    // app joins vpn's network. At concurrency 3 both would start at once, and
+    // vpn's recreate would then give app a new id under the app unit's feet.
+    const units = [
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+      imageUnit('img-other:latest', ['other']),
+    ];
+    await mountModal(units);
+    await settle();
+
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-vpn', 'id-other']);
+
+    listed = [
+      { id: 'new-app', name: 'app' },
+      { id: 'new-vpn', name: 'vpn' },
+    ];
+    pending[0].finish('complete', 'event: recreated\ndata: {"container":"app","message":"app recreated"}\n\n');
+    await settle();
+
+    expect(pending.length).toBe(3);
+    expect(new URLSearchParams(pending[2].body).get('containers')).toBe('new-app');
+  });
+
+  it.each(['ipcMode', 'pidMode'] as const)('holds a unit back until the owner of its %s parent has finished', async (field) => {
+    useSettingsStore().updateConcurrency = 3;
+    const app = imageUnit('img-app:latest', ['app']);
+    app.containers[0] = makeContainer({ id: 'id-app', name: 'app', [field]: 'container:id-vpn' });
+
+    await mountModal([app, imageUnit('img-vpn:latest', ['vpn'])]);
+    await settle();
+    expect(pending.length).toBe(1);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
+  it('waits through a container that is in no unit', async () => {
+    useSettingsStore().updateConcurrency = 3;
+    // c joins b, b joins a. Only a and c are selected.
+    useDockerStore().containers = [
+      makeContainer({ id: 'id-a', name: 'a' }),
+      makeContainer({ id: 'id-b', name: 'b', networkMode: 'container:id-a' }),
+      makeContainer({ id: 'id-c', name: 'c', networkMode: 'container:id-b' }),
+    ];
+
+    await mountModal([imageUnit('img-c:latest', ['c'], { c: 'container:id-b' }), imageUnit('img-a:latest', ['a'])]);
+    await settle();
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a']);
+
+    pending[0].finish();
+    await settle();
+    expect(pending.length).toBe(2);
+  });
+
+  it('keeps an unrelated wait when two other units form a cycle', async () => {
+    useSettingsStore().updateConcurrency = 3;
+
+    await mountModal([
+      imageUnit('img-a:latest', ['a'], { a: 'container:id-b' }),
+      imageUnit('img-b:latest', ['b'], { b: 'container:id-a' }),
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+    ]);
+    await settle();
+
+    // a and b start together, vpn starts at once, and app waits for vpn.
+    expect(pending.map((p) => new URLSearchParams(p.body).get('containers'))).toEqual(['id-a', 'id-b', 'id-vpn']);
+  });
+
+  it('looks ids up before every unit, even one that waits on nothing', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+
+    await mountModal(['a', 'b'].map((n) => imageUnit(`img-${n}:latest`, [n])));
+    await settle();
+    // The first unit's own id changed outside the dialog before it started.
+    expect(listCalls).toBe(1);
+    listed = [{ id: 'new-b', name: 'b' }];
+    pending[0].finish();
+    await settle();
+
+    expect(listCalls).toBe(2);
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('new-b');
+  });
+
+  it('sends the new id in the recreate pass when it changed after the pull pass', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+    settings.postPullAction = 'pull_and_offer_restart';
+
+    const wrapper = await mountModal([imageUnit('nginx:latest', ['web'])]);
+    await settle();
+    pending[0].finish();
+    await settle();
+
+    // The container was recreated outside the dialog between the two passes.
+    listed = [{ id: 'new-web', name: 'web' }];
+    await wrapper.findAll('button').find((b) => b.text() === 'Recreate')!.trigger('click');
+    await settle();
+
+    const body = new URLSearchParams(pending[1].body);
+    expect(body.get('containers')).toBe('new-web');
+    expect(body.get('recreate_only')).toBe('1');
+  });
+
+  it('keeps the captured ids and leaves the app-wide error alone when the list fails', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 3;
+    listFails = true;
+
+    await mountModal([
+      imageUnit('img-app:latest', ['app'], { app: 'container:id-vpn' }),
+      imageUnit('img-vpn:latest', ['vpn']),
+    ]);
+    await settle();
+    pending[0].finish();
+    await settle();
+
+    expect(listCalls).toBe(2);
+    expect(pending.length).toBe(2);
+    expect(new URLSearchParams(pending[1].body).get('containers')).toBe('id-app');
+    expect(useDockerStore().error).toBeNull();
   });
 
   it('runs strictly one at a time when concurrency is 1', async () => {
@@ -299,6 +467,23 @@ describe('BatchPullProgressModal', () => {
 
     expect(wrapper.text()).toContain('Error');
     expect(wrapper.text()).toContain('Failed to recreate web: port in use');
+  });
+
+  it('shows the registry rate limit wait on the unit while it waits', async () => {
+    const wrapper = await mountModal([imageUnit('nginx:latest', ['web'])]);
+    await settle();
+
+    // The two events pull.php sends: the notice as a status event, then the
+    // retry's first layer. The notice must be visible while the wait runs.
+    pending[0].send('event: status\ndata: {"message":"Pulling nginx:latest..."}\n\n');
+    pending[0].send('event: status\ndata: {"message":"Rate limited by the registry, retrying in 6s"}\n\n');
+    await settle();
+    expect(wrapper.text()).toContain('Rate limited by the registry, retrying in 6s');
+
+    pending[0].send('event: status\ndata: {"message":"Pulling nginx:latest..."}\n\n');
+    pending[0].send('event: progress\ndata: {"id":"abc","status":"Downloading","current":1,"total":4}\n\n');
+    await settle();
+    expect(wrapper.text()).not.toContain('retrying in');
   });
 
   it('aborts every in-flight unit on cancel', async () => {

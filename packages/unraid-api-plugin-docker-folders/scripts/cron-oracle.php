@@ -9,8 +9,8 @@
  *
  * Run it where PHP is - the target server is the easiest place:
  *
- *   scp scripts/cron-oracle.php tower:/tmp/
- *   ssh tower 'php /tmp/cron-oracle.php' > src/schedules/__tests__/php-next-run.fixture.json
+ *   scp scripts/cron-oracle.php <test-server>:/tmp/
+ *   ssh <test-server> 'php /tmp/cron-oracle.php' > src/schedules/__tests__/php-next-run.fixture.json
  *
  * The zone is fixed here and pinned again in the test, because the
  * daylight-saving cases only differ in a zone that observes it.
