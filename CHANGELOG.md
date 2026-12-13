@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026.12.13
+### New
+- Updating a container now also rebuilds containers that share its network. (#49, #53, #56)
+
+### Improved
+- Image pulls wait and retry after a registry rate limit, showing the wait. (#44, #50)
+- The details pane lists every volume and links only share folders. (#42, #54, #55)
+
+### Fixed
+- Force Update works for containers that use another container's network. (#43, #45)
+- Updates keep your settings, every network and each MAC address. (#46, #47)
+- Updates no longer fail on slow starts, and a stuck rollback is reported. (#57, #59)
+
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.12.13-dev2
 ### Fixed
 - Updates no longer fail when a container is slow to start. (#57, #59)
