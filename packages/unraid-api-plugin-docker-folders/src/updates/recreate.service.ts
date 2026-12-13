@@ -24,6 +24,14 @@ const TEMPLATE_DIR = '/boot/config/plugins/dockerMan/templates-user';
 /** `DockerClient::recreateContainer`'s stop timeout — 30s, not the 10s ordinary stop/restart use. */
 const RECREATE_STOP_TIMEOUT_SECONDS = 30;
 
+/** Tries for each rollback step of a failed recreate (`DockerClient::ROLLBACK_ATTEMPTS`). */
+const ROLLBACK_ATTEMPTS = 3;
+/**
+ * Milliseconds for the whole rollback (`DockerClient::ROLLBACK_DEADLINE`).
+ * After it passes, no step tries again. The first try of each step always runs.
+ */
+const ROLLBACK_DEADLINE_MS = 60_000;
+
 export interface RecreateResult {
     success: boolean;
     newId: string | null;
@@ -33,6 +41,11 @@ export interface RecreateResult {
 /** Docker answers "already in that state" with 304; see `ContainerService.isNotModified`. */
 function isNotModified(error: unknown): boolean {
     return (error as { statusCode?: number } | null)?.statusCode === 304;
+}
+
+/** Docker answers 404 when the container does not exist. */
+function isNotFound(error: unknown): boolean {
+    return (error as { statusCode?: number } | null)?.statusCode === 404;
 }
 
 type RawConfig = Record<string, unknown>;
@@ -484,6 +497,11 @@ export function buildCreateBody(
 export class RecreateService {
     private readonly logger = new Logger(RecreateService.name);
 
+    /** Milliseconds between rollback tries (`DockerClient::ROLLBACK_DELAY`). Tests shorten it. */
+    rollbackDelayMs = 1_000;
+    /** Milliseconds the whole rollback may keep retrying (`DockerClient::ROLLBACK_DEADLINE`). Tests shorten it. */
+    rollbackDeadlineMs = ROLLBACK_DEADLINE_MS;
+
     /** How long the one best-effort probe removal may take, and the pause before the by-name lookup is tried once more. Tests shorten these. */
     probeWait = { removeTimeoutMs: 10_000, sweepRemoveTimeoutMs: 2_000, lookupRetryMs: 1_000 };
 
@@ -590,23 +608,24 @@ export class RecreateService {
             try {
                 await this.docker.renameContainer(oldId, tempName);
             } catch (error) {
-                if (wasRunning) await this.tryStart(oldId, containerName);
+                // A rename that timed out may have finished in the daemon, leaving
+                // the original under its temporary name. The rollback checks for that.
+                const rollback = await this.rollbackRecreate(null, oldId, containerName, tempName, wasRunning);
                 return {
                     success: false,
                     newId: null,
-                    error: `Failed to rename container ${containerName}: ${errorMessage(error)}`,
+                    error: `Failed to rename container ${containerName}: ${errorMessage(error)}${rollback}`,
                 };
             }
 
             try {
                 newId = await this.docker.createContainer(containerName, createBody);
             } catch (error) {
-                await this.tryRename(oldId, containerName);
-                if (wasRunning) await this.tryStart(oldId, containerName);
+                const rollback = await this.rollbackRecreate(null, oldId, containerName, tempName, wasRunning);
                 return {
                     success: false,
                     newId: null,
-                    error: `Failed to create new container ${containerName}: ${errorMessage(error)}`,
+                    error: `Failed to create new container ${containerName}: ${errorMessage(error)}${rollback}`,
                 };
             }
 
@@ -614,27 +633,23 @@ export class RecreateService {
                 try {
                     await this.docker.getContainer(newId).start();
                 } catch (error) {
-                    await this.tryRemove(newId, containerName);
-                    await this.tryRename(oldId, containerName);
-                    await this.tryStart(oldId, containerName);
+                    const rollback = await this.rollbackRecreate(newId, oldId, containerName, tempName, true);
                     return {
                         success: false,
                         newId: null,
-                        error: `Failed to start new container ${containerName}: ${errorMessage(error)}`,
+                        error: `Failed to start new container ${containerName}: ${errorMessage(error)}${rollback}`,
                     };
                 }
             }
 
-            await this.tryRemove(oldId, containerName);
+            await this.removeOld(oldId, containerName);
 
             return { success: true, newId, error: null };
         } catch (error) {
             // Emergency rollback for anything unexpected slipping past the
             // specific handlers above (mirrors PHP's outer catch(\Throwable)).
-            if (newId !== null) await this.tryRemove(newId, containerName);
-            await this.tryRename(oldId, containerName);
-            if (wasRunning) await this.tryStart(oldId, containerName);
-            return { success: false, newId: null, error: errorMessage(error) };
+            const rollback = await this.rollbackRecreate(newId, oldId, containerName, tempName, wasRunning);
+            return { success: false, newId: null, error: `${errorMessage(error)}${rollback}` };
         }
     }
 
@@ -864,30 +879,108 @@ export class RecreateService {
         }
     }
 
-    /** Best-effort restart during a rollback. Never throws. */
-    private async tryStart(id: string, containerName: string): Promise<void> {
+    /** Restart the original after a rollback. Empty when it ran, else a sentence for the error. */
+    private async startOriginal(id: string): Promise<string> {
         try {
             await this.docker.getContainer(id).start();
+            return '';
         } catch (error) {
-            this.logger.warn(`Rollback: could not restart ${containerName} (${id}): ${errorMessage(error)}`);
+            this.logger.warn(`Rollback: could not restart ${id}: ${errorMessage(error)}`);
+            return ` The original container did not start: ${errorMessage(error)}`;
         }
     }
 
-    /** Best-effort rename during a rollback. Never throws. */
-    private async tryRename(id: string, newName: string): Promise<void> {
-        try {
-            await this.docker.renameContainer(id, newName);
-        } catch (error) {
-            this.logger.warn(`Rollback: could not rename ${id} back to ${newName}: ${errorMessage(error)}`);
-        }
-    }
-
-    /** Best-effort forced removal during a rollback. Never throws. */
-    private async tryRemove(id: string, containerName: string): Promise<void> {
+    /** Best-effort removal of the old container after a good recreate. Never throws. */
+    private async removeOld(id: string, containerName: string): Promise<void> {
         try {
             await this.docker.getContainer(id).remove({ force: true });
         } catch (error) {
-            this.logger.warn(`Rollback: could not remove ${containerName} (${id}): ${errorMessage(error)}`);
+            this.logger.warn(`Could not remove the old ${containerName} (${id}): ${errorMessage(error)}`);
+        }
+    }
+
+    /**
+     * `DockerClient::rollbackRecreate`: undo a failed recreate. Removes the new
+     * container, gives the original its name back and restarts it, and checks
+     * each step. A step that fails quietly would leave the original under its
+     * temporary name (issue #57). A failed remove is checked with an inspect
+     * that answers 404, and repeated if the container is still there. The
+     * rename is tried a few times too. Returns '' when the original is back
+     * under its own name, else ". Rollback: ..." to append to the error, which names
+     * the container to fix by hand. The whole rollback has one deadline
+     * (`rollbackDeadlineMs`): after it passes, no step tries again. Never throws.
+     */
+    private async rollbackRecreate(
+        newId: string | null,
+        oldId: string,
+        containerName: string,
+        tempName: string,
+        restart: boolean,
+    ): Promise<string> {
+        const problems: string[] = [];
+        const deadline = Date.now() + this.rollbackDeadlineMs;
+
+        if (newId !== null) {
+            let gone = false;
+            let removeError = '';
+            for (let attempt = 0; attempt < ROLLBACK_ATTEMPTS && !gone; attempt++) {
+                if (attempt > 0) {
+                    if (Date.now() >= deadline) break;
+                    await sleep(this.rollbackDelayMs);
+                }
+                try {
+                    await this.docker.getContainer(newId).remove({ force: true });
+                    gone = true;
+                } catch (error) {
+                    removeError = errorMessage(error);
+                    gone = isNotFound(error) || (await this.isGone(newId));
+                }
+            }
+            if (!gone) {
+                problems.push(`The new container ${newId} could not be removed (${removeError}), so it may still hold the name.`);
+            }
+        }
+
+        // After a failed try the original may already have its name: the
+        // catch-all can run before the rename, and a rename that timed out
+        // may have finished anyway.
+        let named = false;
+        let renameError = '';
+        for (let attempt = 0; attempt < ROLLBACK_ATTEMPTS && !named; attempt++) {
+            if (attempt > 0) {
+                if (Date.now() >= deadline) break;
+                await sleep(this.rollbackDelayMs);
+            }
+            try {
+                await this.docker.renameContainer(oldId, containerName);
+                named = true;
+            } catch (error) {
+                renameError = errorMessage(error);
+                const current = await this.inspectOrNull(oldId);
+                named = current !== null && stripLeadingSlash(current.Name ?? '') === containerName;
+            }
+        }
+        if (!named) {
+            this.logger.warn(`Rollback: ${oldId} is still named ${tempName}: ${renameError}`);
+            problems.push(`The original container is still named ${tempName} (${renameError}). Rename it back to ${containerName} by hand.`);
+        }
+
+        // Start the original even when the rename failed, so the service stays up.
+        if (restart) {
+            const started = await this.startOriginal(oldId);
+            if (started !== '') problems.push(started.trim());
+        }
+
+        return problems.length > 0 ? `. Rollback: ${problems.join(' ')}` : '';
+    }
+
+    /** True when Docker answers 404 for the container. Any other answer, including an error, is not proof. */
+    private async isGone(id: string): Promise<boolean> {
+        try {
+            await this.docker.inspectContainerRaw(id);
+            return false;
+        } catch (error) {
+            return isNotFound(error);
         }
     }
 }
