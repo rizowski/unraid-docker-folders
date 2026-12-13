@@ -13,6 +13,10 @@ import {
   useQuickActions,
   withoutTop,
   WIDGET_QUICK_ACTIONS,
+  coreQuickAvailability,
+  coreQuickMenuItems,
+  quickNeedsConfirm,
+  visibleQuickIds,
   type QuickActionId,
 } from '../quickActions';
 
@@ -183,5 +187,49 @@ describe('menu split', () => {
     expect(rest.map((i) => i.label)).toEqual(['console', 'force-update', 'check-updates', 'schedules', 'Remove']);
     const all = [...topMenuItems(FIRST_USE, byId), ...rest].filter((i) => !i.divider).map((i) => i.label);
     expect(new Set(all).size).toBe(all.length);
+  });
+});
+
+describe('core menu items', () => {
+  const ctx = { compose: false, edit: { href: '/edit' } };
+
+  it('returns an entry for every widget action, each tagged with its id', () => {
+    const items = coreQuickMenuItems({ state: 'running', ...ctx });
+    for (const id of WIDGET_QUICK_ACTIONS) expect(items[id].track).toBe(id);
+    expect(items.edit.href).toBe('/edit');
+  });
+
+  it('shows Restart and Console from the same rule as availability', () => {
+    for (const state of ['running', 'exited']) {
+      for (const compose of [false, true]) {
+        const items = coreQuickMenuItems({ state, compose, edit: {} });
+        const ok = coreQuickAvailability({ running: state === 'running', compose, canEdit: true });
+        expect(items.restart.show).toBe(ok.restart);
+        expect(items.console.show).toBe(ok.console);
+        expect(items.logs.show).toBe(ok.logs);
+      }
+    }
+  });
+
+  it('disables the state-changing entries while busy', () => {
+    const items = coreQuickMenuItems({ state: 'running', ...ctx, busy: true });
+    expect(items['start-stop'].disabled).toBe(true);
+    expect(items.restart.disabled).toBe(true);
+  });
+});
+
+describe('narrow tile and confirms', () => {
+  it('shows the top two buttons on a narrow tile and all four otherwise', () => {
+    const ids: QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart'];
+    expect(visibleQuickIds(ids, true)).toEqual(['edit', 'start-stop']);
+    expect(visibleQuickIds(ids, false)).toEqual(ids);
+  });
+
+  it('asks before Stop and Restart only', () => {
+    expect(quickNeedsConfirm('restart', 'running')).toBe(true);
+    expect(quickNeedsConfirm('start-stop', 'running')).toBe(true);
+    expect(quickNeedsConfirm('start-stop', 'exited')).toBe(false);
+    expect(quickNeedsConfirm('start-stop', 'paused')).toBe(false);
+    expect(quickNeedsConfirm('logs', 'running')).toBe(false);
   });
 });

@@ -4,13 +4,13 @@
     v-for="item in items"
     :key="item.id"
     v-bind="item.href && !disabled ? { href: item.href } : item.href ? { 'aria-disabled': 'true' } : { type: 'button', disabled }"
-    :class="[buttonClass ?? CARD_BUTTON_CLASS, tone(item), hideOnPhone ? 'hidden sm:flex' : 'flex', disabled ? 'opacity-50 cursor-not-allowed pointer-events-none' : '']"
+    :class="[buttonClass ?? CARD_BUTTON_CLASS, tone(item), extraClass, hideOnPhone ? 'hidden sm:flex' : 'flex', disabled ? 'opacity-50 cursor-not-allowed pointer-events-none' : '']"
     :title="item.label"
     :aria-label="`${item.label} ${containerName}`"
     data-quick-action
     @click.stop="emit('run', item.id)"
   >
-    <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" :fill="item.solid ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path v-for="(d, i) in item.icon.split('|')" :key="i" :d="d" />
     </svg>
   </component>
@@ -27,6 +27,8 @@ const props = withDefaults(defineProps<{
   hideOnPhone?: boolean;
   /** Replaces the default card button box. Colour still comes from the component. */
   buttonClass?: string;
+  /** Added to the button, such as the list row's `action-btn` tint. */
+  extraClass?: string;
   /** While the container runs an action, like the other card buttons. */
   disabled?: boolean;
 }>(), { size: 20, hideOnPhone: false, disabled: false });

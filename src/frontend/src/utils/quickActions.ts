@@ -21,6 +21,9 @@ export const QUICK_ACTION_SLOTS = 4;
 
 export type QuickActionId = 'edit' | 'start-stop' | 'logs' | 'restart' | 'console' | 'force-update' | 'check-updates' | 'schedules';
 
+/** The quick actions both surfaces run: the widget's set. */
+export type CoreQuickActionId = 'edit' | 'start-stop' | 'logs' | 'restart' | 'console';
+
 export interface QuickActionMeta {
   id: QuickActionId;
   label: string;
@@ -47,7 +50,19 @@ export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
  * live on the Folders tab, so the widget skips them (no backfill: a chosen set
  * never moves).
  */
-export const WIDGET_QUICK_ACTIONS: readonly QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart', 'console'];
+export const WIDGET_QUICK_ACTIONS: readonly CoreQuickActionId[] = ['edit', 'start-stop', 'logs', 'restart', 'console'];
+
+/** Buttons a narrow widget tile shows. The kebab still lists all the ranked ones. */
+export const NARROW_QUICK_SLOTS = 2;
+
+/** The ranked ids that get a button: all of them, or the top few on a narrow tile. */
+export const visibleQuickIds = (ids: readonly QuickActionId[], narrow: boolean): QuickActionId[] => ids.slice(0, narrow ? NARROW_QUICK_SLOTS : QUICK_ACTION_SLOTS);
+
+/**
+ * Stop and Restart ask first. A surface counts their use once the dialog is
+ * confirmed, so a cancel does not rank them up.
+ */
+export const quickNeedsConfirm = (id: string, state: string): boolean => id === 'restart' || (id === 'start-stop' && state === 'running');
 
 /** Colour of a button or menu entry that means a state change. */
 export type QuickActionTone = 'success' | 'error' | 'primary';
@@ -62,6 +77,29 @@ export function startStopFor(state: string): { label: string; icon: string; comm
   return { label: 'Start', icon: START_ICON, command: 'start', tone: 'success' };
 }
 
+/** Which core actions fit a container's state. The one rule behind both the buttons and the menu entries. */
+export function coreQuickAvailability(ctx: { running: boolean; compose: boolean; canEdit: boolean }): Record<CoreQuickActionId, boolean> {
+  return { edit: ctx.canEdit, 'start-stop': true, restart: ctx.running, logs: !ctx.compose, console: ctx.running && !ctx.compose };
+}
+
+/**
+ * Kebab entries for the core actions, tagged with their id (`track`) so a pick
+ * counts like a button press. `show` follows coreQuickAvailability. `edit`
+ * adds what differs per surface (the link, or the disabled hint).
+ */
+export function coreQuickMenuItems(ctx: { state: string; compose: boolean; busy?: boolean; edit: Partial<KebabMenuItem> }): Record<CoreQuickActionId, KebabMenuItem> {
+  const ss = startStopFor(ctx.state);
+  const ok = coreQuickAvailability({ running: ctx.state === 'running', compose: ctx.compose, canEdit: true });
+  const disabled = ctx.busy || undefined;
+  return {
+    'start-stop': { label: ss.label, icon: ss.icon, action: ss.command, track: 'start-stop', class: ss.tone === 'error' ? 'text-error' : 'text-success', disabled },
+    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: ok.restart, disabled },
+    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: ok.console },
+    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: ok.logs },
+    edit: { label: 'Edit', icon: EDIT_ICON, track: 'edit', ...ctx.edit },
+  };
+}
+
 /** The command a surface runs for a quick action id. */
 export const quickCommand = (id: QuickActionId, state: string): string => (id === 'start-stop' ? startStopFor(state).command : id);
 
@@ -71,6 +109,8 @@ export interface QuickActionButton {
   label: string;
   icon: string;
   tone?: QuickActionTone;
+  /** Draw filled, like the old Play and Stop icons. */
+  solid?: boolean;
   /** Set for a plain link, such as Edit on an Unraid template. */
   href?: string;
 }
@@ -84,7 +124,7 @@ export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: s
     const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
     if (id === 'start-stop') {
       const { label, icon, tone } = startStopFor(ctx.state ?? '');
-      return { id, label, icon, tone };
+      return { id, label, icon, tone, solid: true };
     }
     if (id === 'restart') return { id, label: meta.label, icon: meta.icon, tone: 'primary' };
     return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && ctx.editUrl ? { href: ctx.editUrl } : {}) };
@@ -170,13 +210,13 @@ export function resetQuickActions(): void {
  * its state. Chosen mode shows the chosen ones that are valid, in the order
  * chosen. Automatic mode ranks by count, then by QUICK_ACTIONS order.
  */
-export function resolveQuickActions(available: readonly QuickActionId[], slots = QUICK_ACTION_SLOTS): QuickActionId[] {
+export function resolveQuickActions(available: readonly QuickActionId[]): QuickActionId[] {
   const valid = new Set(available);
-  if (chosen.value) return chosen.value.filter((id) => valid.has(id)).slice(0, slots);
+  if (chosen.value) return chosen.value.filter((id) => valid.has(id)).slice(0, QUICK_ACTION_SLOTS);
   return QUICK_ACTIONS.map((a) => a.id)
     .filter((id) => valid.has(id))
     .sort((a, b) => (counts.value[b] ?? 0) - (counts.value[a] ?? 0))
-    .slice(0, slots);
+    .slice(0, QUICK_ACTION_SLOTS);
 }
 
 export function useQuickActions() {

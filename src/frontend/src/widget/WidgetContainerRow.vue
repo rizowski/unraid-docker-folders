@@ -114,8 +114,8 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
-import { WIDGET_QUICK_ACTIONS, quickCommand, recordQuickAction, resolveQuickActions, startStopFor, toQuickButtons, topMenuItems, withoutTop, type QuickActionId } from '@/utils/quickActions';
-import { CONSOLE_ICON, EDIT_ICON, LOGS_ICON, RESTART_ICON } from '@/utils/menuIcons';
+import { WIDGET_QUICK_ACTIONS, coreQuickAvailability, coreQuickMenuItems, quickCommand, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
+import { useNarrowFrame } from './useNarrowFrame';
 import { formatPercent } from '@/utils/format';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import { releaseIndexUrl } from '@/utils/updateUnits';
@@ -181,49 +181,40 @@ const failedTitle = computed(() =>
 
 // The ranked actions come first, then a divider, then the rest. Every entry
 // is tagged with its id so the kebab counts a pick like a button press.
-const quickMenuItems = computed<Partial<Record<QuickActionId, KebabMenuItem>>>(() => {
-  const ss = startStopFor(props.container.state);
-  return {
-    'start-stop': { label: ss.label, icon: ss.icon, action: ss.command, track: 'start-stop', class: ss.tone === 'error' ? 'text-error' : 'text-success', disabled: busy.value },
-    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: isRunning.value, disabled: busy.value },
+const quickMenuItems = computed(() =>
+  coreQuickMenuItems({
+    state: props.container.state,
+    compose: isCompose.value,
+    busy: busy.value,
     // `href` is empty for an unmanaged container, so KebabMenu falls through to
     // its button branch, which is the only one that honours disabled/title.
     edit: {
-      label: 'Edit',
-      icon: EDIT_ICON,
       href: editUrl.value || '',
-      track: 'edit',
       disabled: !editUrl.value,
       title: editUrl.value ? undefined : 'Only available for containers that Unraid manages.',
     },
-    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
-    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
-  };
-});
+  }),
+);
 
 const menuItems = computed<KebabMenuItem[]>(() => {
   const q = quickMenuItems.value;
   return [
     ...topMenuItems(quickIds.value, q),
-    ...withoutTop(WIDGET_QUICK_ACTIONS.map((id) => q[id]!), quickIds.value),
+    ...withoutTop(WIDGET_QUICK_ACTIONS.map((id) => q[id]), quickIds.value),
   ];
 });
 
 // The widget runs only the quick actions it has a handler for. Force Update,
 // Check for Updates and Schedules need dialogs that live on the Folders page.
 const availableQuickActions = computed<QuickActionId[]>(() => {
-  const ok: Partial<Record<QuickActionId, boolean>> = {
-    edit: !!editUrl.value,
-    'start-stop': true,
-    restart: isRunning.value,
-    logs: !isCompose.value,
-    console: isRunning.value && !isCompose.value,
-  };
+  const ok = coreQuickAvailability({ running: isRunning.value, compose: isCompose.value, canEdit: !!editUrl.value });
   return WIDGET_QUICK_ACTIONS.filter((id) => ok[id]);
 });
 
 const quickIds = computed(() => resolveQuickActions(availableQuickActions.value));
-const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: editUrl.value || undefined, state: props.container.state }));
+// A narrow tile has room for fewer buttons; the kebab still lists every ranked action.
+const narrow = useNarrowFrame();
+const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state }));
 
 function runQuickAction(id: QuickActionId) {
   recordQuickAction(id);

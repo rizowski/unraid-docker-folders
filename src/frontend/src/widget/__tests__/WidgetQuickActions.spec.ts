@@ -67,9 +67,9 @@ describe('widget row quick actions', () => {
     expect(labels(wrapper)).toEqual(['Console', 'Edit', 'Stop', 'Logs']);
   });
 
-  it('shows all four buttons on a narrow frame too', () => {
+  it('shows only the top two buttons on a narrow frame, and the kebab still lists four first', () => {
     const { wrapper } = mountRow({}, true);
-    expect(labels(wrapper)).toHaveLength(4);
+    expect(labels(wrapper)).toEqual(['Edit', 'Stop']);
   });
 
   it('keeps the WebUI link beside the four buttons, not among them', () => {
@@ -108,10 +108,10 @@ describe('widget row quick actions', () => {
     expect(labels(wrapper)).toEqual(['Console', 'Restart', 'Stop', 'Edit']);
   });
 
-  it('the Start/Stop icon is a stroke icon', () => {
+  it('the Start/Stop icon is solid, like the old Play and Stop icons', () => {
     const { wrapper } = mountRow();
     const svg = wrapper.get('[data-quick-action][title="Stop"] svg');
-    expect(svg.attributes('fill')).toBe('none');
+    expect(svg.attributes('fill')).toBe('currentColor');
     expect(svg.attributes('stroke')).toBe('currentColor');
   });
 

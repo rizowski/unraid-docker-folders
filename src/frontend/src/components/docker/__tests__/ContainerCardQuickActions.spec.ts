@@ -120,11 +120,22 @@ describe('ContainerCard quick actions', () => {
     expect(w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim())).toEqual(['Schedules']);
   });
 
-  it('clicking Stop asks to confirm and counts it', async () => {
+  it('clicking Stop asks to confirm, and counts only once confirmed', async () => {
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Stop web"]').trigger('click');
     expect(w.text()).toContain('Stop Container');
+    expect(localStorage.getItem(QUICK_ACTION_USAGE_KEY)).toBeNull();
+    await w.findAll('button').find((b) => b.text() === 'Stop')!.trigger('click');
+    expect(w.emitted('stop')![0]).toEqual(['abc123']);
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ 'start-stop': 1 });
+  });
+
+  it('cancelling the Restart dialog does not count it', async () => {
+    const w = mountCard({ name: 'web' });
+    await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
+    await w.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click');
+    expect(w.emitted('restart')).toBeUndefined();
+    expect(localStorage.getItem(QUICK_ACTION_USAGE_KEY)).toBeNull();
   });
 
   it('clicking Start emits start', async () => {
@@ -137,6 +148,7 @@ describe('ContainerCard quick actions', () => {
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
     expect(w.text()).toContain('Restart Container');
+    await w.findAll('button').find((b) => b.text() === 'Restart')!.trigger('click');
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ restart: 1 });
   });
 
