@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.13-dev1
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.12.12-dev1
 ### Improved
 - When an update has to refuse rebuilding a Compose container that joins another container, the message now says exactly what is wrong with the parent and how to fix it, such as running docker compose up -d for the stack. (#56)
