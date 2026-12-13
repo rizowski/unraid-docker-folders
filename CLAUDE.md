@@ -204,9 +204,9 @@ Dashboard. It does not render HTML directly. It sets
 `DashStats.page` echoes with `customTiles()` (Unraid 6.12 and later). The tile
 body is an iframe of `assets/widget.html`, a second Vite entry
 (`src/frontend/src/widget/`) with search, folder collapse, a
-Start/Stop button and up to two quick buttons per container (Edit, Logs or
-Console, from the same choice as the Folders tab), and a
-Start/Stop/Edit/Logs/Console kebab menu. A cog in the tile header posts
+four quick buttons per container (the top four of Start/Stop, Restart, Edit,
+Logs and Console, ranked by use and shared with the Folders tab), and a
+kebab menu that lists those four first, then a divider, then the rest. A cog in the tile header posts
 a message to the frame, which opens the widget settings panel. Those settings
 (`widget/widgetSettings.ts`) save in localStorage, per browser. Rules for this file:
 - The tile string is a nowdoc (`<<<'EOT'`), because a heredoc would interpolate
