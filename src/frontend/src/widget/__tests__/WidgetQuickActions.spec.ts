@@ -9,7 +9,7 @@ import { makeContainer } from '@/test/fixtures';
 import * as display from '@/utils/containerDisplay';
 import { QUICK_ACTION_CHOSEN_KEY, QUICK_ACTION_USAGE_KEY, recordQuickAction } from '@/utils/quickActions';
 
-function mountRow(overrides = {}, narrow = false) {
+function mountRow(overrides = {}, narrow = false, rowProps = {}) {
   window.matchMedia = vi.fn().mockImplementation(() => ({
     matches: narrow,
     addEventListener: vi.fn(),
@@ -20,6 +20,7 @@ function mountRow(overrides = {}, narrow = false) {
   const docker = useDockerStore();
   docker.stopContainer = vi.fn(async () => true);
   docker.startContainer = vi.fn(async () => true);
+  docker.restartContainer = vi.fn(async () => true);
   const wrapper = mount(WidgetContainerRow, {
     global: { plugins: [pinia] },
     props: {
@@ -30,6 +31,7 @@ function mountRow(overrides = {}, narrow = false) {
       showStats: false,
       showTags: false,
       failedSchedules: [],
+      ...rowProps,
     },
   });
   return { wrapper, docker };
@@ -48,36 +50,39 @@ function reset() {
 describe('widget row quick actions', () => {
   beforeEach(reset);
 
-  it('first use shows Start/Stop, Edit and Logs', () => {
+  it('first use shows Edit, Stop, Logs and Restart', () => {
     const { wrapper } = mountRow();
-    expect(wrapper.find('[data-widget-primary]').attributes('title')).toBe('Stop');
-    expect(labels(wrapper)).toEqual(['Edit', 'Logs']);
+    expect(labels(wrapper)).toEqual(['Edit', 'Stop', 'Logs', 'Restart']);
   });
 
-  it('shows Start on a stopped container and drops Console from the choices', () => {
+  it('shows Start on a stopped container and fills from what the widget can run', () => {
     const { wrapper } = mountRow({ state: 'exited' });
-    expect(wrapper.find('[data-widget-primary]').attributes('title')).toBe('Start');
-    expect(labels(wrapper)).toEqual(['Edit', 'Logs']);
+    expect(labels(wrapper)).toEqual(['Edit', 'Start', 'Logs']);
   });
 
   it('follows the usage counts shared with the Folders tab', async () => {
     recordQuickAction('console');
     recordQuickAction('console');
     const { wrapper } = mountRow();
-    expect(labels(wrapper)).toEqual(['Console', 'Edit']);
+    expect(labels(wrapper)).toEqual(['Console', 'Edit', 'Stop', 'Logs']);
   });
 
-  it('shows one quick button on a narrow frame', () => {
+  it('shows all four buttons on a narrow frame too', () => {
     const { wrapper } = mountRow({}, true);
-    expect(labels(wrapper)).toEqual(['Edit']);
+    expect(labels(wrapper)).toHaveLength(4);
   });
 
-  it('shows no quick buttons for an empty chosen set', () => {
+  it('keeps the WebUI link beside the four buttons, not among them', () => {
+    const { wrapper } = mountRow({ webui: 'http://[IP]:[PORT:80]/' }, false, { showWebui: true });
+    expect(wrapper.find('a[title="Open WebUI for app"]').attributes('data-quick-action')).toBeUndefined();
+    expect(labels(wrapper)).toHaveLength(4);
+  });
+
+  it('shows no buttons for an empty chosen set', () => {
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '[]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
     const { wrapper } = mountRow();
     expect(labels(wrapper)).toEqual([]);
-    expect(wrapper.find('[data-widget-primary]').exists()).toBe(true);
   });
 
   const choose = (ids: string[]) => {
@@ -97,19 +102,60 @@ describe('widget row quick actions', () => {
     expect(labels(wrapper)).toEqual(['Logs']);
   });
 
+  it('a chosen set may hold four widget actions', () => {
+    choose(['console', 'restart', 'start-stop', 'edit']);
+    const { wrapper } = mountRow();
+    expect(labels(wrapper)).toEqual(['Console', 'Restart', 'Stop', 'Edit']);
+  });
+
   it('the Start/Stop icon is a stroke icon', () => {
     const { wrapper } = mountRow();
-    const svg = wrapper.get('[data-widget-primary] svg');
+    const svg = wrapper.get('[data-quick-action][title="Stop"] svg');
     expect(svg.attributes('fill')).toBe('none');
     expect(svg.attributes('stroke')).toBe('currentColor');
   });
 
-  it('the Start/Stop button acts and is not counted as a quick action', async () => {
+  it('the Start/Stop button acts and counts as one action', async () => {
     const { wrapper, docker } = mountRow();
-    await wrapper.get('[data-widget-primary]').trigger('click');
+    await wrapper.get('[data-quick-action][title="Stop"]').trigger('click');
     await flushPromises();
     expect(docker.stopContainer).toHaveBeenCalledWith('c1');
-    expect(usage()).toEqual({});
+    expect(usage()).toEqual({ 'start-stop': 1 });
+  });
+
+  it('the Start button starts a stopped container', async () => {
+    const { wrapper, docker } = mountRow({ state: 'exited' });
+    await wrapper.get('[data-quick-action][title="Start"]').trigger('click');
+    await flushPromises();
+    expect(docker.startContainer).toHaveBeenCalledWith('c1');
+  });
+
+  it('the Restart button restarts and counts', async () => {
+    const { wrapper, docker } = mountRow();
+    await wrapper.get('[data-quick-action][title="Restart"]').trigger('click');
+    await flushPromises();
+    expect(docker.restartContainer).toHaveBeenCalledWith('c1');
+    expect(usage()).toEqual({ restart: 1 });
+  });
+
+  it('the kebab lists the top four, then the rest, with no repeats', async () => {
+    const { wrapper } = mountRow();
+    await wrapper.get('button[title="Actions for app"]').trigger('click');
+    await flushPromises();
+    const items = wrapper.findAll('.kebab-menu-item').map((i) => i.text());
+    expect(items).toEqual(['Edit', 'Stop', 'Logs', 'Restart', 'Console']);
+    expect(wrapper.findAll('.kebab-menu-item + hr')).toHaveLength(1);
+    expect(wrapper.findAll('hr')[0].element.previousElementSibling!.textContent).toContain('Restart');
+  });
+
+  it('counts a kebab pick of Restart too', async () => {
+    const { wrapper, docker } = mountRow();
+    await wrapper.get('button[title="Actions for app"]').trigger('click');
+    await flushPromises();
+    await wrapper.findAll('.kebab-menu-item').find((i) => i.text() === 'Restart')!.trigger('click');
+    await flushPromises();
+    expect(docker.restartContainer).toHaveBeenCalledWith('c1');
+    expect(usage()).toEqual({ restart: 1 });
   });
 
   it('a quick button runs the action and counts it', async () => {
@@ -140,7 +186,7 @@ describe('widget settings quick actions', () => {
     const w = mountPanel();
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
     await w.get('[data-test="quick-edit"]').setValue(false);
-    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)!)).toEqual(['logs']);
+    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)!)).toEqual(['start-stop', 'logs', 'restart']);
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
   });
 
@@ -166,7 +212,9 @@ describe('widget settings quick actions', () => {
   it('allows an empty chosen set and resets to automatic', async () => {
     const w = mountPanel();
     await w.get('[data-test="quick-edit"]').setValue(false);
+    await w.get('[data-test="quick-start-stop"]').setValue(false);
     await w.get('[data-test="quick-logs"]').setValue(false);
+    await w.get('[data-test="quick-restart"]').setValue(false);
     expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBe('[]');
     await w.get('[data-test="quick-reset"]').trigger('click');
     expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBeNull();

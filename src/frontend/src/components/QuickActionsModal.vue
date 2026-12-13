@@ -3,7 +3,7 @@
     <div class="p-4 sm:p-6 pb-2">
       <h3 class="text-base font-semibold text-text">Quick actions</h3>
       <p class="text-sm text-text-secondary mt-1">
-        Buttons shown on each container, beside Start and Stop. Pick up to {{ QUICK_ACTION_SLOTS }}.
+        Buttons shown on each container, and the first entries of its menu. Pick up to {{ QUICK_ACTION_SLOTS }}.
         This is saved in this browser.
       </p>
     </div>

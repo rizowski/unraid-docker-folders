@@ -22,7 +22,7 @@ describe('QuickActionsModal', () => {
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
     expect(w.find('[data-test="quick-reset"]').exists()).toBe(false);
     const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-schedules']);
+    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs', 'quick-schedules']);
   });
 
   it('labels the group and each checkbox', () => {
@@ -31,13 +31,23 @@ describe('QuickActionsModal', () => {
     expect(w.findAll('label').map((l) => l.text())).toContain('Console');
   });
 
-  it('choosing a box switches to Chosen by you, capped at two', async () => {
+  it('first use checks the four defaults', () => {
+    const w = mountModal();
+    const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
+    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs', 'quick-restart']);
+  });
+
+  it('says four in the text', () => {
+    expect(mountModal().text()).toContain('Pick up to 4');
+  });
+
+  it('choosing a box switches to Chosen by you, capped at four', async () => {
     const w = mountModal();
     await w.get('[data-test="quick-edit"]').setValue(false);
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
-    expect(useQuickActions().chosen.value).toEqual(['logs']);
+    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'restart']);
     await w.get('[data-test="quick-console"]').setValue(true);
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'console']);
+    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'restart', 'console']);
     expect((w.get('[data-test="quick-schedules"]').element as HTMLInputElement).disabled).toBe(true);
   });
 

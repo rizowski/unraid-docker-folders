@@ -128,11 +128,7 @@
         </div>
       </template>
       <template v-else>
-      <button v-if="isPaused" @click="emit('resume', container.id)" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Resume"><IconPlay :size="20" /></button>
-      <button v-else-if="isRunning" @click="confirmAction = 'stop'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-error hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Stop"><IconStop :size="20" /></button>
-      <button v-else @click="emit('start', container.id)" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Start"><IconPlay :size="20" /></button>
       <QuickActionButtons :items="quickButtons" :container-name="container.name" @run="runQuickAction" />
-      <button v-if="isRunning" @click="confirmAction = 'restart'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Restart"><IconRestart :size="20" /></button>
       <button v-if="isStopped" @click="confirmAction = 'remove'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="20" /></button>
       <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="20" /></button>
       <!-- Adopt: only for a container Unraid does not manage yet -->
@@ -270,11 +266,7 @@
         <!-- WebUI (always shown, disabled when no webui) -->
         <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener" class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text transition" title="Open WebUI" @click.stop><IconGlobe :size="18" /></a>
         <span v-else class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" title="No WebUI configured. Set the WebUI field in the container's Unraid template to enable this."><IconGlobe :size="18" /></span>
-        <button v-if="isPaused" @click="emit('resume', container.id)" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Resume"><IconPlay :size="18" /></button>
-        <button v-else-if="isRunning" @click="confirmAction = 'stop'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-error hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Stop"><IconStop :size="18" /></button>
-        <button v-else @click="emit('start', container.id)" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-success hover:bg-success hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Start"><IconPlay :size="18" /></button>
         <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="18" hide-on-phone @run="runQuickAction" />
-        <button v-if="isRunning" @click="confirmAction = 'restart'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Restart"><IconRestart :size="18" /></button>
         <button v-if="isStopped" @click="confirmAction = 'remove'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="18" /></button>
         <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="18" /></button>
         <!-- Adopt: only for a container Unraid does not manage yet -->
@@ -371,10 +363,10 @@ import AdoptModal from '@/components/docker/AdoptModal.vue';
 import KebabMenu from '@/components/KebabMenu.vue';
 import QuickActionsModal from '@/components/QuickActionsModal.vue';
 import QuickActionButtons from '@/components/docker/QuickActionButtons.vue';
-import { QUICK_ACTIONS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
+import { QUICK_ACTIONS, quickCommand, recordQuickAction, resolveQuickActions, startStopFor, toQuickButtons, topMenuItems, withoutTop, type QuickActionId } from '@/utils/quickActions';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
-import { AUTOSTART_ICON, CONSOLE_ICON, LOGS_ICON, SCHEDULE_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
+import { AUTOSTART_ICON, CONSOLE_ICON, LOGS_ICON, SCHEDULE_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, RESTART_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
 import StatsBar from '@/components/common/StatsBar.vue';
 import DragHandle from '@/components/common/DragHandle.vue';
 import ChevronIcon from '@/components/common/ChevronIcon.vue';
@@ -384,9 +376,6 @@ import ContainerIcon from '@/components/docker/ContainerIcon.vue';
 import { containerStatus, containerEditUrl, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal } from '@/utils/containerDisplay';
 import { imageRegistryUrl } from '@/utils/imageRegistry';
 import { memoryPercentView } from '@/utils/memoryPercent';
-import IconPlay from '@/components/icons/IconPlay.vue';
-import IconStop from '@/components/icons/IconStop.vue';
-import IconRestart from '@/components/icons/IconRestart.vue';
 import IconTrash from '@/components/icons/IconTrash.vue';
 import IconDownload from '@/components/icons/IconDownload.vue';
 import IconGlobe from '@/components/icons/IconGlobe.vue';
@@ -945,8 +934,8 @@ const projectUrl = computed(() => {
 const onMobileList = computed(() => props.view === 'list' && isMobile.value);
 
 /**
- * The container kebab: a pending-update alert at the top level, then four
- * submenus in alphabetical order. Actions work on the container, Autostart
+ * The container kebab: a pending-update alert at the top level, then the top
+ * quick actions with a divider, then four submenus in alphabetical order. Actions work on the container, Autostart
  * sets whether and when it starts on boot, Links open other pages, and Options
  * change where it lives and runs from. A submenu with nothing to show hides
  * itself (KebabMenu).
@@ -955,10 +944,11 @@ const menuItems = computed<KebabMenuItem[]>(() => [
   { label: 'Apply Update', icon: DOWNLOAD_ICON, action: 'update', class: 'text-warning', show: hasUpdate.value },
   { label: 'Apply Update', icon: DOWNLOAD_ICON, action: 'recreate', class: 'text-warning', show: needsRecreate.value && !isCompose.value },
   { divider: true },
-  { label: 'Actions', icon: PLAY_ICON, children: actionMenuItems.value },
+  ...topMenuItems(quickIds.value, quickMenuItems.value),
+  { label: 'Actions', icon: PLAY_ICON, children: withoutTop(actionMenuItems.value, quickIds.value) },
   { label: 'Autostart', icon: AUTOSTART_ICON, children: autostartMenuItems.value },
   { label: 'Links', icon: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71|M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71', children: linkMenuItems.value },
-  { label: 'Options', icon: GEAR_ICON, children: optionMenuItems.value },
+  { label: 'Options', icon: GEAR_ICON, children: withoutTop(optionMenuItems.value, quickIds.value) },
 ]);
 
 /**
@@ -967,28 +957,40 @@ const menuItems = computed<KebabMenuItem[]>(() => [
  * hides its action buttons. Remove stays last under its own divider, wherever
  * the rest sorts to.
  */
-const actionMenuItems = computed<KebabMenuItem[]>(() => [
-  ...byLabel([
-    { label: 'Start', icon: 'M6 4l14 8-14 8z', action: 'start', class: 'text-success', show: onMobileList.value && isStopped.value },
-    { label: 'Resume', icon: 'M6 4l14 8-14 8z', action: 'resume', class: 'text-success', show: onMobileList.value && isPaused.value },
-    { label: 'Restart', icon: 'M1 4v6h6|M3.51 15a9 9 0 1 0 2.13-9.36L1 10', action: 'restart', class: 'text-primary', show: onMobileList.value && isRunning.value },
-    { label: 'Stop', icon: 'M6 6h12v12H6z', action: 'stop', class: 'text-error', show: onMobileList.value && isRunning.value },
-    { label: 'Force Update', icon: DOWNLOAD_ICON, action: 'force-update', track: 'force-update', class: 'text-warning', show: !hasUpdate.value && !isCompose.value },
+const actionMenuItems = computed<KebabMenuItem[]>(() => {
+  const q = quickMenuItems.value;
+  return [
+    ...byLabel([q['start-stop'], q.restart, q['force-update'], q['check-updates'], q.console, q.logs, q.edit]),
+    { divider: true },
+    { label: 'Remove', icon: TRASH_ICON, action: 'remove', class: 'text-error', show: onMobileList.value && isStopped.value },
+  ];
+});
+
+/**
+ * Every quick action as a menu entry, tagged with its id (`track`). The
+ * Actions and Options submenus list them, and the top of the menu lists the
+ * ranked ones instead (withoutTop), so an entry shows once.
+ */
+const quickMenuItems = computed<Record<QuickActionId, KebabMenuItem>>(() => {
+  const ss = startStopFor(props.container.state);
+  return {
+    'start-stop': { label: ss.label, icon: ss.icon, action: ss.command, track: 'start-stop', class: ss.tone === 'error' ? 'text-error' : 'text-success' },
+    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: isRunning.value },
+    'force-update': { label: 'Force Update', icon: DOWNLOAD_ICON, action: 'force-update', track: 'force-update', class: 'text-warning', show: !hasUpdate.value && !isCompose.value },
     // Shown before settings land so the menu doesn't grow an entry a moment
     // after it opens; disabled until we know update checks are actually on.
-    { label: updatesStore.isCheckingImage(props.container.image) ? 'Checking for Updates…' : 'Check for Updates', icon: REFRESH_ICON, action: 'check-updates', track: 'check-updates', show: !settingsStore.loaded || settingsStore.enableUpdateChecks, disabled: !settingsStore.loaded, title: settingsStore.loaded ? undefined : 'Loading settings…' },
-    { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
-    { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
+    'check-updates': { label: updatesStore.isCheckingImage(props.container.image) ? 'Checking for Updates…' : 'Check for Updates', icon: REFRESH_ICON, action: 'check-updates', track: 'check-updates', show: !settingsStore.loaded || settingsStore.enableUpdateChecks, disabled: !settingsStore.loaded, title: settingsStore.loaded ? undefined : 'Loading settings…' },
+    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
+    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
     // `href` is empty for an unmanaged container, so KebabMenu falls through to
     // its button branch, which is the only one that honours disabled/title.
     // A compose container takes that branch on purpose: Unraid has no template
     // to open for it, and the file that actually defines it is the stack's.
     // Same label either way, so the entry keeps its place in the sorted list.
-    { label: 'Edit', icon: EDIT_ICON, track: 'edit', ...editEntry.value },
-  ]),
-  { divider: true },
-  { label: 'Remove', icon: TRASH_ICON, action: 'remove', class: 'text-error', show: onMobileList.value && isStopped.value },
-]);
+    edit: { label: 'Edit', icon: EDIT_ICON, track: 'edit', ...editEntry.value },
+    schedules: { label: 'Schedules', icon: SCHEDULE_ICON, action: 'schedules', track: 'schedules' },
+  };
+});
 
 /** Whether the container starts with the array, and how long it waits. */
 const autostartMenuItems = computed<KebabMenuItem[]>(() => [
@@ -999,7 +1001,7 @@ const autostartMenuItems = computed<KebabMenuItem[]>(() => [
 /** Where the container lives and runs from: adoption, schedules, folder. */
 const optionMenuItems = computed<KebabMenuItem[]>(() => byLabel([
   { label: 'Adopt into Unraid', icon: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4|M17 8l-5-5-5 5|M12 3v12', action: 'adopt', show: canAdopt.value },
-  { label: 'Schedules', icon: SCHEDULE_ICON, action: 'schedules', track: 'schedules' },
+  quickMenuItems.value.schedules,
   { label: `Security Findings (${securityFindings.value.length})`, icon: SHIELD_ICON, action: 'security', show: securityFindings.value.length > 0 },
   { label: 'Quick actions…', icon: GEAR_ICON, action: 'quick-actions' },
   { label: `${folderVerb.value} to Folder…`, icon: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z|M12 11v6|M9 14h6', action: 'pick-folder', show: folderTargets.value.length > 0 },
@@ -1019,6 +1021,8 @@ const availableQuickActions = computed<QuickActionId[]>(() => {
   const compose = isCompose.value;
   const ok: Record<QuickActionId, boolean> = {
     edit: !!editUrl.value || !!composeProject.value,
+    'start-stop': true,
+    restart: isRunning.value,
     logs: !compose,
     console: isRunning.value && !compose,
     'force-update': !hasUpdate.value && !compose,
@@ -1028,7 +1032,9 @@ const availableQuickActions = computed<QuickActionId[]>(() => {
   return QUICK_ACTIONS.map((a) => a.id).filter((id) => ok[id]);
 });
 
-const quickButtons = computed(() => toQuickButtons(resolveQuickActions(availableQuickActions.value), editUrl.value || undefined));
+// One ranking drives the buttons and the top of the kebab.
+const quickIds = computed(() => resolveQuickActions(availableQuickActions.value));
+const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: editUrl.value || undefined, state: props.container.state }));
 
 function runQuickAction(id: QuickActionId) {
   recordQuickAction(id);
@@ -1036,7 +1042,7 @@ function runQuickAction(id: QuickActionId) {
     // A link button navigates itself; only the compose editor needs a call.
     if (!editUrl.value) emit('edit-compose', composeProject.value);
   } else {
-    void handleMenuAction(id);
+    void handleMenuAction(quickCommand(id, props.container.state));
   }
 }
 

@@ -84,20 +84,8 @@
       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
     </svg>
-    <!-- Start/Stop is always first; the quick buttons follow it. -->
-    <button
-      v-if="!busy"
-      type="button"
-      class="icon-btn shrink-0"
-      :class="isRunning ? 'text-error' : 'text-success'"
-      :title="primary.label"
-      :aria-label="`${primary.label} ${container.name}`"
-      data-widget-primary
-      @click="onSelect(primary.action)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="primary.icon" /></svg>
-    </button>
-    <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="14" button-class="icon-btn shrink-0 text-text-secondary hover:text-text" @run="runQuickAction" />
+    <!-- Start/Stop and Restart are quick actions like the rest. -->
+    <QuickActionButtons :disabled="busy" :items="quickButtons" :container-name="container.name" :size="14" button-class="icon-btn shrink-0" @run="runQuickAction" />
     <KebabMenu
       :items="menuItems"
       :fit-viewport="false"
@@ -126,9 +114,8 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
-import { QUICK_ACTION_SLOTS, WIDGET_QUICK_ACTIONS, recordQuickAction, resolveQuickActions, toQuickButtons, type QuickActionId } from '@/utils/quickActions';
-import { CONSOLE_ICON, EDIT_ICON, LOGS_ICON } from '@/utils/menuIcons';
-import { useNarrowFrame } from './useNarrowFrame';
+import { WIDGET_QUICK_ACTIONS, quickCommand, recordQuickAction, resolveQuickActions, startStopFor, toQuickButtons, topMenuItems, withoutTop, type QuickActionId } from '@/utils/quickActions';
+import { CONSOLE_ICON, EDIT_ICON, LOGS_ICON, RESTART_ICON } from '@/utils/menuIcons';
 import { formatPercent } from '@/utils/format';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import { releaseIndexUrl } from '@/utils/updateUnits';
@@ -160,7 +147,6 @@ const busy = ref(false);
 
 const status = computed(() => containerStatus(props.container, props.distinguishHealthy));
 const isRunning = computed(() => props.container.state === 'running');
-const isPaused = computed(() => props.container.state === 'paused');
 const isCompose = computed(() => !!props.container.labels?.['com.docker.compose.project']);
 const editUrl = computed(() => containerEditUrl(props.container));
 // Only while running, the same rule as the Folders page card: a stopped container serves no page.
@@ -193,52 +179,56 @@ const failedTitle = computed(() =>
   props.failedSchedules.map((s) => `${s.name}: ${s.last_run_message || 'failed'}`).join('\n'),
 );
 
-const START = { label: 'Start', icon: 'M6 4l14 8-14 8z', action: 'start' };
-const primary = computed(() =>
-  isPaused.value ? { ...START, label: 'Resume', action: 'resume' }
-  : isRunning.value ? { label: 'Stop', icon: 'M6 6h12v12H6z', action: 'stop' }
-  : START,
-);
+// The ranked actions come first, then a divider, then the rest. Every entry
+// is tagged with its id so the kebab counts a pick like a button press.
+const quickMenuItems = computed<Partial<Record<QuickActionId, KebabMenuItem>>>(() => {
+  const ss = startStopFor(props.container.state);
+  return {
+    'start-stop': { label: ss.label, icon: ss.icon, action: ss.command, track: 'start-stop', class: ss.tone === 'error' ? 'text-error' : 'text-success', disabled: busy.value },
+    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: isRunning.value, disabled: busy.value },
+    // `href` is empty for an unmanaged container, so KebabMenu falls through to
+    // its button branch, which is the only one that honours disabled/title.
+    edit: {
+      label: 'Edit',
+      icon: EDIT_ICON,
+      href: editUrl.value || '',
+      track: 'edit',
+      disabled: !editUrl.value,
+      title: editUrl.value ? undefined : 'Only available for containers that Unraid manages.',
+    },
+    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
+    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
+  };
+});
 
-const menuItems = computed<KebabMenuItem[]>(() => [
-  { label: 'Start', icon: START.icon, action: 'start', class: 'text-success', show: !isRunning.value && !isPaused.value, disabled: busy.value },
-  { label: 'Resume', icon: START.icon, action: 'resume', class: 'text-success', show: isPaused.value, disabled: busy.value },
-  { label: 'Stop', icon: 'M6 6h12v12H6z', action: 'stop', class: 'text-error', show: isRunning.value, disabled: busy.value },
-  // `href` is empty for an unmanaged container, so KebabMenu falls through to
-  // its button branch, which is the only one that honours disabled/title.
-  {
-    label: 'Edit',
-    icon: EDIT_ICON,
-    href: editUrl.value || '',
-    track: 'edit',
-    disabled: !editUrl.value,
-    title: editUrl.value ? undefined : 'Only available for containers that Unraid manages.',
-  },
-  { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: isRunning.value && !isCompose.value },
-  { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !isCompose.value },
-]);
+const menuItems = computed<KebabMenuItem[]>(() => {
+  const q = quickMenuItems.value;
+  return [
+    ...topMenuItems(quickIds.value, q),
+    ...withoutTop(WIDGET_QUICK_ACTIONS.map((id) => q[id]!), quickIds.value),
+  ];
+});
 
 // The widget runs only the quick actions it has a handler for. Force Update,
 // Check for Updates and Schedules need dialogs that live on the Folders page.
 const availableQuickActions = computed<QuickActionId[]>(() => {
   const ok: Partial<Record<QuickActionId, boolean>> = {
     edit: !!editUrl.value,
+    'start-stop': true,
+    restart: isRunning.value,
     logs: !isCompose.value,
     console: isRunning.value && !isCompose.value,
   };
   return WIDGET_QUICK_ACTIONS.filter((id) => ok[id]);
 });
 
-// A narrow tile has room for one button beside Start/Stop.
-const narrow = useNarrowFrame();
-const quickButtons = computed(() =>
-  toQuickButtons(resolveQuickActions(availableQuickActions.value, narrow.value ? 1 : QUICK_ACTION_SLOTS), editUrl.value || undefined),
-);
+const quickIds = computed(() => resolveQuickActions(availableQuickActions.value));
+const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: editUrl.value || undefined, state: props.container.state }));
 
 function runQuickAction(id: QuickActionId) {
   recordQuickAction(id);
   // An Edit link navigates itself.
-  if (id !== 'edit') onSelect(id);
+  if (id !== 'edit') onSelect(quickCommand(id, props.container.state));
 }
 
 async function run(action: (id: string) => Promise<boolean>) {
@@ -254,6 +244,7 @@ function onSelect(action: string) {
   if (action === 'start') void run(dockerStore.startContainer);
   else if (action === 'resume') void run(dockerStore.resumeContainer);
   else if (action === 'stop') void run(dockerStore.stopContainer);
+  else if (action === 'restart') void run(dockerStore.restartContainer);
   else if (action === 'logs') openContainerTerminal(props.container.name, 'logs');
   else if (action === 'console') openContainerTerminal(props.container.name, 'console');
 }

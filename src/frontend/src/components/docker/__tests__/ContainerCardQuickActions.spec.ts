@@ -23,14 +23,29 @@ describe('ContainerCard quick actions', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
   });
 
-  it('first use shows Edit and Logs, named after the container', () => {
+  it('first use shows Edit, Stop, Logs and Restart, named after the container', () => {
     const w = mountCard({ name: 'web' });
-    expect(quickLabels(w)).toEqual(['Edit web', 'Logs web']);
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web', 'Restart web']);
   });
 
-  it('shows the same two buttons in a list row, hidden below sm', () => {
+  it('first use on a stopped container shows Start and fills the fourth slot from the ranking', () => {
+    const w = mountCard({ name: 'web', state: 'exited' });
+    expect(quickLabels(w)).toEqual(['Edit web', 'Start web', 'Logs web', 'Force Update web']);
+  });
+
+  it('shows Resume on a paused container', () => {
+    expect(quickLabels(mountCard({ name: 'web', state: 'paused' }))).toContain('Resume web');
+  });
+
+  it('no longer has fixed Start/Stop or Restart buttons', () => {
+    setChosenQuickActions(['logs']);
+    const w = mountCard({ name: 'web' });
+    expect(w.findAll('button[title="Stop"], button[title="Restart"], button[title="Start"]')).toHaveLength(0);
+  });
+
+  it('shows the same four buttons in a list row, hidden below sm', () => {
     const w = mountCard({ name: 'web' }, 'list');
-    expect(quickLabels(w)).toEqual(['Edit web', 'Logs web']);
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web', 'Restart web']);
     expect(w.findAll('[data-quick-action]').every((b) => b.classes().includes('hidden') && b.classes().includes('sm:flex'))).toBe(true);
   });
 
@@ -44,8 +59,17 @@ describe('ContainerCard quick actions', () => {
     }
   });
 
-  it('shows two buttons at most', () => {
-    expect(mountCard().findAll('[data-quick-action]')).toHaveLength(2);
+  it('shows four buttons at most', () => {
+    expect(mountCard().findAll('[data-quick-action]')).toHaveLength(4);
+  });
+
+  it('keeps the WebUI button beside the four, not among them', () => {
+    const w = mountCard({ name: 'web', webui: 'http://[IP]:[PORT:80]/' });
+    const webui = w.get('a[title="Open WebUI"]');
+    expect(webui.attributes('data-quick-action')).toBeUndefined();
+    expect(w.findAll('[data-quick-action]')).toHaveLength(4);
+    setChosenQuickActions([]);
+    expect(mountCard({ name: 'web', webui: 'http://[IP]:[PORT:80]/' }).find('a[title="Open WebUI"]').exists()).toBe(true);
   });
 
   it('a chosen set replaces the ranking, and skips Console on a stopped container', () => {
@@ -67,12 +91,63 @@ describe('ContainerCard quick actions', () => {
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ schedules: 1 });
   });
 
+  it('the kebab lists the same top four first, then a divider, then the submenus', async () => {
+    const w = mountCard({ name: 'web' });
+    await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
+    const top = w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim());
+    expect(top).toEqual(['Edit', 'Stop', 'Logs', 'Restart']);
+    const dropdown = w.get('.kebab-menu-item').element.parentElement!;
+    const kinds = [...dropdown.children].map((el) => (el.tagName === 'HR' ? 'hr' : el.hasAttribute('aria-haspopup') ? 'parent' : 'item'));
+    expect(kinds.join(' ')).toBe('item item item item hr parent parent parent parent');
+  });
+
+  it('lists no action twice across the top and the submenus', async () => {
+    const w = mountCard({ name: 'web' });
+    await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
+    const labels = w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim());
+    for (const parent of w.findAll('button[aria-haspopup="menu"]').map((el) => el.text().trim())) {
+      await w.findAll('button[aria-haspopup="menu"]').find((el) => el.text().trim() === parent)!.trigger('click');
+      labels.push(...w.get('[role="menu"]').findAll('.kebab-menu-item').map((el) => el.text().trim()));
+    }
+    expect(labels.filter((l) => l === 'Edit' || l === 'Logs' || l === 'Restart' || l === 'Stop')).toHaveLength(4);
+    expect(labels).toContain('Console');
+  });
+
+  it('the kebab follows the ranking: a used action moves to the top', async () => {
+    setChosenQuickActions(['schedules']);
+    const w = mountCard({ name: 'web' });
+    await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
+    expect(w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim())).toEqual(['Schedules']);
+  });
+
+  it('clicking Stop asks to confirm and counts it', async () => {
+    const w = mountCard({ name: 'web' });
+    await w.get('[data-quick-action][aria-label="Stop web"]').trigger('click');
+    expect(w.text()).toContain('Stop Container');
+    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ 'start-stop': 1 });
+  });
+
+  it('clicking Start emits start', async () => {
+    const w = mountCard({ name: 'web', state: 'exited' });
+    await w.get('[data-quick-action][aria-label="Start web"]').trigger('click');
+    expect(w.emitted('start')![0]).toEqual(['abc123']);
+  });
+
+  it('clicking Restart asks to confirm', async () => {
+    const w = mountCard({ name: 'web' });
+    await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
+    expect(w.text()).toContain('Restart Container');
+    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ restart: 1 });
+  });
+
   it('keeps every action in the kebab, with the picker entry', async () => {
     const w = mountCard();
     await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
     const parent = (label: string) => w.findAll('button[aria-haspopup="menu"]').find((el) => el.text().trim() === label)!;
+    // Logs is a top action; Console is below the divider, in Actions.
+    expect(w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim())).toContain('Logs');
     await parent('Actions').trigger('click');
-    expect(w.find('[role="menu"]').text()).toContain('Logs');
+    expect(w.find('[role="menu"]').text()).toContain('Console');
     await parent('Options').trigger('click');
     expect(w.find('[role="menu"]').text()).toContain('Quick actions');
   });

@@ -3,21 +3,23 @@
  * row. Shared by the Folders app and the dashboard widget, which are two
  * iframes on one origin and so read the same localStorage keys.
  *
- * Automatic mode ranks actions by how often this browser ran them. A chosen
- * set replaces the ranking and never moves on its own. Start/Stop, Restart,
- * Remove and the rest of the fixed buttons are not quick actions.
+ * A row shows the top QUICK_ACTION_SLOTS actions as buttons, and the kebab menu
+ * lists the same ones first. Automatic mode ranks actions by how often this
+ * browser ran them. A chosen set replaces the ranking and never moves on its
+ * own. Remove, Pull Update, Adopt, Autostart and WebUI are fixed, not quick.
  */
 import { ref } from 'vue';
 import { safeLocalStorageGetJson, safeLocalStorageSet } from '@/utils/safeStorage';
-import { CONSOLE_ICON, DOWNLOAD_ICON, EDIT_ICON, LOGS_ICON, REFRESH_ICON, SCHEDULE_ICON } from '@/utils/menuIcons';
+import type { KebabMenuItem } from '@/components/KebabMenu.vue';
+import { CONSOLE_ICON, DOWNLOAD_ICON, EDIT_ICON, HALT_ICON, LOGS_ICON, REFRESH_ICON, RESTART_ICON, SCHEDULE_ICON, START_ICON } from '@/utils/menuIcons';
 
 export const QUICK_ACTION_USAGE_KEY = 'docker-folders-action-usage';
 export const QUICK_ACTION_CHOSEN_KEY = 'docker-folders-quick-actions-chosen';
 
-/** Buttons a container row shows beside its fixed Start/Stop slot. */
-export const QUICK_ACTION_SLOTS = 2;
+/** Buttons a container row shows, and menu entries above the divider. */
+export const QUICK_ACTION_SLOTS = 4;
 
-export type QuickActionId = 'edit' | 'logs' | 'console' | 'force-update' | 'check-updates' | 'schedules';
+export type QuickActionId = 'edit' | 'start-stop' | 'logs' | 'restart' | 'console' | 'force-update' | 'check-updates' | 'schedules';
 
 export interface QuickActionMeta {
   id: QuickActionId;
@@ -25,10 +27,15 @@ export interface QuickActionMeta {
   icon: string;
 }
 
-/** Also the tie-break order. With no usage yet this gives Edit, then Logs. */
+/**
+ * Also the tie-break order. With no usage yet this gives Edit, Start/Stop,
+ * Logs, Restart.
+ */
 export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
   { id: 'edit', label: 'Edit', icon: EDIT_ICON },
+  { id: 'start-stop', label: 'Start / Stop', icon: START_ICON },
   { id: 'logs', label: 'Logs', icon: LOGS_ICON },
+  { id: 'restart', label: 'Restart', icon: RESTART_ICON },
   { id: 'console', label: 'Console', icon: CONSOLE_ICON },
   { id: 'force-update', label: 'Force Update', icon: DOWNLOAD_ICON },
   { id: 'check-updates', label: 'Check for Updates', icon: REFRESH_ICON },
@@ -40,24 +47,62 @@ export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
  * live on the Folders tab, so the widget skips them (no backfill: a chosen set
  * never moves).
  */
-export const WIDGET_QUICK_ACTIONS: readonly QuickActionId[] = ['edit', 'logs', 'console'];
+export const WIDGET_QUICK_ACTIONS: readonly QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart', 'console'];
+
+/** Colour of a button or menu entry that means a state change. */
+export type QuickActionTone = 'success' | 'error' | 'primary';
+
+/**
+ * Start/Stop is one action whose face follows the container state. `command`
+ * is what the surface runs: the kebab `action` string.
+ */
+export function startStopFor(state: string): { label: string; icon: string; command: 'start' | 'stop' | 'resume'; tone: QuickActionTone } {
+  if (state === 'paused') return { label: 'Resume', icon: START_ICON, command: 'resume', tone: 'success' };
+  if (state === 'running') return { label: 'Stop', icon: HALT_ICON, command: 'stop', tone: 'error' };
+  return { label: 'Start', icon: START_ICON, command: 'start', tone: 'success' };
+}
+
+/** The command a surface runs for a quick action id. */
+export const quickCommand = (id: QuickActionId, state: string): string => (id === 'start-stop' ? startStopFor(state).command : id);
 
 /** One button on a container row. */
 export interface QuickActionButton {
   id: QuickActionId;
   label: string;
   icon: string;
+  tone?: QuickActionTone;
   /** Set for a plain link, such as Edit on an Unraid template. */
   href?: string;
 }
 
-/** Turn resolved ids into buttons. Edit becomes a link when the container has an edit URL. */
-export function toQuickButtons(ids: readonly QuickActionId[], editUrl?: string): QuickActionButton[] {
+/**
+ * Turn resolved ids into buttons. Edit becomes a link when the container has
+ * an edit URL. Start/Stop takes its label and icon from `state`.
+ */
+export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: string; state?: string } = {}): QuickActionButton[] {
   return ids.map((id) => {
     const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
-    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && editUrl ? { href: editUrl } : {}) };
+    if (id === 'start-stop') {
+      const { label, icon, tone } = startStopFor(ctx.state ?? '');
+      return { id, label, icon, tone };
+    }
+    if (id === 'restart') return { id, label: meta.label, icon: meta.icon, tone: 'primary' };
+    return { id, label: meta.label, icon: meta.icon, ...(id === 'edit' && ctx.editUrl ? { href: ctx.editUrl } : {}) };
   });
 }
+
+/**
+ * Menu entries for the top ids in rank order, then a divider. KebabMenu drops
+ * the divider when nothing else follows it.
+ */
+export function topMenuItems(topIds: readonly QuickActionId[], byId: Partial<Record<QuickActionId, KebabMenuItem>>): KebabMenuItem[] {
+  const items = topIds.map((id) => byId[id]).filter((i): i is KebabMenuItem => !!i);
+  return items.length ? [...items, { divider: true }] : [];
+}
+
+/** Drop entries a top id already lists, so no action shows twice. Entries are matched by `track`. */
+export const withoutTop = (items: KebabMenuItem[], topIds: readonly QuickActionId[]): KebabMenuItem[] =>
+  items.filter((i) => !i.track || !topIds.includes(i.track as QuickActionId));
 
 const KNOWN = new Set<string>(QUICK_ACTIONS.map((a) => a.id));
 const isQuickActionId = (v: unknown): v is QuickActionId => typeof v === 'string' && KNOWN.has(v);
@@ -104,7 +149,7 @@ export function recordQuickAction(id: string): void {
   safeLocalStorageSet(QUICK_ACTION_USAGE_KEY, JSON.stringify(next));
 }
 
-/** Pick the set by hand. Capped at the slot count; an empty set is allowed. */
+/** Pick the set by hand. Capped at the slot count; an empty set is allowed. A stored set of the old two-id shape stays valid. */
 export function setChosenQuickActions(ids: string[]): void {
   chosen.value = [...new Set(ids.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
   safeLocalStorageSet(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(chosen.value));

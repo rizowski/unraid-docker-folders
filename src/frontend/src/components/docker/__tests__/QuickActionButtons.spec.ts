@@ -6,7 +6,7 @@ import { toQuickButtons } from '@/utils/quickActions';
 describe('QuickActionButtons disabled', () => {
   const mountIt = (disabled: boolean) =>
     mount(QuickActionButtons, {
-      props: { items: toQuickButtons(['edit', 'logs'], '/Docker/UpdateContainer?x=web'), containerName: 'web', disabled },
+      props: { items: toQuickButtons(['edit', 'logs'], { editUrl: '/Docker/UpdateContainer?x=web' }), containerName: 'web', disabled },
     });
 
   it('disables buttons and drops the link href', async () => {
