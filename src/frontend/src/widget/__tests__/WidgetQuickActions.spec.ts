@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import WidgetContainerRow from '../WidgetContainerRow.vue';
@@ -8,6 +8,10 @@ import { useDockerStore } from '@/stores/docker';
 import { makeContainer } from '@/test/fixtures';
 import * as display from '@/utils/containerDisplay';
 import { QUICK_ACTION_CHOSEN_KEY, QUICK_ACTION_USAGE_KEY, recordQuickAction } from '@/utils/quickActions';
+
+// Rows share one media query listener; unmounting releases it between tests.
+const mounted: { unmount: () => void }[] = [];
+afterEach(() => mounted.splice(0).forEach((w) => w.unmount()));
 
 function mountRow(overrides = {}, narrow = false, rowProps = {}) {
   window.matchMedia = vi.fn().mockImplementation(() => ({
@@ -34,6 +38,7 @@ function mountRow(overrides = {}, narrow = false, rowProps = {}) {
       ...rowProps,
     },
   });
+  mounted.push(wrapper);
   return { wrapper, docker };
 }
 

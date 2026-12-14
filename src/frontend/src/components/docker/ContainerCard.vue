@@ -528,12 +528,15 @@ function handleConfirm(removeImageToo: boolean) {
   } else if (action === 'restart') {
     recordQuickAction('restart');
     emit('restart', props.container.id);
+  } else if (action === 'remove') {
+    emit('remove', props.container.id, removeImageToo);
+  } else if (action === 'force-update') {
+    emit('pull', pullPayload(true));
+  } else if (action === 'recreate') {
+    // No pull: the newer image is already on disk. Pulling again would fail
+    // for an image built locally.
+    emit('pull', recreatePayload());
   }
-  else if (action === 'remove') emit('remove', props.container.id, removeImageToo);
-  else if (action === 'force-update') emit('pull', pullPayload(true));
-  // No pull: the newer image is already on disk. Pulling again would fail for
-  // an image built locally.
-  else if (action === 'recreate') emit('pull', recreatePayload());
 }
 
 const expanded = ref(false);
@@ -1030,28 +1033,27 @@ const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: ed
 
 // Stop and Restart count once confirmed (handleConfirm), not when picked.
 function trackQuick(id: string) {
-  if (!quickNeedsConfirm(id, props.container.state)) recordQuickAction(id);
+  if (!quickNeedsConfirm(quickCommand(id as QuickActionId, props.container.state))) recordQuickAction(id);
 }
 
 function runQuickAction(id: QuickActionId) {
+  const command = quickCommand(id, props.container.state);
   trackQuick(id);
   if (id === 'edit') {
     // A link button navigates itself; only the compose editor needs a call.
     if (!editUrl.value) emit('edit-compose', composeProject.value);
   } else {
-    void handleMenuAction(quickCommand(id, props.container.state));
+    void handleMenuAction(command);
   }
 }
 
 async function handleMenuAction(action: string) {
-  if (action === 'stop') {
-    confirmAction.value = 'stop';
+  if (quickNeedsConfirm(action)) {
+    confirmAction.value = action;
   } else if (action === 'start') {
     emit('start', props.container.id);
   } else if (action === 'resume') {
     emit('resume', props.container.id);
-  } else if (action === 'restart') {
-    confirmAction.value = 'restart';
   } else if (action === 'remove') {
     confirmAction.value = 'remove';
   } else if (action === 'update') {

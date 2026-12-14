@@ -217,6 +217,7 @@ const narrow = useNarrowFrame();
 const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state }));
 
 function runQuickAction(id: QuickActionId) {
+  // The widget has no confirm dialog, so it counts every press here.
   recordQuickAction(id);
   // An Edit link navigates itself.
   if (id !== 'edit') onSelect(quickCommand(id, props.container.state));

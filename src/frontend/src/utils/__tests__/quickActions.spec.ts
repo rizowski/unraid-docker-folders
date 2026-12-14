@@ -226,10 +226,10 @@ describe('narrow tile and confirms', () => {
   });
 
   it('asks before Stop and Restart only', () => {
-    expect(quickNeedsConfirm('restart', 'running')).toBe(true);
-    expect(quickNeedsConfirm('start-stop', 'running')).toBe(true);
-    expect(quickNeedsConfirm('start-stop', 'exited')).toBe(false);
-    expect(quickNeedsConfirm('start-stop', 'paused')).toBe(false);
-    expect(quickNeedsConfirm('logs', 'running')).toBe(false);
+    expect(quickNeedsConfirm('stop')).toBe(true);
+    expect(quickNeedsConfirm('restart')).toBe(true);
+    expect(quickNeedsConfirm('start')).toBe(false);
+    expect(quickNeedsConfirm('resume')).toBe(false);
+    expect(quickNeedsConfirm('logs')).toBe(false);
   });
 });

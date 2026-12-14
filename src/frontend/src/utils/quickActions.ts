@@ -59,10 +59,11 @@ export const NARROW_QUICK_SLOTS = 2;
 export const visibleQuickIds = (ids: readonly QuickActionId[], narrow: boolean): QuickActionId[] => ids.slice(0, narrow ? NARROW_QUICK_SLOTS : QUICK_ACTION_SLOTS);
 
 /**
- * Stop and Restart ask first. A surface counts their use once the dialog is
- * confirmed, so a cancel does not rank them up.
+ * True for the kebab commands that open a confirm dialog (Stop and Restart).
+ * The card opens its dialog on this same test, and counts the use once the
+ * dialog is confirmed, so a cancel does not rank the action up.
  */
-export const quickNeedsConfirm = (id: string, state: string): boolean => id === 'restart' || (id === 'start-stop' && state === 'running');
+export const quickNeedsConfirm = (command: string): command is 'stop' | 'restart' => command === 'stop' || command === 'restart';
 
 /** Colour of a button or menu entry that means a state change. */
 export type QuickActionTone = 'success' | 'error' | 'primary';
@@ -209,6 +210,7 @@ export function resetQuickActions(): void {
  * The actions to show for one container. `available` holds the ids valid for
  * its state. Chosen mode shows the chosen ones that are valid, in the order
  * chosen. Automatic mode ranks by count, then by QUICK_ACTIONS order.
+ * It never applies the narrow limit; a widget row does that (visibleQuickIds).
  */
 export function resolveQuickActions(available: readonly QuickActionId[]): QuickActionId[] {
   const valid = new Set(available);
