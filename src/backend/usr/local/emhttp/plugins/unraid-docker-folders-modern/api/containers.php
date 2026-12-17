@@ -343,8 +343,13 @@ function handlePost($dockerClient)
         // Clean up folder associations
         require_once dirname(__DIR__) . '/classes/FolderManager.php';
         $folderManager = new FolderManager();
-        $folderManager->removeContainerByName($containerName);
+        $schedulesDeleted = $folderManager->removeContainerByName($containerName);
         WebSocketPublisher::publish('folder', 'updated');
+        if ($schedulesDeleted > 0) {
+          require_once dirname(__DIR__) . '/classes/CronManager.php';
+          CronManager::ensureSchedulerCron();
+          WebSocketPublisher::publish('schedules', 'deleted', ['count' => $schedulesDeleted]);
+        }
 
         // Optionally remove the image
         $data = getRequestData();

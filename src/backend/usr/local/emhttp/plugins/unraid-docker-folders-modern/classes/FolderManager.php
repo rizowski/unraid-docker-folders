@@ -710,12 +710,17 @@ class FolderManager
 
   /**
    * Remove a container from all folders by name.
-   * Called when a container is deleted from Docker.
+   * Called when a container is deleted from Docker. Its schedules go too
+   * (#62), since they could only fail from now on.
+   *
+   * @return int number of schedules deleted; the caller rebuilds the cron
    */
   public function removeContainerByName($containerName)
   {
     $this->db->delete('container_folders', 'container_name = ?', [$containerName]);
     $this->db->delete('unfoldered_order', 'container_name = ?', [$containerName]);
+    require_once __DIR__ . '/ScheduleManager.php';
+    return (new ScheduleManager())->deleteForContainer($containerName);
   }
 
   /**

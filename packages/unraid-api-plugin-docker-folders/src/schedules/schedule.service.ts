@@ -1,3 +1,4 @@
+import { deleteContainerSchedules } from './container-schedules.js';
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -308,6 +309,13 @@ export class ScheduleService {
         });
         this.events.publish('schedules', 'deleted');
         return true;
+    }
+
+    /** Delete every schedule that targets this container name. Returns the count. */
+    deleteForContainer(containerName: string): number {
+        const count = this.db.write((db) => deleteContainerSchedules(db, containerName));
+        if (count > 0) this.events.publish('schedules', 'deleted');
+        return count;
     }
 
     toggle(id: number, enabled: boolean): boolean {

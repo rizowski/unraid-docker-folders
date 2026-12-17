@@ -212,6 +212,26 @@ class ScheduleManager
     return true;
   }
 
+  /**
+   * Delete every schedule that targets a container by name (#62). Container
+   * schedules keep the name in target_id; stack schedules with the same name,
+   * and backup archives on disk, are left alone. History cascades.
+   *
+   * Database only. The caller rebuilds the scheduler cron when this returns
+   * more than zero.
+   */
+  public function deleteForContainer($containerName)
+  {
+    $count = (int) $this->db->fetchValue(
+      "SELECT COUNT(*) FROM schedules WHERE target_type = 'container' AND target_id = ?",
+      [$containerName]
+    );
+    if ($count > 0) {
+      $this->db->delete('schedules', "target_type = 'container' AND target_id = ?", [$containerName]);
+    }
+    return $count;
+  }
+
   public function toggleSchedule($id, $enabled)
   {
     $update = [
