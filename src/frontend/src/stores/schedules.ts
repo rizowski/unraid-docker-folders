@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { Schedule, ScheduleHistoryEntry, BackupEntry, ScheduleRunnerState } from '@/types/schedule';
+import type { OrphanedSchedule, Schedule, ScheduleHistoryEntry, BackupEntry, ScheduleRunnerState } from '@/types/schedule';
 import { useBackend } from '@/backends';
 
 const FETCH_DEBOUNCE_MS = 500;
@@ -8,6 +8,7 @@ const FETCH_DEBOUNCE_MS = 500;
 export const useScheduleStore = defineStore('schedules', () => {
   const schedules = ref<Schedule[]>([]);
   const runner = ref<ScheduleRunnerState | null>(null);
+  const orphans = ref<OrphanedSchedule[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
   let lastFetchTime = 0;
@@ -164,6 +165,32 @@ export const useScheduleStore = defineStore('schedules', () => {
     }
   }
 
+  /**
+   * Container schedules whose container no longer exists. A backend that
+   * cannot reach Docker answers with none, so a failure here leaves the list
+   * empty rather than guessing.
+   */
+  async function fetchOrphans() {
+    try {
+      const { ok, data } = await useBackend().schedules.orphans();
+      orphans.value = ok && data.docker_available ? (data.orphans ?? []) : [];
+    } catch {
+      orphans.value = [];
+    }
+  }
+
+  async function removeOrphans(ids: number[]): Promise<{ success: boolean; error?: string }> {
+    if (ids.length === 0) return { success: true };
+    try {
+      const { ok, error: failure } = await useBackend().schedules.removeOrphans({ ids });
+      if (!ok) return { success: false, error: failure };
+      await Promise.all([fetchSchedules(true), fetchOrphans()]);
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e instanceof Error ? e.message : 'Failed to remove schedules' };
+    }
+  }
+
   async function runScheduleNow(id: number): Promise<{ success: boolean; message?: string }> {
     try {
       const { data: result } = await useBackend().schedules.run(id);
@@ -222,6 +249,9 @@ export const useScheduleStore = defineStore('schedules', () => {
     toggleSchedule,
     bulkSetEnabled,
     bulkDelete,
+    orphans,
+    fetchOrphans,
+    removeOrphans,
     runScheduleNow,
     getHistory,
     getBackups,

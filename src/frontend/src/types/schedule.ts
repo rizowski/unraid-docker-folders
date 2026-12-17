@@ -172,3 +172,16 @@ export const CRON_PRESETS: Record<CronPreset, { label: string; expression: strin
   weekly_custom: { label: 'Weekly on...', expression: null },
   custom: { label: 'Custom cron', expression: null },
 };
+
+/**
+ * A container schedule whose container Docker no longer lists. Stopped
+ * containers are listed, so they never appear here, and neither do stack
+ * schedules.
+ */
+export interface OrphanedSchedule {
+  id: number;
+  name: string;
+  target_id: string;
+  action: ScheduleAction;
+  enabled: boolean;
+}

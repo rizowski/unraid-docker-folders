@@ -56,6 +56,27 @@ export class DockerFoldersScheduleRunner {
 }
 
 @ObjectType()
+export class DockerFoldersOrphanedSchedule {
+    @Field(() => Int) id!: number;
+    @Field(() => String) name!: string;
+    @Field(() => String) targetId!: string;
+    @Field(() => String) action!: string;
+    @Field(() => Boolean) enabled!: boolean;
+}
+
+@ObjectType()
+export class DockerFoldersOrphanedSchedules {
+    @Field(() => Boolean) dockerAvailable!: boolean;
+    @Field(() => [DockerFoldersOrphanedSchedule]) orphans!: DockerFoldersOrphanedSchedule[];
+}
+
+@ObjectType()
+export class DockerFoldersOrphanRemoval {
+    @Field(() => Int) deleted!: number;
+    @Field(() => Int) skipped!: number;
+}
+
+@ObjectType()
 export class DockerFoldersScheduleRun {
     @Field(() => Boolean) success!: boolean;
     @Field(() => Int) scheduleId!: number;

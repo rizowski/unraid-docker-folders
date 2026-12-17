@@ -138,6 +138,8 @@ export const phpBackend: Backend = {
     toggle: (id, body) => post(`${API_BASE}/schedules.php?action=toggle&id=${id}`, body),
     bulkToggle: (body) => post(`${API_BASE}/schedules.php?action=bulk_toggle`, body),
     bulkDelete: (body) => post(`${API_BASE}/schedules.php?action=bulk_delete`, body),
+    orphans: () => request(`${API_BASE}/schedules.php?action=orphans`),
+    removeOrphans: (body) => post(`${API_BASE}/schedules.php?action=remove_orphans`, body),
     run: (id) => post(`${API_BASE}/schedules.php?action=run&id=${id}`),
     history: (id, limit) =>
       request(`${API_BASE}/schedules.php?action=history&id=${id}&limit=${limit}`),

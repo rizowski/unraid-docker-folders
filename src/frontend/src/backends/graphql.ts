@@ -37,6 +37,7 @@ import type {
   Schedule,
   ScheduleHistoryEntry,
   ScheduleRunnerState,
+  OrphanedSchedule,
 } from '@/types/schedule';
 import type {
   ComposeFileVersion,
@@ -740,6 +741,18 @@ const BULK_DELETE_SCHEDULES = `
   }
 `;
 
+const ORPHANED_SCHEDULES = `
+  query DockerFoldersOrphanedSchedules {
+    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled } }
+  }
+`;
+
+const REMOVE_ORPHANED_SCHEDULES = `
+  mutation RemoveDockerFoldersOrphanedSchedules($ids: [Int!]!) {
+    removeDockerFoldersOrphanedSchedules(ids: $ids) { deleted skipped }
+  }
+`;
+
 const RUN_SCHEDULE = `
   mutation RunDockerFoldersSchedule($id: Int!) {
     runDockerFoldersSchedule(id: $id) { success scheduleId status message }
@@ -1350,6 +1363,35 @@ export const graphqlBackend: Backend = {
       mapResult(
         await gql<{ bulkDeleteDockerFoldersSchedules: number }>(BULK_DELETE_SCHEDULES, { ids: body.ids }),
         () => ({}),
+      ),
+
+    orphans: async () =>
+      mapResult(
+        await gql<{
+          dockerFoldersOrphanedSchedules: {
+            dockerAvailable: boolean;
+            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean }[];
+          };
+        }>(ORPHANED_SCHEDULES),
+        (data) => ({
+          docker_available: data.dockerFoldersOrphanedSchedules.dockerAvailable,
+          orphans: data.dockerFoldersOrphanedSchedules.orphans.map((o) => ({
+            id: o.id,
+            name: o.name,
+            target_id: o.targetId,
+            action: o.action as OrphanedSchedule['action'],
+            enabled: o.enabled,
+          })),
+        }),
+      ),
+
+    removeOrphans: async (body) =>
+      mapResult(
+        await gql<{ removeDockerFoldersOrphanedSchedules: { deleted: number; skipped: number } }>(
+          REMOVE_ORPHANED_SCHEDULES,
+          { ids: body.ids },
+        ),
+        (data) => data.removeDockerFoldersOrphanedSchedules,
       ),
 
     run: async (id) =>

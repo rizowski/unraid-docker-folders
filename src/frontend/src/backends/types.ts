@@ -31,6 +31,7 @@ import type {
   Schedule,
   ScheduleHistoryEntry,
   ScheduleRunnerState,
+  OrphanedSchedule,
 } from '@/types/schedule';
 import type {
   ComposeFileVersion,
@@ -203,6 +204,9 @@ export interface Backend {
     toggle(id: number, body: { enabled: boolean }): Promise<BackendResult<ErrorBody>>;
     bulkToggle(body: { updates: { id: number; enabled: boolean }[] }): Promise<BackendResult<ErrorBody>>;
     bulkDelete(body: { ids: number[] }): Promise<BackendResult<ErrorBody>>;
+    /** `docker_available` false means Docker did not answer, and no schedule is reported. */
+    orphans(): Promise<BackendResult<{ docker_available?: boolean; orphans?: OrphanedSchedule[] }>>;
+    removeOrphans(body: { ids: number[] }): Promise<BackendResult<ErrorBody & { deleted?: number; skipped?: number }>>;
     run(id: number): Promise<BackendResult<ErrorBody & { success?: boolean }>>;
     history(id: number, limit: number): Promise<BackendResult<{ history?: ScheduleHistoryEntry[] }>>;
     backups(targetType: string, targetId: string): Promise<BackendResult<{ backups?: BackupEntry[] }>>;

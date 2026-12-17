@@ -145,6 +145,7 @@
     <main class="min-h-[200px]">
       <BackendNotice />
       <ComposeSetupBanner />
+      <OrphanedSchedulesNotice />
       <!-- Pane and content wrap, so on a phone the pane sits above the folders. -->
       <div class="relative flex flex-wrap gap-4 items-start">
         <Transition name="stacks-pane" @before-leave="pinPaneWidth">
@@ -346,6 +347,7 @@ import { initLiveUpdates } from '@/composables/useLiveUpdates';
 import FolderContainer from '@/components/folders/FolderContainer.vue';
 import FolderEditModal from '@/components/folders/FolderEditModal.vue';
 import ComposeSetupBanner from '@/components/compose/ComposeSetupBanner.vue';
+import OrphanedSchedulesNotice from '@/components/schedules/OrphanedSchedulesNotice.vue';
 import BackendNotice from '@/components/BackendNotice.vue';
 import ComposeFileEditor from '@/components/compose/ComposeFileEditor.vue';
 import ComposeProgressModal from '@/components/compose/ComposeProgressModal.vue';

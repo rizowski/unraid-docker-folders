@@ -902,6 +902,16 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `formatSchedule()` (and `redactConfigJson()` in the plugin) replace it with
   `password_set`, and an update that sends it empty keeps the saved one.
   Never return it.
+- `GET /api/schedules.php?action=orphans` and `POST ...?action=remove_orphans`
+  (body `{ids}`) - Container schedules whose container Docker no longer lists
+  (#62). The list comes from `listContainersRaw()`, so a stopped container is
+  never an orphan, and a failed list reports none (`docker_available: false`).
+  Stack schedules are left out, because a stack with no containers is usually
+  `compose down`, not gone. `remove_orphans` checks each id again against a
+  fresh list. Removing a container through the plugin deletes its schedules at
+  once (`FolderManager::removeContainerByName`, `FolderService.forgetContainer`).
+  Plugin twin: `dockerFoldersOrphanedSchedules` and
+  `removeDockerFoldersOrphanedSchedules`.
 - `GET /api/paths.php?scope=host|container&path=<partial>&container=<name>` -
   Lists directories for the backup form's path suggestions. Read only. A host
   listing stays inside `BACKUP_ALLOWED_ROOTS`. A container listing stays inside
