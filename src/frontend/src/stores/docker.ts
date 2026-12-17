@@ -473,16 +473,10 @@ export const useDockerStore = defineStore('docker', () => {
   const stopContainer = (id: string) => runContainerAction('stop', id);
   const restartContainer = (id: string) => runContainerAction('restart', id);
   const removeContainer = (id: string, removeImage = false, deleteSchedules = false) =>
-    runContainerAction(
-      'remove',
-      id,
-      removeImage || deleteSchedules
-        ? {
-            ...(removeImage ? { remove_image: true as const } : {}),
-            ...(deleteSchedules ? { delete_schedules: true as const } : {}),
-          }
-        : undefined,
-    );
+    runContainerAction('remove', id, {
+      ...(removeImage && { remove_image: true as const }),
+      ...(deleteSchedules && { delete_schedules: true as const }),
+    });
 
   async function toggleAutostart(name: string, enabled: boolean, delay?: number): Promise<boolean> {
     try {

@@ -466,11 +466,10 @@ export class ScheduleService {
         );
 
         // A container that is not in a successful Docker list can only fail
-        // the action every slot, until the sweep switches the schedule off.
-        // Record a quiet skip instead (#62). A failed list runs the action,
-        // which reports its own error.
-        // When Docker did not answer, a failure is Docker's, not the
-        // schedule's, and does not count toward the streak, as in PHP.
+        // the action every slot, until the sweep switches the schedule off,
+        // so record a quiet skip instead (#62). When Docker did not answer,
+        // the action runs and reports its own error, but that failure is
+        // Docker's, not the schedule's, and does not count toward the streak.
         const names = await this.liveNames();
         const dockerAnswered = names !== null;
         if (schedule.target_type === 'container' && names != null && !names.has(schedule.target_id)) {
@@ -507,27 +506,21 @@ export class ScheduleService {
             const row = db.prepare('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?').get(id) as
                 | { enabled: number; consecutive_failures: number }
                 | undefined;
-            const counted = status !== 'error' || dockerAnswered;
-            const previous = Number(row?.consecutive_failures ?? 0);
-            const streak = !counted ? previous : status === 'error' ? previous + 1 : 0;
-            const switchOff = counted && status === 'error' && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
+            const counted = status === 'error' && dockerAnswered;
+            let streak = Number(row?.consecutive_failures ?? 0);
+            if (status === 'success') streak = 0;
+            else if (counted) streak += 1;
+            const switchOff = counted && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
             db.prepare(
                 `UPDATE schedules SET last_run_at = ?, last_run_status = ?, last_run_message = ?,
-                    next_run_at = ?, updated_at = ?, consecutive_failures = ?,
-                    enabled = CASE WHEN ? THEN 0 ELSE enabled END,
-                    disabled_reason = CASE WHEN ? THEN ? ELSE disabled_reason END WHERE id = ?`
-            ).run(
-                startedAt,
-                status,
-                outcome.message,
-                computeNextRun(schedule.cron_expression, now),
-                now,
-                streak,
-                switchOff ? 1 : 0,
-                switchOff ? 1 : 0,
-                DISABLED_REPEATED_FAILURES,
-                id
-            );
+                    next_run_at = ?, updated_at = ?, consecutive_failures = ? WHERE id = ?`
+            ).run(startedAt, status, outcome.message, computeNextRun(schedule.cron_expression, now), now, streak, id);
+            if (switchOff) {
+                db.prepare('UPDATE schedules SET enabled = 0, disabled_reason = ? WHERE id = ?').run(
+                    DISABLED_REPEATED_FAILURES,
+                    id
+                );
+            }
             // PHP prunes only on the path where the action returned. When it
             // threw, the catch block records the failure and stops there.
             if (!threw) pruneHistory(db, id);
@@ -613,14 +606,7 @@ export class ScheduleService {
             db.prepare(
                 "INSERT INTO schedule_history (schedule_id, started_at, finished_at, status, message) VALUES (?, ?, ?, 'skipped', ?)"
             ).run(schedule.id, now, now, message);
-            // From now, never from the stale next_run_at. Advancing from the
-            // missed slot lands on another past time, which is skipped again on
-            // the next tick, writing a history row every minute forever.
-            db.prepare(
-                `UPDATE schedules SET last_run_at = ?, last_run_status = 'skipped', last_run_message = ?,
-                    next_run_at = ?, updated_at = ? WHERE id = ?`
-            ).run(now, message, computeNextRun(schedule.cron_expression, now), now, schedule.id);
-            pruneHistory(db, schedule.id);
+            recordSkip(db, schedule, message, now, now);
         });
 
         return { success: true, schedule_id: schedule.id, status: 'skipped', message, late_by: lateBy, ...aboutOf(schedule) };
@@ -651,17 +637,12 @@ export class ScheduleService {
         const message = `Container '${schedule.target_id}' is missing`;
         this.db.write((db) => {
             const now = nowSeconds();
-            db.prepare('UPDATE schedule_history SET finished_at = ?, status = ?, message = ? WHERE id = ?').run(
+            db.prepare("UPDATE schedule_history SET finished_at = ?, status = 'skipped', message = ? WHERE id = ?").run(
                 now,
-                'skipped',
                 message,
                 historyId
             );
-            db.prepare(
-                `UPDATE schedules SET last_run_at = ?, last_run_status = 'skipped', last_run_message = ?,
-                    next_run_at = ?, updated_at = ? WHERE id = ?`
-            ).run(startedAt, message, computeNextRun(schedule.cron_expression, now), now, id);
-            pruneHistory(db, id);
+            recordSkip(db, schedule, message, startedAt, now);
         });
         return { success: true, schedule_id: id, status: 'skipped', message, silent: true, ...about };
     }
@@ -700,26 +681,39 @@ function readRow(db: DatabaseSync, id: number): ScheduleRow | null {
 
 /** Answers whether the row existed. Enabling moves next_run_at forward. */
 function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number): boolean {
-    const row = db.prepare('SELECT enabled, cron_expression FROM schedules WHERE id = ?').get(id) as
-        | { enabled: number; cron_expression: string }
+    const row = db.prepare('SELECT cron_expression FROM schedules WHERE id = ?').get(id) as
+        | { cron_expression: string }
         | undefined;
     if (row === undefined) return false;
 
     // A real change also clears what the plugin switched off (#62) and the
     // failure streak. Setting the value a schedule already has keeps them,
-    // as `ScheduleManager::enabledUpdate` does.
-    const update: Record<string, number | null> = { enabled: enabled ? 1 : 0, updated_at: now };
-    if (enabled) update.next_run_at = computeNextRun(row.cron_expression, now);
-    if (Number(row.enabled) !== update.enabled) {
-        update.disabled_reason = null;
-        update.consecutive_failures = 0;
-    }
-    const columns = Object.keys(update);
-    db.prepare(`UPDATE schedules SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(
-        ...columns.map((c) => update[c]),
-        id
-    );
+    // as `ScheduleManager::enabledUpdate` does. Switching on moves the
+    // schedule to its next slot.
+    const value = enabled ? 1 : 0;
+    db.prepare(
+        `UPDATE schedules SET
+            disabled_reason = CASE WHEN enabled != ? THEN NULL ELSE disabled_reason END,
+            consecutive_failures = CASE WHEN enabled != ? THEN 0 ELSE consecutive_failures END,
+            enabled = ?, updated_at = ?, next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
+         WHERE id = ?`
+    ).run(value, value, value, now, value, computeNextRun(row.cron_expression, now), id);
     return true;
+}
+
+/**
+ * The schedule row's side of a skipped run, shared by a late slot and a
+ * missing container. The next slot comes from now, never from the stale
+ * next_run_at: advancing from the missed slot lands on another past time,
+ * which is skipped again on the next tick, writing a history row every
+ * minute forever.
+ */
+function recordSkip(db: DatabaseSync, schedule: ScheduleRow, message: string, lastRunAt: number, now: number): void {
+    db.prepare(
+        `UPDATE schedules SET last_run_at = ?, last_run_status = 'skipped', last_run_message = ?,
+            next_run_at = ?, updated_at = ? WHERE id = ?`
+    ).run(lastRunAt, message, computeNextRun(schedule.cron_expression, now), now, schedule.id);
+    pruneHistory(db, schedule.id);
 }
 
 function pruneHistory(db: DatabaseSync, scheduleId: number): void {

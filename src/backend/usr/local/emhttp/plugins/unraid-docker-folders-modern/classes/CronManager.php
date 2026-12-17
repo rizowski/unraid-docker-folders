@@ -54,6 +54,9 @@ class CronManager
 
     // A schedule switched off because its container is gone still needs the
     // runner: the orphan sweep that turns it back on runs from it (#62).
+    // ScheduleManager::DISABLED_CONTAINER_MISSING, spelled out so this file
+    // (restore-cron.php, the watchdog, settings) need not load ScheduleManager
+    // and the Docker and backup classes it pulls in.
     $count = $db->fetchValue(
       "SELECT COUNT(*) FROM schedules WHERE enabled = 1 OR disabled_reason = 'container_missing'"
     );

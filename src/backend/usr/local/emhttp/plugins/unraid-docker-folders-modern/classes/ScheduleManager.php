@@ -312,13 +312,8 @@ class ScheduleManager
    */
   public function handleRemovedContainer($containerName, $deleteSchedules)
   {
-    if ($deleteSchedules) {
-      $count = $this->deleteForContainer($containerName);
-      self::announceDeleted($count);
-    } else {
-      $count = $this->disableForContainer($containerName);
-      self::announceUpdated($count);
-    }
+    $count = $deleteSchedules ? $this->deleteForContainer($containerName) : $this->disableForContainer($containerName);
+    self::announce($count, $deleteSchedules ? 'deleted' : 'updated');
     return $count;
   }
 
@@ -644,18 +639,7 @@ class ScheduleManager
       'message' => $message,
     ]);
 
-    // Computed from now(), never from the stale next_run_at. Advancing from
-    // the missed slot would land on another past time, which would be skipped
-    // again on the next tick, writing a history row every minute forever.
-    $this->db->update('schedules', [
-      'last_run_at' => $now,
-      'last_run_status' => 'skipped',
-      'last_run_message' => $message,
-      'next_run_at' => self::computeNextRun($schedule['cron_expression'], $now),
-      'updated_at' => $now,
-    ], 'id = ?', [$id]);
-
-    $this->pruneHistory($id);
+    $this->recordSkip($schedule, $id, $message, $now, $now);
 
     return [
       'success' => true,
@@ -668,6 +652,25 @@ class ScheduleManager
       'target_id' => $schedule['target_id'],
       'action' => $schedule['action'],
     ];
+  }
+
+  /**
+   * The schedule row's side of a skipped run, shared by a late slot and a
+   * missing container. Computed from now, never from the stale next_run_at.
+   * Advancing from the missed slot would land on another past time, which
+   * would be skipped again on the next tick, writing a history row every
+   * minute forever.
+   */
+  private function recordSkip(array $schedule, $id, $message, $lastRunAt, $now)
+  {
+    $this->db->update('schedules', [
+      'last_run_at' => $lastRunAt,
+      'last_run_status' => 'skipped',
+      'last_run_message' => $message,
+      'next_run_at' => self::computeNextRun($schedule['cron_expression'], $now),
+      'updated_at' => $now,
+    ], 'id = ?', [$id]);
+    $this->pruneHistory($id);
   }
 
   public function executeSchedule($id)
@@ -738,7 +741,8 @@ class ScheduleManager
       // the action, every slot, until the sweep switches the schedule off.
       // Record a quiet skip instead (#62). A failed list falls through to
       // the action, which reports its own error as before.
-      $names = $this->liveNames();
+      require_once __DIR__ . '/ScheduleOrphans.php';
+      $names = ScheduleOrphans::liveNames($this->lister);
       $dockerAnswered = $names !== null;
       if (self::targetMissingFrom($schedule, $names)) {
         return $this->finishMissingSkip($schedule, $id, $historyId, $startedAt, $about);
@@ -817,12 +821,6 @@ class ScheduleManager
     }
   }
 
-  /** The names Docker lists, or null when it did not answer. */
-  private function liveNames()
-  {
-    require_once __DIR__ . '/ScheduleOrphans.php';
-    return ScheduleOrphans::namesFrom($this->lister ? ($this->lister)() : (new DockerClient())->listContainersRaw());
-  }
 
   /** True only when a successful Docker list shows a container schedule's target gone. */
   private static function targetMissingFrom(array $schedule, $names)
@@ -846,14 +844,7 @@ class ScheduleManager
       'status' => 'skipped',
       'message' => $message,
     ], 'id = ?', [$historyId]);
-    $this->db->update('schedules', [
-      'last_run_at' => $startedAt,
-      'last_run_status' => 'skipped',
-      'last_run_message' => $message,
-      'next_run_at' => self::computeNextRun($schedule['cron_expression'], $now),
-      'updated_at' => $now,
-    ], 'id = ?', [$id]);
-    $this->pruneHistory($id);
+    $this->recordSkip($schedule, $id, $message, $startedAt, $now);
 
     return ['success' => true, 'schedule_id' => $id, 'status' => 'skipped', 'message' => $message, 'silent' => true] + $about;
   }

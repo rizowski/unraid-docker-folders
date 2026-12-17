@@ -24,9 +24,9 @@ export function handleRemovedContainerSchedules(
         ? db.prepare("DELETE FROM schedules WHERE target_type = 'container' AND target_id = ?").run(containerName)
         : db
               .prepare(
-                  `UPDATE schedules SET enabled = 0, disabled_reason = '${DISABLED_CONTAINER_MISSING}', updated_at = ?
+                  `UPDATE schedules SET enabled = 0, disabled_reason = ?, updated_at = ?
                    WHERE target_type = 'container' AND target_id = ? AND enabled = 1`
               )
-              .run(nowSeconds(), containerName);
+              .run(DISABLED_CONTAINER_MISSING, nowSeconds(), containerName);
     return Number(result.changes);
 }

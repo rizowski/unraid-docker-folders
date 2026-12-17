@@ -141,13 +141,13 @@ class ScheduleOrphans
         throw $e;
       }
     }
-    $byId = [];
-    foreach ($rows as $r) {
-      $byId[(int) $r['id']] = $r;
-    }
+    $pick = static function (array $ids) use ($rows) {
+      return array_values(array_filter($rows, static function ($r) use ($ids) {
+        return in_array((int) $r['id'], $ids, true);
+      }));
+    };
     $enabled = [];
-    foreach ($plan['enable'] as $id) {
-      $row = $byId[$id];
+    foreach ($pick($plan['enable']) as $row) {
       // The UPDATE matches the reason and the target, so a schedule the user
       // switched off or moved since the row was read is left alone. Turning
       // back on starts from now: no catch-up run for the time it was off.
@@ -161,8 +161,8 @@ class ScheduleOrphans
           'next_run_at' => ScheduleManager::computeNextRun($row['cron_expression'], $now),
           'updated_at' => $now,
         ],
-        "id = ? AND target_type = 'container' AND target_id = ? AND disabled_reason = 'container_missing'",
-        [$id, (string) $row['target_id']]
+        "id = ? AND target_type = 'container' AND target_id = ? AND disabled_reason = ?",
+        [(int) $row['id'], (string) $row['target_id'], ScheduleManager::DISABLED_CONTAINER_MISSING]
       );
       if ($changed > 0) {
         $enabled[] = $row;
@@ -170,10 +170,7 @@ class ScheduleOrphans
     }
     $disabled = [];
     if (!empty($plan['disable'])) {
-      $doomed = array_values(array_filter($rows, static function ($r) use ($plan) {
-        return in_array((int) $r['id'], $plan['disable'], true);
-      }));
-      foreach (self::find($doomed, self::liveNames($lister)) as $row) {
+      foreach (self::find($pick($plan['disable']), self::liveNames($lister)) as $row) {
         // Only a schedule that is enabled right now, on the same target.
         $changed = $db->update(
           'schedules',
@@ -230,12 +227,11 @@ class ScheduleOrphans
       @touch(self::STATE_PATH);
       $result = self::sweep($now);
       ScheduleManager::announceUpdated(count($result['disabled']) + count($result['enabled']));
-      foreach ($result['disabled'] as $row) {
-        $n = self::disabledNotice($row);
-        sendUnraidNotification($n['subject'], $n['description'], 'normal');
-      }
-      foreach ($result['enabled'] as $row) {
-        $n = self::enabledNotice($row);
+      $notices = array_merge(
+        array_map([self::class, 'disabledNotice'], $result['disabled']),
+        array_map([self::class, 'enabledNotice'], $result['enabled'])
+      );
+      foreach ($notices as $n) {
         sendUnraidNotification($n['subject'], $n['description'], 'normal');
       }
     });
@@ -286,8 +282,12 @@ class ScheduleOrphans
     }));
   }
 
-  /** The live list of container names, or null when Docker did not answer. */
-  private static function liveNames($lister)
+  /**
+   * The live list of container names, or null when Docker did not answer.
+   *
+   * @param callable|null $lister returns the raw Docker list or null; tests inject it
+   */
+  public static function liveNames($lister = null)
   {
     $raw = $lister ? $lister() : (new DockerClient())->listContainersRaw();
     return self::namesFrom($raw);

@@ -310,7 +310,7 @@
       :confirm-label="confirmModalConfig.label"
       :variant="confirmModalConfig.variant"
       :checkbox-label="confirmAction === 'remove' ? `Also delete the image (${container.image})` : undefined"
-      :second-checkbox-label="confirmAction === 'remove' && scheduleCount > 0 ? `Also delete ${scheduleCount} ${scheduleCount === 1 ? 'schedule' : 'schedules'}` : undefined"
+:second-checkbox-label="confirmAction === 'remove' ? deleteSchedulesLabel : undefined"
       @confirm="handleConfirm"
       @cancel="confirmAction = null"
     />
@@ -435,10 +435,12 @@ async function handleToggleAutostart() {
 }
 
 const scheduleStore = useScheduleStore();
-/** Schedules that target this container, so Remove can offer to delete them. */
-const scheduleCount = computed(
-  () => scheduleStore.schedules.filter((s) => s.target_type === 'container' && s.target_id === props.container.name).length,
-);
+/** Remove offers to delete the container's schedules, when it has any. */
+const deleteSchedulesLabel = computed(() => {
+  const count = scheduleStore.schedulesForTarget('container', props.container.name).length;
+  if (count === 0) return undefined;
+  return `Also delete ${count} ${count === 1 ? 'schedule' : 'schedules'}`;
+});
 
 const confirmAction = ref<'stop' | 'restart' | 'remove' | 'force-update' | 'recreate' | null>(null);
 const showDelayModal = ref(false);
@@ -530,7 +532,7 @@ function recreatePayload(): PullRequest {
   return { image, name, managed, id, recreateOnly: true };
 }
 
-function handleConfirm(removeImageToo: boolean, deleteSchedulesToo = false) {
+function handleConfirm(removeImageToo: boolean, deleteSchedulesToo: boolean) {
   const action = confirmAction.value;
   confirmAction.value = null;
   if (action === 'stop') emit('stop', props.container.id);
