@@ -95,12 +95,10 @@ class ScheduleOrphans
     return $plan;
   }
 
-  /** The setting that lets a returning container turn its schedules back on. */
-  const REENABLE_SETTING = 'schedules_reenable_on_return';
-
+  /** Whether a returning container turns its schedules back on. */
   public static function reenableOnReturn()
   {
-    return Database::getInstance()->fetchValue('SELECT value FROM settings WHERE key = ?', [self::REENABLE_SETTING]) === '1';
+    return Database::getInstance()->fetchValue('SELECT value FROM settings WHERE key = ?', ['schedules_reenable_on_return']) === '1';
   }
 
   public static function disabledNotice($row, $reenable = false)
@@ -108,8 +106,17 @@ class ScheduleOrphans
     return [
       'subject' => 'Schedule disabled',
       'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. "
-        . ($reenable ? 'It turns back on if the container returns.' : 'It stays disabled until you turn it back on.'),
+        . self::disabledTail($reenable, false),
     ];
+  }
+
+  /** The last sentence of a disable notice, which follows the setting. */
+  private static function disabledTail($reenable, $plural)
+  {
+    if ($reenable) {
+      return $plural ? 'They turn back on if the container returns.' : 'It turns back on if the container returns.';
+    }
+    return $plural ? 'They stay disabled until you turn them back on.' : 'It stays disabled until you turn it back on.';
   }
 
   /**
@@ -135,7 +142,7 @@ class ScheduleOrphans
       $notices[] = [
         'subject' => 'Schedules disabled',
         'description' => count($disabled) . ' schedules were disabled because their container no longer exists: ' . $list($disabled) . '. '
-          . ($reenable ? 'They turn back on if the container returns.' : 'They stay disabled until you turn them back on.'),
+          . self::disabledTail($reenable, true),
       ];
     }
     if (count($enabled) === 1) {
@@ -164,11 +171,13 @@ class ScheduleOrphans
    * sweep resets it).
    *
    * @param callable|null $lister returns the raw Docker list or null
-   * @return array{disabled: array[], enabled: array[]} the schedule rows changed
+   * @return array{disabled: array[], enabled: array[], reenable: bool} the
+   *         schedule rows changed, and the setting the plan used, so the
+   *         notices match it
    */
   public static function sweep($now, $lister = null)
   {
-    $none = ['disabled' => [], 'enabled' => []];
+    $none = ['disabled' => [], 'enabled' => [], 'reenable' => false];
     $names = self::liveNames($lister);
     if ($names === null) {
       return $none;
@@ -177,7 +186,8 @@ class ScheduleOrphans
     $rows = $db->fetchAll(
       "SELECT id, name, target_type, target_id, cron_expression, enabled, disabled_reason, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
     );
-    $plan = self::planSweep($now, $rows, $names, self::reenableOnReturn());
+    $reenable = self::reenableOnReturn();
+    $plan = self::planSweep($now, $rows, $names, $reenable);
     if (!empty($plan['updates'])) {
       // One transaction, so a sweep with many orphans syncs to flash once.
       $db->beginTransaction();
@@ -233,7 +243,7 @@ class ScheduleOrphans
         }
       }
     }
-    return ['disabled' => $disabled, 'enabled' => $enabled];
+    return ['disabled' => $disabled, 'enabled' => $enabled, 'reenable' => $reenable];
   }
 
   /**
@@ -277,8 +287,7 @@ class ScheduleOrphans
       @touch(self::STATE_PATH);
       $result = self::sweep($now);
       ScheduleManager::announceUpdated(count($result['disabled']) + count($result['enabled']));
-      $reenable = self::reenableOnReturn();
-      foreach (self::sweepNotices($result['disabled'], $result['enabled'], $reenable) as $n) {
+      foreach (self::sweepNotices($result['disabled'], $result['enabled'], $result['reenable']) as $n) {
         sendUnraidNotification($n['subject'], $n['description'], 'normal');
       }
     });

@@ -385,21 +385,4 @@ describe('settings store – schedulesReenableOnReturn', () => {
     await store.fetchSettings();
     expect(store.schedulesReenableOnReturn).toBe(true);
   });
-
-  it('setSchedulesReenableOnReturn saves the key as 0 or 1', async () => {
-    mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) } as Response);
-    const store = useSettingsStore();
-    await store.setSchedulesReenableOnReturn(true);
-
-    expect(store.schedulesReenableOnReturn).toBe(true);
-    const body = String(mockApiFetch.mock.calls[0][1]?.body ?? '');
-    expect(decodeURIComponent(body)).toContain('"key":"schedules_reenable_on_return","value":"1"');
-  });
-
-  it('goes back to the saved value when the save fails', async () => {
-    mockApiFetch.mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'no' }) } as Response);
-    const store = useSettingsStore();
-    await store.setSchedulesReenableOnReturn(true);
-    expect(store.schedulesReenableOnReturn).toBe(false);
-  });
 });

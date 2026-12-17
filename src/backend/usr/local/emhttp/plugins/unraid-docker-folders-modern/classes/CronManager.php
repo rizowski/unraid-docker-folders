@@ -60,9 +60,8 @@ class CronManager
     // and ScheduleOrphans and the Docker and backup classes they pull in.
     $reenable = $db->fetchValue('SELECT value FROM settings WHERE key = ?', ['schedules_reenable_on_return']) === '1';
     $count = $db->fetchValue(
-      $reenable
-        ? "SELECT COUNT(*) FROM schedules WHERE enabled = 1 OR disabled_reason = 'container_missing'"
-        : 'SELECT COUNT(*) FROM schedules WHERE enabled = 1'
+      'SELECT COUNT(*) FROM schedules WHERE enabled = 1'
+        . ($reenable ? " OR disabled_reason = 'container_missing'" : '')
     );
     $mode = $db->fetchValue('SELECT value FROM settings WHERE key = ?', ['backend_mode']);
 

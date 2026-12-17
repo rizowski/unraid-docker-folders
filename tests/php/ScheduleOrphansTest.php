@@ -300,7 +300,7 @@ final class ScheduleOrphansTest extends TestCase
 
         $r = $this->sweepAt(2000000, null);
 
-        $this->assertSame(['disabled' => [], 'enabled' => []], $r);
+        $this->assertSame(['disabled' => [], 'enabled' => [], 'reenable' => false], $r);
         $this->assertSame($before, [$this->row($gone), $this->row($off)]);
     }
 

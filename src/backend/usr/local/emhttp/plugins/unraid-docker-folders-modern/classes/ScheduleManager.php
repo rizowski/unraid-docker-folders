@@ -761,7 +761,7 @@ class ScheduleManager
       $this->pruneHistory($id);
 
       return ['success' => $result['success'], 'schedule_id' => $id, 'status' => $status, 'message' => $message]
-        + self::switchedOffFlag($switchedOff) + $about;
+        + ($switchedOff ? ['switched_off' => true] : []) + $about;
     } catch (Exception $e) {
       $this->db->update('schedule_history', [
         'finished_at' => time(),
@@ -771,7 +771,7 @@ class ScheduleManager
       $switchedOff = $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt);
 
       return ['success' => false, 'schedule_id' => $id, 'status' => 'error', 'message' => $e->getMessage()]
-        + self::switchedOffFlag($switchedOff) + $about;
+        + ($switchedOff ? ['switched_off' => true] : []) + $about;
     }
   }
 
@@ -822,12 +822,6 @@ class ScheduleManager
       );
     }
     return $disabled;
-  }
-
-  /** The `switched_off` key of a run result, present only when true. */
-  private static function switchedOffFlag($switchedOff)
-  {
-    return $switchedOff ? ['switched_off' => true] : [];
   }
 
 

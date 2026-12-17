@@ -109,14 +109,12 @@ export function planOrphanSweep(
     return plan;
 }
 
-/** The setting that lets a returning container turn its schedules back on. */
-export const REENABLE_SETTING = 'schedules_reenable_on_return';
-
-/** Text of the notice for a schedule the sweep switched off. */
-export function disabledNoticeText(name: string, targetId: string, reenable: boolean): string {
-    return `Schedule '${name}' was disabled because container '${targetId}' no longer exists. ${
-        reenable ? 'It turns back on if the container returns.' : 'It stays disabled until you turn it back on.'
-    }`;
+/** The last sentence of a disable notice, which follows the setting. */
+function disabledTail(reenable: boolean, plural: boolean): string {
+    if (reenable) {
+        return plural ? 'They turn back on if the container returns.' : 'It turns back on if the container returns.';
+    }
+    return plural ? 'They stay disabled until you turn them back on.' : 'It stays disabled until you turn it back on.';
 }
 
 /**
@@ -135,14 +133,12 @@ export function sweepNotices(
     if (disabled.length === 1) {
         notices.push({
             subject: 'Schedule disabled',
-            description: disabledNoticeText(disabled[0]!.name, disabled[0]!.target_id, reenable),
+            description: `Schedule '${disabled[0]!.name}' was disabled because container '${disabled[0]!.target_id}' no longer exists. ${disabledTail(reenable, false)}`,
         });
     } else if (disabled.length > 1) {
         notices.push({
             subject: 'Schedules disabled',
-            description: `${disabled.length} schedules were disabled because their container no longer exists: ${list(disabled)}. ${
-                reenable ? 'They turn back on if the container returns.' : 'They stay disabled until you turn them back on.'
-            }`,
+            description: `${disabled.length} schedules were disabled because their container no longer exists: ${list(disabled)}. ${disabledTail(reenable, true)}`,
         });
     }
     if (enabled.length === 1) {
@@ -246,7 +242,7 @@ export class ScheduleOrphanService {
 
     private reenableOnReturn(): boolean {
         const row = this.db.read(
-            (db) => db.prepare('SELECT value FROM settings WHERE key = ?').get(REENABLE_SETTING) as { value: string } | undefined
+            (db) => db.prepare('SELECT value FROM settings WHERE key = ?').get('schedules_reenable_on_return') as { value: string } | undefined
         );
         return row?.value === '1';
     }
