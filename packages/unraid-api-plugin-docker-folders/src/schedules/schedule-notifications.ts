@@ -59,6 +59,8 @@ export interface ScheduleRunOutcome extends ScheduleAbout {
     status: string;
     message: string;
     late_by?: number;
+    /** A skip nobody needs told about, such as a run that found its container gone. */
+    silent?: boolean;
 }
 
 /**
@@ -71,6 +73,8 @@ export function notifyScheduleResult(result: ScheduleRunOutcome): void {
     // own result in the UI, and so does the 'started' placeholder a detached
     // update run leaves behind while it is still going — never notify on it.
     if (result.status === 'busy' || result.status === 'started') return;
+    // A skip the runner marked quiet: nobody needs a notice for every slot.
+    if (result.silent) return;
     // A skip succeeded at doing nothing, so it has to be tested before the
     // success check below or it would never be reported at all.
     if (result.status === 'skipped') {

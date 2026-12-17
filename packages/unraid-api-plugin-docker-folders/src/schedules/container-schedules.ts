@@ -1,17 +1,32 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { nowSeconds } from '../util/time.js';
+import { DISABLED_CONTAINER_MISSING } from './schedule.service.js';
+
 /**
- * Delete every schedule that targets a container by name. Mirrors
- * `ScheduleManager::deleteForContainer`.
+ * What the Remove button does to a container's schedules (#62): delete them
+ * when the user asked, otherwise switch the enabled ones off with
+ * `disabled_reason = 'container_missing'`, so they turn back on if the
+ * container is added again. Removal is confirmed, so there is no wait.
+ * Mirrors `ScheduleManager::handleRemovedContainer`.
  *
  * `target_id` holds the container name for `target_type = 'container'`. A
- * stack schedule that happens to share the name is not touched, and neither
- * are backup archives on disk. History goes with the schedule (cascade).
- * Returns the number of schedules deleted.
+ * stack schedule that shares the name is not touched, a schedule the user
+ * switched off stays as it is, and backup archives on disk are left alone.
+ * Deleting takes the history with it (cascade). Returns the rows changed.
  */
-export function deleteContainerSchedules(db: DatabaseSync, containerName: string): number {
-    const result = db
-        .prepare("DELETE FROM schedules WHERE target_type = 'container' AND target_id = ?")
-        .run(containerName);
+export function handleRemovedContainerSchedules(
+    db: DatabaseSync,
+    containerName: string,
+    deleteSchedules: boolean
+): number {
+    const result = deleteSchedules
+        ? db.prepare("DELETE FROM schedules WHERE target_type = 'container' AND target_id = ?").run(containerName)
+        : db
+              .prepare(
+                  `UPDATE schedules SET enabled = 0, disabled_reason = '${DISABLED_CONTAINER_MISSING}', updated_at = ?
+                   WHERE target_type = 'container' AND target_id = ? AND enabled = 1`
+              )
+              .run(nowSeconds(), containerName);
     return Number(result.changes);
 }

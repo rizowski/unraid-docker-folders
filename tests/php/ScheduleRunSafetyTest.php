@@ -1,0 +1,225 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/ScheduleManager.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/CronManager.php';
+
+error_reporting(E_ALL);
+ini_set('display_errors', '1');
+
+use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\Test;
+
+/** The run-time safety nets (#62): a quiet skip for a missing container and the failure streak. */
+final class ScheduleRunSafetyTest extends TestCase
+{
+    private const MIGRATIONS_DIR = __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/migrations';
+
+    private Database $db;
+    /** @var array[] */
+    private array $notices = [];
+
+    protected function setUp(): void
+    {
+        $ref = new ReflectionClass(Database::class);
+        $this->db = $ref->newInstanceWithoutConstructor();
+        $sqlite = new SQLite3(':memory:');
+        $sqlite->exec('PRAGMA foreign_keys = ON');
+        $prop = $ref->getProperty('db');
+        $prop->setAccessible(true);
+        $prop->setValue($this->db, $sqlite);
+        $files = glob(self::MIGRATIONS_DIR . '/*.sql');
+        sort($files);
+        foreach ($files as $file) {
+            $this->db->exec(file_get_contents($file));
+        }
+        $instance = $ref->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, $this->db);
+
+        $this->notices = [];
+        ScheduleManager::$notifier = function ($subject, $description) {
+            $this->notices[] = [$subject, $description];
+        };
+    }
+
+    protected function tearDown(): void
+    {
+        ScheduleManager::$notifier = null;
+        $instance = (new ReflectionClass(Database::class))->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, null);
+    }
+
+    private function schedule(string $target = 'test-app', array $extra = []): int
+    {
+        return (int) $this->db->insert('schedules', $extra + [
+            'name' => 'nightly',
+            'target_type' => 'container',
+            'target_id' => $target,
+            'action' => 'restart',
+            'cron_expression' => '0 3 * * *',
+            'enabled' => 1,
+            'next_run_at' => 1000,
+            'created_at' => 0,
+            'updated_at' => 0,
+        ]);
+    }
+
+    private function row(int $id): array
+    {
+        return $this->db->fetchOne('SELECT * FROM schedules WHERE id = ?', [$id]);
+    }
+
+    /** A manager whose action returns the next scripted outcome and whose Docker lists $names. */
+    private function manager(array $outcomes, ?array $names = ['test-app']): ScheduleManager
+    {
+        $lister = static fn() => $names === null ? null : array_map(static fn($n) => ['Id' => md5($n), 'Names' => ['/' . $n]], $names);
+        return new class ($lister, $outcomes) extends ScheduleManager {
+            public array $outcomes;
+            public function __construct($lister, array $outcomes)
+            {
+                parent::__construct($lister);
+                $this->outcomes = $outcomes;
+            }
+            protected function dispatchAction($schedule)
+            {
+                $next = array_shift($this->outcomes);
+                if ($next instanceof Exception) {
+                    throw $next;
+                }
+                return ['success' => $next, 'message' => $next ? 'ok' : 'boom'];
+            }
+        };
+    }
+
+    #[Test]
+    public function aRunForAMissingContainerIsSkippedQuietlyAndKeepsTheStreak(): void
+    {
+        $id = $this->schedule('test-app', ['consecutive_failures' => 2]);
+
+        $result = $this->manager([true], ['nginx'])->executeSchedule($id);
+
+        $this->assertSame('skipped', $result['status']);
+        $this->assertTrue($result['silent']);
+        $s = $this->row($id);
+        $this->assertSame('skipped', $s['last_run_status']);
+        $this->assertSame("Container 'test-app' is missing", $s['last_run_message']);
+        $this->assertSame(2, (int) $s['consecutive_failures']);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertSame([], $this->notices);
+        $h = $this->db->fetchOne('SELECT status, message FROM schedule_history WHERE schedule_id = ?', [$id]);
+        $this->assertSame('skipped', $h['status']);
+    }
+
+    #[Test]
+    public function aFailedDockerListStillRunsTheAction(): void
+    {
+        $id = $this->schedule();
+        $result = $this->manager([false], null)->executeSchedule($id);
+        $this->assertSame('error', $result['status']);
+        $this->assertSame(1, (int) $this->row($id)['consecutive_failures']);
+    }
+
+    #[Test]
+    public function aStackScheduleIsNotCheckedAgainstTheContainerList(): void
+    {
+        $id = $this->schedule('some-stack', ['target_type' => 'stack']);
+        $result = $this->manager([true], [])->executeSchedule($id);
+        $this->assertSame('success', $result['status']);
+    }
+
+    #[Test]
+    public function theThirdFailureInARowDisablesTheScheduleAndNotifiesOnce(): void
+    {
+        $id = $this->schedule();
+        $m = $this->manager([false, false, false, false]);
+
+        $m->executeSchedule($id);
+        $m->executeSchedule($id);
+        $this->assertSame(1, (int) $this->row($id)['enabled'], 'two failures keep it on');
+        $this->assertSame([], $this->notices);
+
+        $m->executeSchedule($id);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('repeated_failures', $s['disabled_reason']);
+        $this->assertSame(3, (int) $s['consecutive_failures']);
+        $this->assertCount(1, $this->notices);
+        $this->assertSame(
+            "Schedule 'nightly' was disabled after 3 failed runs in a row. Last error: boom",
+            $this->notices[0][1]
+        );
+
+        // A manual run that fails again does not announce a second time.
+        $m->executeSchedule($id);
+        $this->assertCount(1, $this->notices);
+    }
+
+    #[Test]
+    public function aSuccessBetweenFailuresResetsTheStreak(): void
+    {
+        $id = $this->schedule();
+        $m = $this->manager([false, false, true, false, false]);
+        for ($i = 0; $i < 5; $i++) {
+            $m->executeSchedule($id);
+        }
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertSame(2, (int) $s['consecutive_failures']);
+        $this->assertSame([], $this->notices);
+    }
+
+    #[Test]
+    public function aThrownActionCountsAsAFailure(): void
+    {
+        $id = $this->schedule();
+        $this->manager([new Exception('crash')])->executeSchedule($id);
+        $this->assertSame(1, (int) $this->row($id)['consecutive_failures']);
+    }
+
+    #[Test]
+    public function aSkippedRunNeitherCountsNorResets(): void
+    {
+        $id = $this->schedule();
+        $m = $this->manager([false, false, false]);
+        $m->executeSchedule($id);
+        $m->executeSchedule($id);
+        $this->manager([true], ['nginx'])->executeSchedule($id); // skipped: container missing
+        $this->assertSame(2, (int) $this->row($id)['consecutive_failures']);
+        $m->executeSchedule($id);
+        $this->assertSame(0, (int) $this->row($id)['enabled'], 'the streak survived the skip');
+    }
+
+    #[Test]
+    public function aManualRunNeverTurnsADisabledScheduleBackOn(): void
+    {
+        $id = $this->schedule('test-app', ['enabled' => 0, 'disabled_reason' => 'repeated_failures', 'consecutive_failures' => 3]);
+        $this->manager([true])->executeSchedule($id);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('repeated_failures', $s['disabled_reason']);
+        $this->assertSame(0, (int) $s['consecutive_failures']);
+    }
+
+    #[Test]
+    public function turningItBackOnClearsTheReasonAndTheStreak(): void
+    {
+        $id = $this->schedule('test-app', ['enabled' => 0, 'disabled_reason' => 'repeated_failures', 'consecutive_failures' => 3]);
+        (new ScheduleManager())->updateSchedule($id, ['enabled' => true]);
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['disabled_reason']);
+        $this->assertSame(0, (int) $s['consecutive_failures']);
+    }
+
+    #[Test]
+    public function aMissingContainerRunRecordsNoFailureForTheRunner(): void
+    {
+        $id = $this->schedule();
+        $result = $this->manager([true], [])->executeSchedule($id);
+        // notifyScheduleResult() returns early for a quiet skip.
+        $this->assertNotEmpty($result['silent']);
+    }
+}

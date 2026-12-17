@@ -127,14 +127,14 @@ export interface Backend {
     /**
      * Start, resume, stop, restart or remove one container.
      *
-     * `remove_image` is the only body field any caller sends, and only on
-     * `remove`, so it is named rather than left in an untyped bag: GraphQL has
+     * `remove_image` and `delete_schedules` are the only body fields any
+     * caller sends, and only on `remove`, so they are named rather than left in an untyped bag: GraphQL has
      * to spell each variable out, where PHP just forwarded the JSON.
      */
     action(
       action: ContainerAction,
       id: string,
-      body?: { remove_image?: boolean },
+      body?: { remove_image?: boolean; delete_schedules?: boolean },
     ): Promise<BackendResult<ErrorBody>>;
     /**
      * `delay` is only ever sent from the delay-confirm modal; PHP's own

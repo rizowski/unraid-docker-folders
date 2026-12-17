@@ -5,6 +5,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useFolderStore } from './folders';
+import { useScheduleStore } from './schedules';
 import { useSettingsStore } from './settings';
 import { useBackend } from '@/backends';
 import type { ContainerAction } from '@/backends/types';
@@ -435,7 +436,7 @@ export const useDockerStore = defineStore('docker', () => {
     actionFailures.value.delete(name);
   }
 
-  async function runContainerAction(action: ContainerAction, id: string, body?: { remove_image: true }): Promise<boolean> {
+  async function runContainerAction(action: ContainerAction, id: string, body?: { remove_image?: true; delete_schedules?: true }): Promise<boolean> {
     const container = containers.value.find((c) => c.id === id);
     if (container) actionFailures.value.delete(container.name);
 
@@ -458,8 +459,11 @@ export const useDockerStore = defineStore('docker', () => {
       return false;
     }
 
-    // A remove also drops the container's folder rows on the backend.
-    if (action === 'remove') await Promise.all([fetchContainers(), useFolderStore().fetchFolders()]);
+    // A remove also drops the container's folder rows on the backend, and
+    // switches off or deletes its schedules.
+    if (action === 'remove') {
+      await Promise.all([fetchContainers(), useFolderStore().fetchFolders(), useScheduleStore().fetchSchedules(true)]);
+    }
     else await fetchContainers();
     return true;
   }
@@ -468,8 +472,17 @@ export const useDockerStore = defineStore('docker', () => {
   const resumeContainer = (id: string) => runContainerAction('resume', id);
   const stopContainer = (id: string) => runContainerAction('stop', id);
   const restartContainer = (id: string) => runContainerAction('restart', id);
-  const removeContainer = (id: string, removeImage = false) =>
-    runContainerAction('remove', id, removeImage ? { remove_image: true } : undefined);
+  const removeContainer = (id: string, removeImage = false, deleteSchedules = false) =>
+    runContainerAction(
+      'remove',
+      id,
+      removeImage || deleteSchedules
+        ? {
+            ...(removeImage ? { remove_image: true as const } : {}),
+            ...(deleteSchedules ? { delete_schedules: true as const } : {}),
+          }
+        : undefined,
+    );
 
   async function toggleAutostart(name: string, enabled: boolean, delay?: number): Promise<boolean> {
     try {

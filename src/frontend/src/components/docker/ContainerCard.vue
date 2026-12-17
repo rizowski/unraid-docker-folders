@@ -310,6 +310,7 @@
       :confirm-label="confirmModalConfig.label"
       :variant="confirmModalConfig.variant"
       :checkbox-label="confirmAction === 'remove' ? `Also delete the image (${container.image})` : undefined"
+      :second-checkbox-label="confirmAction === 'remove' && scheduleCount > 0 ? `Also delete ${scheduleCount} ${scheduleCount === 1 ? 'schedule' : 'schedules'}` : undefined"
       @confirm="handleConfirm"
       @cancel="confirmAction = null"
     />
@@ -354,6 +355,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useUpdatesStore } from '@/stores/updates';
 import { useSecurityStore } from '@/stores/security';
 import { useFolderStore } from '@/stores/folders';
+import { useScheduleStore } from '@/stores/schedules';
 import { useContainerStats } from '@/composables/useContainerStats';
 import { useIsMobile } from '@/composables/useIsMobile';
 import { useBackend } from '@/backends';
@@ -407,7 +409,7 @@ const emit = defineEmits<{
   resume: [id: string];
   stop: [id: string];
   restart: [id: string];
-  remove: [id: string, removeImage: boolean];
+  remove: [id: string, removeImage: boolean, deleteSchedules: boolean];
   pull: [data: PullRequest];
   schedules: [targetType: string, targetId: string];
   security: [containerId: string];
@@ -431,6 +433,12 @@ const actionStatusText = computed(() => {
 async function handleToggleAutostart() {
   await dockerStore.toggleAutostart(props.container.name, !props.container.autostart);
 }
+
+const scheduleStore = useScheduleStore();
+/** Schedules that target this container, so Remove can offer to delete them. */
+const scheduleCount = computed(
+  () => scheduleStore.schedules.filter((s) => s.target_type === 'container' && s.target_id === props.container.name).length,
+);
 
 const confirmAction = ref<'stop' | 'restart' | 'remove' | 'force-update' | 'recreate' | null>(null);
 const showDelayModal = ref(false);
@@ -522,12 +530,12 @@ function recreatePayload(): PullRequest {
   return { image, name, managed, id, recreateOnly: true };
 }
 
-function handleConfirm(removeImageToo: boolean) {
+function handleConfirm(removeImageToo: boolean, deleteSchedulesToo = false) {
   const action = confirmAction.value;
   confirmAction.value = null;
   if (action === 'stop') emit('stop', props.container.id);
   else if (action === 'restart') emit('restart', props.container.id);
-  else if (action === 'remove') emit('remove', props.container.id, removeImageToo);
+  else if (action === 'remove') emit('remove', props.container.id, removeImageToo, deleteSchedulesToo);
   else if (action === 'force-update') emit('pull', pullPayload(true));
   // No pull: the newer image is already on disk. Pulling again would fail for
   // an image built locally.

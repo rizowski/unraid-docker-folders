@@ -12,9 +12,11 @@ use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
- * Issue #62: removing a container through the plugin must also remove the
- * schedules that target it. api/containers.php's remove action calls
- * FolderManager::removeContainerByName, so that is the seam.
+ * Issue #62: removing a container through the plugin must stop its schedules
+ * from failing. api/containers.php's remove action calls
+ * ScheduleManager::handleRemovedContainer: without `delete_schedules` the
+ * enabled schedules are disabled (and come back with the container), with it
+ * they are deleted.
  */
 final class ContainerRemoveSchedulesTest extends TestCase
 {
@@ -53,7 +55,7 @@ final class ContainerRemoveSchedulesTest extends TestCase
         $instance->setValue(null, null);
     }
 
-    private function schedule(string $type, string $target, string $action = 'restart'): int
+    private function schedule(string $type, string $target, string $action = 'restart', int $enabled = 1): int
     {
         return (int) $this->db->insert('schedules', [
             'name' => "{$type}:{$target}:{$action}",
@@ -61,7 +63,7 @@ final class ContainerRemoveSchedulesTest extends TestCase
             'target_id' => $target,
             'action' => $action,
             'cron_expression' => '0 3 * * *',
-            'enabled' => 1,
+            'enabled' => $enabled,
             'next_run_at' => 1000,
             'created_at' => 0,
             'updated_at' => 0,
@@ -76,41 +78,69 @@ final class ContainerRemoveSchedulesTest extends TestCase
         );
     }
 
+    private function remove(string $name, bool $delete): int
+    {
+        $this->folders->removeContainerByName($name);
+        return (new ScheduleManager())->handleRemovedContainer($name, $delete);
+    }
+
+    private function state(int $id): array
+    {
+        return $this->db->fetchOne('SELECT enabled, disabled_reason FROM schedules WHERE id = ?', [$id]);
+    }
+
     #[Test]
-    public function removingAContainerRemovesEveryScheduleTargetingIt(): void
+    public function removingWithoutTheFlagDisablesTheEnabledSchedulesAtOnce(): void
+    {
+        $a = $this->schedule('container', 'test-app', 'restart');
+        $b = $this->schedule('container', 'test-app', 'backup');
+        $userOff = $this->schedule('container', 'test-app', 'stop', 0);
+
+        $this->assertSame(2, $this->remove('test-app', false));
+
+        $this->assertSame(['enabled' => 0, 'disabled_reason' => 'container_missing'], $this->state($a));
+        $this->assertSame(['enabled' => 0, 'disabled_reason' => 'container_missing'], $this->state($b));
+        $this->assertSame(['enabled' => 0, 'disabled_reason' => null], $this->state($userOff), 'a schedule the user switched off is not touched');
+    }
+
+    #[Test]
+    public function removingWithTheFlagDeletesEveryScheduleTargetingIt(): void
     {
         $this->schedule('container', 'test-app', 'restart');
         $this->schedule('container', 'test-app', 'backup');
 
-        $this->folders->removeContainerByName('test-app');
+        $this->assertSame(2, $this->remove('test-app', true));
 
         $left = (int) $this->db->fetchValue("SELECT COUNT(*) FROM schedules WHERE target_type = 'container' AND target_id = 'test-app'");
-        $this->assertSame(0, $left, "expected 0 schedules, got $left");
+        $this->assertSame(0, $left);
     }
 
     #[Test]
-    public function aStackScheduleWithTheSameNameIsKept(): void
+    public function aRemovedContainersScheduleDoesNotErrorEverySlot(): void
     {
-        $this->schedule('stack', 'test-app');
-
-        $this->folders->removeContainerByName('test-app');
-
-        $this->assertSame(['stack:test-app'], $this->targets());
+        // The #62 regression: the schedule used to stay enabled and fail on
+        // every run for a container that no longer exists.
+        $id = $this->schedule('container', 'test-app');
+        $this->remove('test-app', false);
+        $due = $this->db->fetchAll('SELECT id FROM schedules WHERE enabled = 1 AND next_run_at <= ?', [PHP_INT_MAX]);
+        $this->assertSame([], $due);
     }
 
     #[Test]
-    public function anotherContainersSchedulesAreKept(): void
+    public function stackSchedulesAndOtherContainersAreKeptEitherWay(): void
     {
-        $this->schedule('container', 'nginx');
-        $this->schedule('container', 'test-app');
+        $stack = $this->schedule('stack', 'test-app');
+        $other = $this->schedule('container', 'nginx');
 
-        $this->folders->removeContainerByName('test-app');
+        $this->remove('test-app', false);
+        $this->remove('test-app', true);
 
-        $this->assertContains('container:nginx', $this->targets());
+        $this->assertSame(['enabled' => 1, 'disabled_reason' => null], $this->state($stack));
+        $this->assertSame(['enabled' => 1, 'disabled_reason' => null], $this->state($other));
     }
 
     #[Test]
-    public function historyGoesWithTheScheduleAndNoBackupFileIsTouched(): void
+    public function historyGoesWithADeletedScheduleAndNoBackupFileIsTouched(): void
     {
         $dir = sys_get_temp_dir() . '/dfm-remove-' . uniqid();
         mkdir($dir);
@@ -128,10 +158,10 @@ final class ContainerRemoveSchedulesTest extends TestCase
             ]);
         }
 
-        $this->folders->removeContainerByName('test-app');
+        $this->remove('test-app', true);
 
         $rows = $this->db->fetchAll('SELECT schedule_id FROM schedule_history');
-        $this->assertContains($keep, array_map(fn($r) => (int) $r['schedule_id'], $rows));
+        $this->assertSame([$keep], array_map(fn($r) => (int) $r['schedule_id'], $rows));
         $this->assertFileExists($archive);
         unlink($archive);
         rmdir($dir);

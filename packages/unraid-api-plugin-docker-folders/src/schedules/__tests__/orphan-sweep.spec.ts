@@ -7,10 +7,10 @@ import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
 import {
     liveContainerNames,
+    DISABLE_AFTER_SECONDS,
     MIN_SWEEPS,
     ORPHAN_SWEEP_JOB,
     planOrphanSweep,
-    REMOVE_AFTER_SECONDS,
     ScheduleOrphanService,
     type OrphanDockerClient,
     type SweepRow,
@@ -24,22 +24,26 @@ interface Case {
     names: string[] | null;
     rows: SweepRow[];
     updates: unknown[];
-    delete: number[];
+    disable: number[];
+    enable: number[];
 }
 const fixture = JSON.parse(readFileSync(join(__dirname, 'orphan-sweep.fixture.json'), 'utf8')) as {
-    removeAfterSeconds: number;
+    disableAfterSeconds: number;
+    minSweeps: number;
     cases: Case[];
 };
 
 describe('planOrphanSweep (parity with ScheduleOrphans::planSweep)', () => {
     it('uses the same window as PHP', () => {
-        expect(REMOVE_AFTER_SECONDS).toBe(fixture.removeAfterSeconds);
+        expect(DISABLE_AFTER_SECONDS).toBe(fixture.disableAfterSeconds);
+        expect(MIN_SWEEPS).toBe(fixture.minSweeps);
     });
 
     it.each(fixture.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
         const plan = planOrphanSweep(c.now, c.rows, c.names === null ? null : new Set(c.names));
         expect(plan.updates).toEqual(c.updates);
-        expect(plan.delete).toEqual(c.delete);
+        expect(plan.disable).toEqual(c.disable);
+        expect(plan.enable).toEqual(c.enable);
     });
 
     it('is named in the runner heartbeat so PHP stands down for it', () => {
@@ -80,15 +84,15 @@ describe('ScheduleOrphanService.sweep', () => {
     const service = () => new ScheduleOrphanService(db, { publish } as unknown as EventBusService, docker);
     const sweep = (svc: ScheduleOrphanService, now: number) => svc.sweep(now, notify as never);
 
-    function seed(type: string, target: string): number {
+    function seed(type: string, target: string, extra: { enabled?: number; reason?: string | null } = {}): number {
         return db.write((h) =>
             Number(
                 h
                     .prepare(
-                        `INSERT INTO schedules (name, target_type, target_id, action, cron_expression, enabled, next_run_at, created_at, updated_at)
-                         VALUES (?, ?, ?, 'restart', '0 3 * * *', 1, 1000, 0, 0)`
+                        `INSERT INTO schedules (name, target_type, target_id, action, cron_expression, enabled, disabled_reason, next_run_at, created_at, updated_at)
+                         VALUES (?, ?, ?, 'restart', '0 3 * * *', ?, ?, 1000, 0, 0)`
                     )
-                    .run(`${type}:${target}`, type, target).lastInsertRowid
+                    .run(`${type}:${target}`, type, target, extra.enabled ?? 1, extra.reason ?? null).lastInsertRowid
             )
         );
     }
@@ -98,52 +102,99 @@ describe('ScheduleOrphanService.sweep', () => {
             h.prepare('UPDATE schedules SET missing_since = ?, missing_sweeps = ? WHERE id = ?').run(since, sweeps, id)
         );
     const state = (id: number) => temp.rows('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [id])[0];
+    const row = (id: number) => temp.rows('SELECT * FROM schedules WHERE id = ?', [id])[0]!;
     const count = () => temp.rows('SELECT id FROM schedules').length;
     const nginx = [{ Names: ['/nginx'] }];
 
-    it('keeps a schedule missing for less than 24 hours', async () => {
+    it('keeps a schedule on while it has been gone under ten minutes or on one sweep', async () => {
         const id = seed('container', 'test-app');
         lists = [nginx];
         const svc = service();
         await sweep(svc, 1_000_000);
-        await sweep(svc, 1_000_000 + 3600);
+        await sweep(svc, 1_000_300);
 
-        expect(count()).toBe(1);
+        expect(row(id).enabled).toBe(1);
         expect(state(id)).toEqual({ missing_since: 1_000_000, missing_sweeps: 2 });
         expect(notify).not.toHaveBeenCalled();
     });
 
-    it('deletes after 24 hours over enough sweeps, notifies once, and spares stacks', async () => {
+    it('disables after ten minutes over two sweeps, notifies once, deletes nothing and spares stacks', async () => {
         const id = seed('container', 'test-app');
         const stack = seed('stack', 'test-app');
         lists = [nginx];
         const svc = service();
         await sweep(svc, 1_000_000);
-        await sweep(svc, 1_050_000);
-        // Two sightings a day apart are not enough on their own.
-        expect(await sweep(svc, 1_086_400)).toEqual([]);
-        expect(state(id)!.missing_sweeps).toBe(3);
+        const result = await sweep(svc, 1_000_600);
 
-        missing(id, 1_000_000, MIN_SWEEPS - 1);
-        const deleted = await sweep(svc, 1_090_000);
-
-        expect(deleted.map((d) => d.target_id)).toEqual(['test-app']);
-        expect(temp.rows('SELECT id FROM schedules').map((r) => Number(r.id))).toEqual([stack]);
+        expect(result.disabled.map((d) => d.target_id)).toEqual(['test-app']);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'container_missing' });
+        expect(row(stack)).toMatchObject({ enabled: 1, disabled_reason: null });
+        expect(count()).toBe(2);
         expect(notify).toHaveBeenCalledTimes(1);
-        expect(notify.mock.calls[0]![0].description).toContain("container 'test-app' no longer exists");
-        expect(publish).toHaveBeenCalledWith('schedules', 'deleted');
+        expect(notify.mock.calls[0]![0].description).toBe(
+            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It turns back on if the container returns."
+        );
+        expect(publish).toHaveBeenCalledWith('schedules', 'updated');
+
+        // Not announced a second time.
+        await sweep(svc, 1_000_900);
+        expect(notify).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves the window alone when the Docker list fails', async () => {
+    it('never touches or re-enables a schedule the user switched off', async () => {
+        const id = seed('container', 'test-app', { enabled: 0 });
+        missing(id, 1_000_000, 5);
+        lists = [[]];
+        const svc = service();
+        await sweep(svc, 1_090_000);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: null });
+
+        lists = [[{ Names: ['/test-app'] }]];
+        await sweep(svc, 1_090_400);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: null });
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('turns a container_missing schedule back on from now when the name returns, and notifies once', async () => {
         const id = seed('container', 'test-app');
         lists = [[]];
         const svc = service();
         await sweep(svc, 1_000_000);
-        const before = state(id);
+        await sweep(svc, 1_000_600);
+        expect(row(id).disabled_reason).toBe('container_missing');
+        notify.mockClear();
 
+        const now = 1_700_000_000;
+        lists = [[{ Names: ['/test-app'] }]];
+        await sweep(svc, now);
+
+        expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, missing_since: null, missing_sweeps: 0 });
+        expect(Number(row(id).next_run_at)).toBeGreaterThan(now);
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0]![0].description).toContain('turned back on');
+        await sweep(svc, now + 300);
+        expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('never re-enables a schedule disabled for repeated failures', async () => {
+        const id = seed('container', 'test-app', { enabled: 0, reason: 'repeated_failures' });
+        lists = [[{ Names: ['/test-app'] }]];
+        await sweep(service(), 1_000_000);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'repeated_failures' });
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('leaves everything alone when the Docker list fails', async () => {
+        const id = seed('container', 'test-app');
+        const off = seed('container', 'nginx', { enabled: 0, reason: 'container_missing' });
+        missing(id, 1_000_000, 11);
         lists = [new Error('socket down')];
-        expect(await sweep(svc, 2_000_000)).toEqual([]);
-        expect(state(id)).toEqual(before);
+        const before = [row(id), row(off)];
+
+        const result = await sweep(service(), 2_000_000);
+
+        expect(result).toEqual({ disabled: [], enabled: [] });
+        expect([row(id), row(off)]).toEqual(before);
     });
 
     it('resets the window when the name comes back', async () => {
@@ -157,15 +208,15 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(state(id)).toEqual({ missing_since: null, missing_sweeps: 0 });
     });
 
-    it('keeps it when the name is back on the re-check before deleting', async () => {
+    it('keeps it on when the name is back on the re-check before disabling', async () => {
         const id = seed('container', 'test-app');
         missing(id, 1_000_000, MIN_SWEEPS - 1);
 
         // Gone on the first read of this sweep, back on the second.
         lists = [[], [{ Names: ['/test-app'] }]];
-        expect(await sweep(service(), 1_086_400)).toEqual([]);
+        expect((await sweep(service(), 1_000_600)).disabled).toEqual([]);
         expect(listCalls).toBe(2);
-        expect(count()).toBe(1);
+        expect(row(id).enabled).toBe(1);
     });
 
     it('keeps a schedule retargeted between the two reads', async () => {
@@ -176,9 +227,9 @@ describe('ScheduleOrphanService.sweep', () => {
             if (call === 2) db.write((h) => h.prepare("UPDATE schedules SET target_id = 'nginx' WHERE id = ?").run(id));
         };
 
-        expect(await sweep(service(), 1_086_400)).toEqual([]);
+        expect((await sweep(service(), 1_000_600)).disabled).toEqual([]);
         expect(listCalls).toBe(2);
-        expect(temp.rows('SELECT target_id FROM schedules WHERE id = ?', [id])[0]).toEqual({ target_id: 'nginx' });
+        expect(row(id)).toMatchObject({ target_id: 'nginx', enabled: 1 });
         expect(notify).not.toHaveBeenCalled();
     });
 
@@ -188,7 +239,7 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(names?.has('test-app')).toBe(true);
     });
 
-    it('never tracks a stopped container', async () => {
+    it('never disables a stopped container', async () => {
         const id = seed('container', 'test-app');
         lists = [[{ Names: ['/test-app'] }]];
         await sweep(service(), 1_000_000);

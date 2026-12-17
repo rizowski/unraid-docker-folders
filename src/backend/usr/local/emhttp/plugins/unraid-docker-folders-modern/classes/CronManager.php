@@ -52,7 +52,11 @@ class CronManager
       $db = Database::getInstance();
     }
 
-    $count = $db->fetchValue('SELECT COUNT(*) FROM schedules WHERE enabled = 1');
+    // A schedule switched off because its container is gone still needs the
+    // runner: the orphan sweep that turns it back on runs from it (#62).
+    $count = $db->fetchValue(
+      "SELECT COUNT(*) FROM schedules WHERE enabled = 1 OR disabled_reason = 'container_missing'"
+    );
     $mode = $db->fetchValue('SELECT value FROM settings WHERE key = ?', ['backend_mode']);
 
     if ($count > 0 || $mode === 'graphql') {

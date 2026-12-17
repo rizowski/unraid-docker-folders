@@ -10,8 +10,8 @@
     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-warning shrink-0"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
     <span class="flex-1 min-w-0 text-xs text-text-secondary">
       <span class="text-warning">{{ count }} orphaned {{ count === 1 ? 'schedule' : 'schedules' }}:</span>
-      the {{ count === 1 ? 'container' : 'containers' }} no longer {{ count === 1 ? 'exists' : 'exist' }}, so
-      {{ count === 1 ? 'it fails' : 'they fail' }} on every run.
+      the {{ count === 1 ? 'container' : 'containers' }} no longer {{ count === 1 ? 'exists' : 'exist' }}. A schedule
+      turns itself off after a while and back on if its container returns.
     </span>
     <button class="nav-btn shrink-0" @click="open = true">Remove orphaned</button>
   </div>
@@ -27,7 +27,7 @@
     <div class="p-4 sm:p-6 flex flex-col gap-3">
       <p class="text-sm text-text-secondary m-0">
         These schedules target containers that Docker no longer lists. Removing them also removes their run
-        history. Backup archives on disk are kept. A schedule is also removed on its own once its container has been gone for 24 hours.
+        history. Backup archives on disk are kept.
       </p>
       <ul class="m-0 p-0 list-none flex flex-col gap-1 max-h-[300px] overflow-auto" data-testid="orphaned-schedules-list">
         <li
@@ -37,10 +37,7 @@
         >
           <span class="text-text truncate">{{ o.name }}</span>
           <span class="text-text-secondary shrink-0">{{ SCHEDULE_ACTION_LABELS[o.action] }}</span>
-          <span v-if="o.remove_at" class="text-text-secondary shrink-0 ml-auto" :title="'Removed automatically after ' + formatTimestamp(o.remove_at)">
-            removed {{ formatTimestamp(o.remove_at) }}
-          </span>
-          <span class="text-warning shrink-0" :class="{ 'ml-auto': !o.remove_at }">{{ o.target_id }}</span>
+          <span class="text-warning shrink-0 ml-auto">{{ o.target_id }}</span>
         </li>
       </ul>
       <p v-if="failure" class="text-xs text-error m-0">{{ failure }}</p>
@@ -60,7 +57,6 @@ import { computed, ref, watch } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import { useScheduleStore } from '@/stores/schedules';
 import { SCHEDULE_ACTION_LABELS } from '@/types/schedule';
-import { formatTimestamp } from '@/utils/format';
 
 const scheduleStore = useScheduleStore();
 const open = ref(false);

@@ -908,21 +908,38 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   never an orphan, and a failed list reports none (`docker_available: false`).
   Stack schedules are left out, because a stack with no containers is usually
   `compose down`, not gone. `remove_orphans` checks each id again against a
-  fresh list. Removing a container through the plugin deletes its schedules at
-  once (`FolderManager::removeContainerByName`, `FolderService.forgetContainer`).
-  Plugin twin: `dockerFoldersOrphanedSchedules` and
+  fresh list. Plugin twin: `dockerFoldersOrphanedSchedules` and
   `removeDockerFoldersOrphanedSchedules`.
-  The runner also removes orphans on its own (`ScheduleOrphans::run`, job
-  `schedule-orphans`; plugin: `ScheduleOrphanService.sweep`): at most every 5
-  minutes it records `schedules.missing_since` and `missing_sweeps` from a
-  successful list, clears them when the name is seen again, and deletes a
-  schedule gone 24 hours over at least 12 sweeps (`MIN_SWEEPS`, about an hour
-  of observed absence), after reading the live list once more, with one
-  notification each. The delete also matches `target_id`, and an edit that
-  changes the target resets both columns. A failed list changes nothing. A
-  container left as `<name>-recreating-<ts>` by a failed recreate rollback
-  counts as `<name>`. The two backends share `orphan-sweep.fixture.json`.
-  Backup archives are never deleted.
+  Schedules are switched off, never deleted automatically (#62). The runner
+  sweeps (`ScheduleOrphans::run`, job `schedule-orphans`; plugin:
+  `ScheduleOrphanService.sweep`) at most every 5 minutes: it records
+  `schedules.missing_since` and `missing_sweeps` from a successful list, and a
+  schedule that is enabled and gone 10 minutes over at least 2 sweeps gets
+  `enabled = 0`, `disabled_reason = 'container_missing'` and one notification,
+  after the live list is read once more. A listed name resets the window and
+  turns a `container_missing` schedule back on from now (no catch-up run,
+  one notification). A schedule the user switched off is never touched or
+  turned on. A failed list changes nothing. Any user edit that sets `enabled`,
+  a toggle, or a retarget clears `disabled_reason` and `consecutive_failures`.
+  The cron line stays while a `container_missing` schedule exists, because the
+  sweep that turns it back on runs from the runner. A container left as
+  `<name>-recreating-<ts>` counts as `<name>`. The backends share
+  `orphan-sweep.fixture.json`. "Remove orphaned" still deletes on demand.
+  A run whose container is missing from a successful list is recorded as
+  `skipped` ("Container '<x>' is missing"), with no notification.
+- Failed-run safety net: `consecutive_failures` counts runs that ended in
+  `error` (scheduled, manual, and the separate-process `update` run) and resets
+  on success; `skipped` neither counts nor resets. The third failure in a row
+  (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
+  `disabled_reason = 'repeated_failures'` and sends one notification. It is
+  never turned back on automatically, and a manual run never turns it on.
+- `POST /api/containers.php?action=remove&id=<id>` also takes
+  `delete_schedules`. Without it the container's enabled schedules are
+  disabled at once with `container_missing` (they return with the container);
+  with it they are deleted. Plugin: `deleteSchedules` on
+  `removeDockerContainer`. The dialog shows "Also delete N schedules" only when
+  N > 0. Both go through `ScheduleManager::handleRemovedContainer` /
+  `handleRemovedContainerSchedules`.
 - `GET /api/paths.php?scope=host|container&path=<partial>&container=<name>` -
   Lists directories for the backup form's path suggestions. Read only. A host
   listing stays inside `BACKUP_ALLOWED_ROOTS`. A container listing stays inside

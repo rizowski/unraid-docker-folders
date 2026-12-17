@@ -214,14 +214,15 @@ export class ScheduleResolver {
                 targetId: o.target_id,
                 action: o.action,
                 enabled: o.enabled,
-                removeAt: o.remove_at,
+                disabledReason: o.disabled_reason,
             })),
         };
     }
 
     @UsePermissions({ action: AuthAction.DELETE_ANY, resource: Resource.DOCKER })
     @Mutation(() => DockerFoldersOrphanRemoval, {
-        description: 'Delete the given schedules that are still orphaned at this moment.',
+        description:
+            'Delete the given schedules that are still orphaned at this moment (the "Remove orphaned" action).',
     })
     public removeDockerFoldersOrphanedSchedules(
         @Args('ids', { type: () => [Int] }) ids: number[]
@@ -277,6 +278,7 @@ function toSchedule(row: ScheduleRow): DockerFoldersSchedule {
         lastRunAt: row.last_run_at ?? null,
         lastRunStatus: row.last_run_status ?? null,
         lastRunMessage: row.last_run_message ?? null,
+        disabledReason: row.disabled_reason ?? null,
         nextRunAt: row.next_run_at ?? null,
         createdAt: Number(row.created_at),
         updatedAt: Number(row.updated_at),

@@ -1560,6 +1560,11 @@ function notifyScheduleResult(array $result)
   if ($status === 'busy' || $status === 'started') {
     return;
   }
+  // A skip the runner marked quiet, such as a run that found its container
+  // gone. Nobody needs a notification for every slot.
+  if (!empty($result['silent'])) {
+    return;
+  }
   // A skip succeeded at doing nothing, so it has to be tested before the
   // success check below or it would never be reported at all.
   if ($status === 'skipped') {

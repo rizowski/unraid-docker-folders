@@ -17,7 +17,7 @@ describe('ConfirmModal', () => {
     const wrapper = mountConfirm();
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false);
     await confirmButton(wrapper).trigger('click');
-    expect(wrapper.emitted('confirm')).toEqual([[false]]);
+    expect(wrapper.emitted('confirm')).toEqual([[false, false]]);
   });
 
   it('confirms with the checkbox state', async () => {
@@ -25,7 +25,20 @@ describe('ConfirmModal', () => {
     expect(wrapper.text()).toContain("Don't ask again");
     await wrapper.find('input[type="checkbox"]').setValue(true);
     await confirmButton(wrapper).trigger('click');
-    expect(wrapper.emitted('confirm')).toEqual([[true]]);
+    expect(wrapper.emitted('confirm')).toEqual([[true, false]]);
+  });
+
+  it('confirms with a second checkbox, such as "Also delete 2 schedules"', async () => {
+    const wrapper = mountConfirm({ checkboxLabel: 'Also delete the image', secondCheckboxLabel: 'Also delete 2 schedules' });
+    expect(wrapper.text()).toContain('Also delete 2 schedules');
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2);
+    await wrapper.find('[data-testid="confirm-second-checkbox"]').setValue(true);
+    await confirmButton(wrapper).trigger('click');
+    expect(wrapper.emitted('confirm')).toEqual([[false, true]]);
+  });
+
+  it('shows no second checkbox without its label', () => {
+    expect(mountConfirm({ checkboxLabel: 'x' }).find('[data-testid="confirm-second-checkbox"]').exists()).toBe(false);
   });
 
   it('clears the checkbox each time it opens', async () => {

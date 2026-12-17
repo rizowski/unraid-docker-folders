@@ -108,6 +108,20 @@ export interface PathSuggestion {
   path: string;
 }
 
+/**
+ * Why the plugin switched a schedule off, or null when it is the user's call.
+ * 'container_missing' turns back on when the container returns;
+ * 'repeated_failures' stays off until the user turns it on.
+ */
+export type DisabledReason = 'container_missing' | 'repeated_failures';
+
+/** The marker a schedule row shows when the plugin switched it off, or null. */
+export function disabledReasonLabel(reason: DisabledReason | null | undefined): string | null {
+  if (reason === 'container_missing') return 'Disabled: container missing';
+  if (reason === 'repeated_failures') return 'Disabled: failed 3 times';
+  return null;
+}
+
 export interface Schedule {
   id: number;
   name: string;
@@ -116,6 +130,7 @@ export interface Schedule {
   action: ScheduleAction;
   cron_expression: string;
   enabled: boolean;
+  disabled_reason?: DisabledReason | null;
   backup_config: BackupConfig | null;
   last_run_at: number | null;
   last_run_status: RunStatus | null;
@@ -184,6 +199,5 @@ export interface OrphanedSchedule {
   target_id: string;
   action: ScheduleAction;
   enabled: boolean;
-  /** Unix seconds when the server removes it on its own, or null while not tracked. */
-  remove_at?: number | null;
+  disabled_reason?: DisabledReason | null;
 }

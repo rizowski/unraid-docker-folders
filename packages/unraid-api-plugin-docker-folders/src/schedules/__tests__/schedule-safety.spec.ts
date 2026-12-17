@@ -1,0 +1,182 @@
+import { execFile } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { DatabaseService } from '../../db/database.service.js';
+import type { EventBusService } from '../../events/event-bus.service.js';
+import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
+import { notifyScheduleResult } from '../schedule-notifications.js';
+import {
+    MAX_CONSECUTIVE_FAILURES,
+    ScheduleService,
+    type ActionOutcome,
+    type ScheduleExecutors,
+} from '../schedule.service.js';
+
+vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
+
+/** The run-time safety nets (#62). PHP's twin is tests/php/ScheduleRunSafetyTest.php. */
+describe('schedule run safety', () => {
+    let temp: TempDatabase;
+    let db: DatabaseService;
+    let service: ScheduleService;
+    let outcomes: boolean[];
+    let names: Set<string> | null;
+    let notify: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        temp = createMigratedDatabase();
+        outcomes = [];
+        names = new Set(['test-app']);
+        notify = vi.fn();
+        const run = async (): Promise<ActionOutcome> => {
+            const ok = outcomes.shift() ?? true;
+            return { success: ok, message: ok ? 'ok' : 'boom' };
+        };
+        const executors: ScheduleExecutors = {
+            containerAction: run,
+            stackAction: run,
+            backup: run,
+            containerNames: async () => names,
+        };
+        db = new DatabaseService(temp.path);
+        service = new ScheduleService(
+            db,
+            { publish: vi.fn() } as unknown as EventBusService,
+            executors
+        );
+        service.notify = notify as never;
+    });
+    afterEach(() => temp.cleanup());
+
+    const create = () =>
+        service.create({
+            name: 'nightly',
+            target_type: 'container',
+            target_id: 'test-app',
+            action: 'restart',
+            cron_expression: '0 3 * * *',
+        });
+    const patch = (sql: string, id: number) => db.write((h) => h.prepare(sql).run(id));
+    const row = (id: number) => temp.rows('SELECT * FROM schedules WHERE id = ?', [id])[0]!;
+
+    it('uses one constant for the streak, and it is three', () => {
+        expect(MAX_CONSECUTIVE_FAILURES).toBe(3);
+    });
+
+    it('keeps a schedule on after two failures, disables on the third, and notifies once', async () => {
+        const id = create();
+        outcomes = [false, false, false, false];
+
+        await service.execute(id);
+        await service.execute(id);
+        expect(row(id)).toMatchObject({ enabled: 1, consecutive_failures: 2 });
+        expect(notify).not.toHaveBeenCalled();
+
+        await service.execute(id);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'repeated_failures', consecutive_failures: 3 });
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0]![0].description).toBe(
+            "Schedule 'nightly' was disabled after 3 failed runs in a row. Last error: boom"
+        );
+
+        // A manual run that fails again does not announce it a second time.
+        await service.execute(id);
+        expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets the streak on a success', async () => {
+        const id = create();
+        outcomes = [false, false, true, false, false];
+        for (let i = 0; i < 5; i++) await service.execute(id);
+        expect(row(id)).toMatchObject({ enabled: 1, consecutive_failures: 2 });
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('counts a failed Docker list as an ordinary run', async () => {
+        const id = create();
+        names = null;
+        outcomes = [false];
+        const result = await service.execute(id);
+        expect(result.status).toBe('error');
+        expect(row(id).consecutive_failures).toBe(1);
+    });
+
+    it('skips quietly when the container is missing, without touching the streak', async () => {
+        const id = create();
+        outcomes = [false, false];
+        await service.execute(id);
+        await service.execute(id);
+        names = new Set(['nginx']);
+
+        const result = await service.execute(id);
+
+        expect(result).toMatchObject({ status: 'skipped', success: true, silent: true, message: "Container 'test-app' is missing" });
+        expect(row(id)).toMatchObject({ last_run_status: 'skipped', consecutive_failures: 2, enabled: 1 });
+        expect(temp.rows('SELECT status, message FROM schedule_history WHERE schedule_id = ? ORDER BY id DESC', [id])[0]).toEqual({
+            status: 'skipped',
+            message: "Container 'test-app' is missing",
+        });
+        expect(outcomes).toEqual([]);
+
+        // notifyScheduleResult stays quiet for it.
+        notifyScheduleResult(result);
+        expect(execFile).not.toHaveBeenCalled();
+
+        names = new Set(['test-app']);
+        outcomes = [false];
+        await service.execute(id);
+        expect(row(id).enabled).toBe(0);
+    });
+
+    it('never runs a stack schedule against the container list', async () => {
+        const id = service.create({
+            name: 's',
+            target_type: 'stack',
+            target_id: 'gone-stack',
+            action: 'restart',
+            cron_expression: '0 3 * * *',
+        });
+        names = new Set();
+        const result = await service.execute(id);
+        expect(result.status).toBe('success');
+    });
+
+    it('does not let a manual run turn a disabled schedule back on', async () => {
+        const id = create();
+        outcomes = [false, false, false, true];
+        for (let i = 0; i < 3; i++) await service.execute(id);
+        await service.execute(id);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'repeated_failures', consecutive_failures: 0 });
+    });
+
+    it('clears the reason and the streak when the user turns it back on, edits or retargets it', async () => {
+        const id = create();
+        outcomes = [false, false, false];
+        for (let i = 0; i < 3; i++) await service.execute(id);
+
+        service.toggle(id, true);
+        expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
+    });
+
+    it('clears the reason on an edit that sets enabled and on a retarget', () => {
+        const id = create();
+        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'container_missing', consecutive_failures = 2 WHERE id = ?", id);
+
+        service.update(id, { name: 'renamed' });
+        expect(row(id)).toMatchObject({ disabled_reason: 'container_missing', consecutive_failures: 2 });
+
+        service.update(id, { enabled: false });
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: null, consecutive_failures: 0 });
+
+        patch("UPDATE schedules SET disabled_reason = 'container_missing' WHERE id = ?", id);
+        service.update(id, { target_id: 'other' });
+        expect(row(id).disabled_reason).toBeNull();
+    });
+
+    it('clears them through bulkSetEnabled too', () => {
+        const id = create();
+        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'repeated_failures', consecutive_failures = 3 WHERE id = ?", id);
+        service.bulkSetEnabled([{ id, enabled: false }]);
+        expect(row(id)).toMatchObject({ disabled_reason: null, consecutive_failures: 0 });
+    });
+});

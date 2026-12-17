@@ -266,8 +266,8 @@ const CONTAINER_ACTIONS: Record<Exclude<ContainerAction, 'remove'>, string> = {
 };
 
 const REMOVE_DOCKER_CONTAINER = `
-  mutation RemoveDockerContainer($id: String!, $removeImage: Boolean) {
-    removeDockerContainer(id: $id, removeImage: $removeImage)
+  mutation RemoveDockerContainer($id: String!, $removeImage: Boolean, $deleteSchedules: Boolean) {
+    removeDockerContainer(id: $id, removeImage: $removeImage, deleteSchedules: $deleteSchedules)
   }
 `;
 
@@ -662,6 +662,7 @@ interface GqlSchedule {
   action: string;
   cronExpression: string;
   enabled: boolean;
+  disabledReason: string | null;
   backupConfigJson: string | null;
   lastRunAt: number | null;
   lastRunStatus: string | null;
@@ -691,7 +692,7 @@ interface GqlScheduleHistoryEntry {
 }
 
 const SCHEDULE_FIELDS = `
-  id name targetType targetId action cronExpression enabled backupConfigJson
+  id name targetType targetId action cronExpression enabled disabledReason backupConfigJson
   lastRunAt lastRunStatus lastRunMessage nextRunAt createdAt updatedAt
 `;
 
@@ -743,7 +744,7 @@ const BULK_DELETE_SCHEDULES = `
 
 const ORPHANED_SCHEDULES = `
   query DockerFoldersOrphanedSchedules {
-    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled removeAt } }
+    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled disabledReason } }
   }
 `;
 
@@ -806,6 +807,7 @@ function toSchedule(row: GqlSchedule): Schedule {
     action: row.action as Schedule['action'],
     cron_expression: row.cronExpression,
     enabled: row.enabled,
+    disabled_reason: row.disabledReason as Schedule['disabled_reason'],
     // The column is JSON text on both backends; only this edge parses it.
     backup_config: row.backupConfigJson ? (JSON.parse(row.backupConfigJson) as Schedule['backup_config']) : null,
     last_run_at: row.lastRunAt,
@@ -1143,6 +1145,7 @@ export const graphqlBackend: Backend = {
           await gql<{ removeDockerContainer: boolean }>(REMOVE_DOCKER_CONTAINER, {
             id,
             removeImage: body?.remove_image === true,
+            deleteSchedules: body?.delete_schedules === true,
           }),
           () => ({}),
         );
@@ -1370,7 +1373,7 @@ export const graphqlBackend: Backend = {
         await gql<{
           dockerFoldersOrphanedSchedules: {
             dockerAvailable: boolean;
-            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean; removeAt: number | null }[];
+            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean; disabledReason: string | null }[];
           };
         }>(ORPHANED_SCHEDULES),
         (data) => ({
@@ -1381,7 +1384,7 @@ export const graphqlBackend: Backend = {
             target_id: o.targetId,
             action: o.action as OrphanedSchedule['action'],
             enabled: o.enabled,
-            remove_at: o.removeAt,
+            disabled_reason: o.disabledReason as OrphanedSchedule['disabled_reason'],
           })),
         }),
       ),

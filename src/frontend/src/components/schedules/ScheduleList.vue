@@ -83,6 +83,12 @@
                 <span :class="statusClass(schedule.last_run_status)">{{ schedule.last_run_status }}</span>
               </span>
             </div>
+            <div v-if="disabledReasonLabel(schedule.disabled_reason)" class="text-xs mt-0.5" data-testid="schedule-disabled-reason">
+              <span class="text-warning">{{ disabledReasonLabel(schedule.disabled_reason) }}</span>
+              <span v-if="schedule.disabled_reason === 'repeated_failures' && schedule.last_run_message" class="text-text-secondary">
+                : {{ schedule.last_run_message }}
+              </span>
+            </div>
           </div>
 
           <div class="flex items-center gap-1 shrink-0">
@@ -167,7 +173,7 @@ import { useScheduleStore } from '@/stores/schedules';
 import { useSettingsStore } from '@/stores/settings';
 import { scheduleStatusClass } from '@/utils/format';
 import type { TargetType } from '@/types/schedule';
-import { SCHEDULE_ACTION_LABELS } from '@/types/schedule';
+import { SCHEDULE_ACTION_LABELS, disabledReasonLabel } from '@/types/schedule';
 
 interface Props {
   isOpen: boolean;

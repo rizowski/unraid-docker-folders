@@ -17,11 +17,26 @@ class ScheduleManager
   // One lock file per schedule, held for the whole of a run.
   const RUN_LOCK_PATTERN = '/tmp/unraid-docker-schedule-%d.lock';
 
-  private $db;
+  // A schedule is switched off after this many failed runs in a row. A
+  // 'skipped' run neither counts nor resets the streak. The plugin's twin is
+  // MAX_CONSECUTIVE_FAILURES in schedule.service.ts.
+  const MAX_CONSECUTIVE_FAILURES = 3;
 
-  public function __construct()
+  // disabled_reason values. Only 'container_missing' turns back on by itself.
+  const DISABLED_CONTAINER_MISSING = 'container_missing';
+  const DISABLED_REPEATED_FAILURES = 'repeated_failures';
+
+  /** @var callable|null replaces sendUnraidNotification(); tests set it */
+  public static $notifier = null;
+
+  private $db;
+  /** @var callable|null returns the raw Docker list or null; tests inject it */
+  private $lister;
+
+  public function __construct($lister = null)
   {
     $this->db = Database::getInstance();
+    $this->lister = $lister;
   }
 
   public function listSchedules($filters = [])
@@ -133,12 +148,20 @@ class ScheduleManager
 
     // A new target starts the orphan window over (#62). Otherwise a schedule
     // moved off a long-gone container would carry its old missing_since to
-    // the new one, and the next sweep could delete it at once.
+    // the new one, and the next sweep could disable it at once.
     $newType = $update['target_type'] ?? $schedule['target_type'];
     $newTarget = $update['target_id'] ?? $schedule['target_id'];
-    if ($newType !== $schedule['target_type'] || (string) $newTarget !== (string) $schedule['target_id']) {
+    $retargeted = $newType !== $schedule['target_type'] || (string) $newTarget !== (string) $schedule['target_id'];
+    if ($retargeted) {
       $update['missing_since'] = null;
       $update['missing_sweeps'] = 0;
+    }
+    // The user took charge of the schedule, by switching it on or off or by
+    // moving it to another target. What the plugin switched off no longer
+    // applies, and the failure streak starts again.
+    if (isset($data['enabled']) || $retargeted) {
+      $update['disabled_reason'] = null;
+      $update['consecutive_failures'] = 0;
     }
 
     if (isset($data['backup_config'])) {
@@ -240,18 +263,68 @@ class ScheduleManager
    */
   public static function announceDeleted($count)
   {
+    self::announce($count, 'deleted');
+  }
+
+  /** As announceDeleted(), after $count schedules were switched off or on. */
+  public static function announceUpdated($count)
+  {
+    self::announce($count, 'updated');
+  }
+
+  private static function announce($count, $event)
+  {
     if ($count <= 0) {
       return;
     }
     require_once __DIR__ . '/CronManager.php';
     CronManager::ensureSchedulerCron();
-    WebSocketPublisher::publish('schedules', 'deleted', ['count' => $count]);
+    WebSocketPublisher::publish('schedules', $event, ['count' => $count]);
+  }
+
+  /**
+   * Switch off the enabled schedules of a container the plugin just removed,
+   * with disabled_reason 'container_missing' so they turn back on if the
+   * container is added again (#62). Removal is confirmed, so there is no
+   * wait. A schedule the user already switched off is not touched. Stack
+   * schedules and backup archives are left alone.
+   *
+   * Database only. The caller passes the count to announceUpdated().
+   */
+  public function disableForContainer($containerName)
+  {
+    return (int) $this->db->update(
+      'schedules',
+      ['enabled' => 0, 'disabled_reason' => self::DISABLED_CONTAINER_MISSING, 'updated_at' => time()],
+      "target_type = 'container' AND target_id = ? AND enabled = 1",
+      [$containerName]
+    );
+  }
+
+  /**
+   * What the Remove button does to a container's schedules: delete them when
+   * the user asked, otherwise disable them. Announces the change.
+   *
+   * @return int schedules changed
+   */
+  public function handleRemovedContainer($containerName, $deleteSchedules)
+  {
+    if ($deleteSchedules) {
+      $count = $this->deleteForContainer($containerName);
+      self::announceDeleted($count);
+    } else {
+      $count = $this->disableForContainer($containerName);
+      self::announceUpdated($count);
+    }
+    return $count;
   }
 
   public function toggleSchedule($id, $enabled)
   {
     $update = [
       'enabled' => $enabled ? 1 : 0,
+      'disabled_reason' => null,
+      'consecutive_failures' => 0,
       'updated_at' => time(),
     ];
 
@@ -304,6 +377,8 @@ class ScheduleManager
 
         $update = [
           'enabled' => $enabled ? 1 : 0,
+          'disabled_reason' => null,
+          'consecutive_failures' => 0,
           'updated_at' => $now,
         ];
         if ($enabled) {
@@ -648,6 +723,14 @@ class ScheduleManager
     ]);
 
     try {
+      // A container that is not in a successful Docker list can only fail
+      // the action, every slot, until the sweep switches the schedule off.
+      // Record a quiet skip instead (#62). A failed list falls through to
+      // the action, which reports its own error as before.
+      if ($this->targetIsMissing($schedule)) {
+        return $this->finishMissingSkip($schedule, $id, $historyId, $startedAt, $about);
+      }
+
       $result = $this->dispatchAction($schedule);
       $status = $result['success'] ? 'success' : 'error';
       $message = $result['message'] ?? '';
@@ -663,15 +746,7 @@ class ScheduleManager
       }
 
       $this->db->update('schedule_history', $historyUpdate, 'id = ?', [$historyId]);
-
-      $this->db->update('schedules', [
-        'last_run_at' => $startedAt,
-        'last_run_status' => $status,
-        'last_run_message' => $message,
-        'next_run_at' => self::computeNextRun($schedule['cron_expression'], time()),
-        'updated_at' => time(),
-      ], 'id = ?', [$id]);
-
+      $this->recordRun($schedule, $id, $status, $message, $startedAt);
       $this->pruneHistory($id);
 
       return ['success' => $result['success'], 'schedule_id' => $id, 'status' => $status, 'message' => $message] + $about;
@@ -681,17 +756,89 @@ class ScheduleManager
         'status' => 'error',
         'message' => $e->getMessage(),
       ], 'id = ?', [$historyId]);
-
-      $this->db->update('schedules', [
-        'last_run_at' => $startedAt,
-        'last_run_status' => 'error',
-        'last_run_message' => $e->getMessage(),
-        'next_run_at' => self::computeNextRun($schedule['cron_expression'], time()),
-        'updated_at' => time(),
-      ], 'id = ?', [$id]);
+      $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt);
 
       return ['success' => false, 'schedule_id' => $id, 'status' => 'error', 'message' => $e->getMessage()] + $about;
     }
+  }
+
+  /**
+   * Write the outcome of a run on the schedule row, count it toward the
+   * failure streak and switch the schedule off on the third failure in a
+   * row. Success resets the streak. Never switches a schedule on, so a
+   * manual run cannot undo a switch-off.
+   */
+  private function recordRun(array $schedule, $id, $status, $message, $startedAt)
+  {
+    $update = [
+      'last_run_at' => $startedAt,
+      'last_run_status' => $status,
+      'last_run_message' => $message,
+      'next_run_at' => self::computeNextRun($schedule['cron_expression'], time()),
+      'updated_at' => time(),
+    ];
+
+    $row = $this->db->fetchOne('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?', [$id]);
+    $disabled = false;
+    if ($row) {
+      $streak = $status === 'error' ? (int) $row['consecutive_failures'] + 1 : 0;
+      $update['consecutive_failures'] = $streak;
+      if ($streak >= self::MAX_CONSECUTIVE_FAILURES && (int) $row['enabled'] === 1) {
+        $update['enabled'] = 0;
+        $update['disabled_reason'] = self::DISABLED_REPEATED_FAILURES;
+        $disabled = true;
+      }
+    }
+
+    $this->db->update('schedules', $update, 'id = ?', [$id]);
+
+    if ($disabled) {
+      CronManager::ensureSchedulerCron($this->db);
+      (self::$notifier ?? 'sendUnraidNotification')(
+        'Schedule disabled',
+        "Schedule '{$schedule['name']}' was disabled after " . self::MAX_CONSECUTIVE_FAILURES
+          . " failed runs in a row. Last error: {$message}",
+        'warning'
+      );
+    }
+  }
+
+  /** True only when a successful Docker list shows a container schedule's target gone. */
+  private function targetIsMissing(array $schedule)
+  {
+    if ($schedule['target_type'] !== 'container') {
+      return false;
+    }
+    require_once __DIR__ . '/ScheduleOrphans.php';
+    $raw = $this->lister ? ($this->lister)() : (new DockerClient())->listContainersRaw();
+    $names = ScheduleOrphans::namesFrom($raw);
+    return $names !== null && !in_array((string) $schedule['target_id'], $names, true);
+  }
+
+  /**
+   * Record a run that found its container gone as 'skipped'. Quiet: the
+   * result carries `silent`, which notifyScheduleResult() honors. Neither
+   * counts toward nor resets the failure streak.
+   */
+  private function finishMissingSkip(array $schedule, $id, $historyId, $startedAt, array $about)
+  {
+    $message = "Container '{$schedule['target_id']}' is missing";
+    $now = time();
+    $this->db->update('schedule_history', [
+      'finished_at' => $now,
+      'status' => 'skipped',
+      'message' => $message,
+    ], 'id = ?', [$historyId]);
+    $this->db->update('schedules', [
+      'last_run_at' => $startedAt,
+      'last_run_status' => 'skipped',
+      'last_run_message' => $message,
+      'next_run_at' => self::computeNextRun($schedule['cron_expression'], $now),
+      'updated_at' => $now,
+    ], 'id = ?', [$id]);
+    $this->pruneHistory($id);
+
+    return ['success' => true, 'schedule_id' => $id, 'status' => 'skipped', 'message' => $message, 'silent' => true] + $about;
   }
 
   public function getHistory($scheduleId, $limit = 50)
@@ -713,7 +860,7 @@ class ScheduleManager
     }
   }
 
-  private function dispatchAction($schedule)
+  protected function dispatchAction($schedule)
   {
     if ($schedule['action'] === 'backup') {
       return $this->executeBackup($schedule);

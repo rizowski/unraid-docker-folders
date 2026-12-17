@@ -20,15 +20,16 @@ require_once __DIR__ . '/ScheduleManager.php';
  */
 class ScheduleOrphans
 {
-  /** A schedule is removed on its own after its container has been gone this long. */
-  const REMOVE_AFTER_SECONDS = 86400;
+  /** A schedule is switched off once its container has been gone this long... */
+  const DISABLE_AFTER_SECONDS = 600;
   /**
-   * ...and only after it was seen gone on at least this many sweeps, about an
-   * hour of observed absence at MIN_INTERVAL. The window is wall-clock time, so
-   * without this two passing sightings a day apart (a recreate caught twice,
-   * with Docker down in between) would be enough.
+   * ...and only after it was seen gone on at least this many sweeps. The
+   * window is wall-clock time, so without this one passing sighting after a
+   * long gap (a recreate caught once, with Docker down in between) would be
+   * enough. Switching off loses nothing: the schedule keeps its settings and
+   * turns back on when the container returns.
    */
-  const MIN_SWEEPS = 12;
+  const MIN_SWEEPS = 2;
   /** The temporary name a recreate gives the original: `<name>-recreating-<unix seconds>`. */
   const RECREATING_PATTERN = '/^(.+)-recreating-\\d+$/';
   /** The sweep runs at most this often, from the once-a-minute runner. */
@@ -38,26 +39,25 @@ class ScheduleOrphans
   const STATE_PATH = '/var/run/' . PLUGIN_NAME . '.schedule-orphans';
   const LOCK_PATH = '/tmp/unraid-docker-schedule-orphans.lock';
 
-  /** When the sweep will remove the schedule, or null while it is not tracked. */
-  public static function removeAt($row)
-  {
-    $since = $row['missing_since'] ?? null;
-    return $since === null ? null : (int) $since + self::REMOVE_AFTER_SECONDS;
-  }
-
   /**
    * What one sweep does, from rows and a Docker list. Pure; the plugin's twin
    * is planOrphanSweep() in schedule-orphans.ts, and both read the same
    * fixture. A null $names (failed list) changes nothing, so a failed list
    * never starts, advances or completes the window. Stack rows are ignored.
    *
-   * @param array[] $rows id, target_type, target_id, missing_since, missing_sweeps
+   * - A name that is listed resets the window, and turns back on a schedule
+   *   this sweep switched off ('container_missing'). A schedule the user
+   *   switched off, or one off for repeated failures, is never turned on.
+   * - A name that is absent for DISABLE_AFTER_SECONDS over MIN_SWEEPS sweeps
+   *   switches off a schedule that is enabled right now.
+   *
+   * @param array[] $rows id, target_type, target_id, enabled, disabled_reason, missing_since, missing_sweeps
    * @param string[]|null $names
-   * @return array{updates: array[], delete: int[]}
+   * @return array{updates: array[], disable: int[], enable: int[]}
    */
   public static function planSweep($now, array $rows, $names)
   {
-    $plan = ['updates' => [], 'delete' => []];
+    $plan = ['updates' => [], 'disable' => [], 'enable' => []];
     if ($names === null) {
       return $plan;
     }
@@ -70,48 +70,58 @@ class ScheduleOrphans
       $since = $row['missing_since'] === null ? null : (int) $row['missing_since'];
       $sweeps = (int) $row['missing_sweeps'];
       if (isset($present[(string) $row['target_id']])) {
-        if ($since !== null || $sweeps !== 0) {
+        if (($row['disabled_reason'] ?? null) === ScheduleManager::DISABLED_CONTAINER_MISSING) {
+          $plan['enable'][] = $id;
+        } elseif ($since !== null || $sweeps !== 0) {
           $plan['updates'][] = ['id' => $id, 'missing_since' => null, 'missing_sweeps' => 0];
         }
         continue;
       }
       $since = $since ?? (int) $now;
       $sweeps += 1;
-      if ($now - $since >= self::REMOVE_AFTER_SECONDS && $sweeps >= self::MIN_SWEEPS) {
-        $plan['delete'][] = $id;
-      } else {
-        $plan['updates'][] = ['id' => $id, 'missing_since' => $since, 'missing_sweeps' => $sweeps];
+      if ((int) $row['enabled'] === 1 && $now - $since >= self::DISABLE_AFTER_SECONDS && $sweeps >= self::MIN_SWEEPS) {
+        $plan['disable'][] = $id;
       }
+      $plan['updates'][] = ['id' => $id, 'missing_since' => $since, 'missing_sweeps' => $sweeps];
     }
     return $plan;
   }
 
-  /** The notification for one automatic deletion. */
-  public static function removalNotice($row)
+  public static function disabledNotice($row)
   {
     return [
-      'subject' => 'Schedule removed',
-      'description' => "Schedule '{$row['name']}' was removed because container '{$row['target_id']}' no longer exists.",
+      'subject' => 'Schedule disabled',
+      'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. It turns back on if the container returns.",
+    ];
+  }
+
+  public static function enabledNotice($row)
+  {
+    return [
+      'subject' => 'Schedule enabled',
+      'description' => "Schedule '{$row['name']}' was turned back on because container '{$row['target_id']}' is back.",
     ];
   }
 
   /**
-   * One sweep: record absences, then delete what has been gone long enough.
-   * The live list is read again right before deleting, and a name that came
-   * back in between is kept (the next sweep resets it).
+   * One sweep: record absences, switch off what has been gone long enough,
+   * and turn back on what returned. The live list is read again right before
+   * switching off, and a name that came back in between is kept (the next
+   * sweep resets it).
    *
    * @param callable|null $lister returns the raw Docker list or null
-   * @return array[] the schedule rows deleted
+   * @return array{disabled: array[], enabled: array[]} the schedule rows changed
    */
   public static function sweep($now, $lister = null)
   {
+    $none = ['disabled' => [], 'enabled' => []];
     $names = self::liveNames($lister);
     if ($names === null) {
-      return [];
+      return $none;
     }
     $db = Database::getInstance();
     $rows = $db->fetchAll(
-      "SELECT id, name, target_type, target_id, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
+      "SELECT id, name, target_type, target_id, cron_expression, enabled, disabled_reason, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
     );
     $plan = self::planSweep($now, $rows, $names);
     if (!empty($plan['updates'])) {
@@ -127,13 +137,52 @@ class ScheduleOrphans
         throw $e;
       }
     }
-    if (empty($plan['delete'])) {
-      return [];
+    $byId = [];
+    foreach ($rows as $r) {
+      $byId[(int) $r['id']] = $r;
     }
-    $doomed = array_values(array_filter($rows, static function ($r) use ($plan) {
-      return in_array((int) $r['id'], $plan['delete'], true);
-    }));
-    return self::deleteStillOrphaned($doomed, self::liveNames($lister));
+    $enabled = [];
+    foreach ($plan['enable'] as $id) {
+      $row = $byId[$id];
+      // The UPDATE matches the reason and the target, so a schedule the user
+      // switched off or moved since the row was read is left alone. Turning
+      // back on starts from now: no catch-up run for the time it was off.
+      $changed = $db->update(
+        'schedules',
+        [
+          'enabled' => 1,
+          'disabled_reason' => null,
+          'missing_since' => null,
+          'missing_sweeps' => 0,
+          'next_run_at' => ScheduleManager::computeNextRun($row['cron_expression'], $now),
+          'updated_at' => $now,
+        ],
+        "id = ? AND target_type = 'container' AND target_id = ? AND disabled_reason = 'container_missing'",
+        [$id, (string) $row['target_id']]
+      );
+      if ($changed > 0) {
+        $enabled[] = $row;
+      }
+    }
+    $disabled = [];
+    if (!empty($plan['disable'])) {
+      $doomed = array_values(array_filter($rows, static function ($r) use ($plan) {
+        return in_array((int) $r['id'], $plan['disable'], true);
+      }));
+      foreach (self::find($doomed, self::liveNames($lister)) as $row) {
+        // Only a schedule that is enabled right now, on the same target.
+        $changed = $db->update(
+          'schedules',
+          ['enabled' => 0, 'disabled_reason' => ScheduleManager::DISABLED_CONTAINER_MISSING, 'updated_at' => $now],
+          "id = ? AND enabled = 1 AND target_type = 'container' AND target_id = ?",
+          [(int) $row['id'], (string) $row['target_id']]
+        );
+        if ($changed > 0) {
+          $disabled[] = $row;
+        }
+      }
+    }
+    return ['disabled' => $disabled, 'enabled' => $enabled];
   }
 
   /**
@@ -175,10 +224,14 @@ class ScheduleOrphans
         return;
       }
       @touch(self::STATE_PATH);
-      $deleted = self::sweep($now);
-      ScheduleManager::announceDeleted(count($deleted));
-      foreach ($deleted as $row) {
-        $n = self::removalNotice($row);
+      $result = self::sweep($now);
+      ScheduleManager::announceUpdated(count($result['disabled']) + count($result['enabled']));
+      foreach ($result['disabled'] as $row) {
+        $n = self::disabledNotice($row);
+        sendUnraidNotification($n['subject'], $n['description'], 'normal');
+      }
+      foreach ($result['enabled'] as $row) {
+        $n = self::enabledNotice($row);
         sendUnraidNotification($n['subject'], $n['description'], 'normal');
       }
     });
@@ -247,7 +300,7 @@ class ScheduleOrphans
       return ['docker_available' => false, 'orphans' => []];
     }
     $rows = Database::getInstance()->fetchAll(
-      "SELECT id, name, target_type, target_id, action, enabled, missing_since FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
+      "SELECT id, name, target_type, target_id, action, enabled, disabled_reason FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
     );
     $orphans = array_map(static function ($s) {
       return [
@@ -256,7 +309,7 @@ class ScheduleOrphans
         'target_id' => $s['target_id'],
         'action' => $s['action'],
         'enabled' => (bool) $s['enabled'],
-        'remove_at' => self::removeAt($s),
+        'disabled_reason' => $s['disabled_reason'],
       ];
     }, self::find($rows, $names));
     return ['docker_available' => true, 'orphans' => $orphans];

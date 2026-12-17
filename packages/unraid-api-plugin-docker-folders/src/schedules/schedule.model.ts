@@ -24,6 +24,11 @@ export class DockerFoldersSchedule {
     @Field(() => String) action!: string;
     @Field(() => String) cronExpression!: string;
     @Field(() => Boolean) enabled!: boolean;
+    @Field(() => String, {
+        nullable: true,
+        description: "Why the plugin switched it off: 'container_missing' or 'repeated_failures'. Null otherwise.",
+    })
+    disabledReason!: string | null;
     @Field(() => String, { nullable: true }) backupConfigJson!: string | null;
     @Field(() => Int, { nullable: true }) lastRunAt!: number | null;
     @Field(() => String, { nullable: true }) lastRunStatus!: string | null;
@@ -62,7 +67,7 @@ export class DockerFoldersOrphanedSchedule {
     @Field(() => String) targetId!: string;
     @Field(() => String) action!: string;
     @Field(() => Boolean) enabled!: boolean;
-    @Field(() => Int, { nullable: true }) removeAt!: number | null;
+    @Field(() => String, { nullable: true }) disabledReason!: string | null;
 }
 
 @ObjectType()

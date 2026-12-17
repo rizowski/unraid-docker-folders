@@ -81,6 +81,9 @@
     <testsuite name="ContainerRemoveSchedules">
       <file>ContainerRemoveSchedulesTest.php</file>
     </testsuite>
+    <testsuite name="ScheduleRunSafety">
+      <file>ScheduleRunSafetyTest.php</file>
+    </testsuite>
     <testsuite name="ScheduleOrphans">
       <file>ScheduleOrphansTest.php</file>
     </testsuite>

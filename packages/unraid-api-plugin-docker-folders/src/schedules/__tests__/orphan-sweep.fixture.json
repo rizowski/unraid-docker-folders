@@ -1,71 +1,400 @@
 {
-  "removeAfterSeconds": 86400,
+  "disableAfterSeconds": 600,
+  "minSweeps": 2,
   "cases": [
     {
       "name": "first sighting starts the window",
-      "now": 1000000, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": null, "missing_sweeps": 0}],
-      "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 1}], "delete": []
+      "now": 1000000,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 1
+        }
+      ],
+      "disable": [],
+      "enable": []
     },
     {
-      "name": "a second sweep inside 24 hours keeps the schedule",
-      "now": 1050000, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 1}],
-      "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 2}], "delete": []
+      "name": "a second sweep inside ten minutes keeps the schedule on",
+      "now": 1000300,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 1
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 2
+        }
+      ],
+      "disable": [],
+      "enable": []
     },
     {
-      "name": "missing 24 hours over twelve sweeps deletes",
-      "now": 1086400, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 11}],
-      "updates": [], "delete": [1]
+      "name": "ten minutes over two sweeps disables",
+      "now": 1000600,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 1
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 2
+        }
+      ],
+      "disable": [
+        1
+      ],
+      "enable": []
     },
     {
-      "name": "24 hours with only two sightings keeps",
-      "now": 1086400, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 1}],
-      "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 2}], "delete": []
+      "name": "long gone and seen again on a later sweep disables",
+      "now": 1090000,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 6
+        }
+      ],
+      "disable": [
+        1
+      ],
+      "enable": []
     },
     {
-      "name": "the twelfth sighting long after 24 hours deletes",
-      "now": 1500000, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 11}],
-      "updates": [], "delete": [1]
+      "name": "ten minutes with only one sighting keeps",
+      "now": 1000900,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 0
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 1
+        }
+      ],
+      "disable": [],
+      "enable": []
     },
     {
-      "name": "one second short of 24 hours keeps",
-      "now": 1086399, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 5}],
-      "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 6}], "delete": []
+      "name": "one second short of ten minutes keeps",
+      "now": 1000599,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 6
+        }
+      ],
+      "disable": [],
+      "enable": []
     },
     {
-      "name": "a long window with only one sweep so far keeps",
-      "now": 1200000, "names": ["nginx"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": null, "missing_sweeps": 0}],
-      "updates": [{"id": 1, "missing_since": 1200000, "missing_sweeps": 1}], "delete": []
+      "name": "a schedule the user switched off is tracked but never disabled",
+      "now": 1002000,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 6
+        }
+      ],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a schedule already off for a missing container is not disabled again",
+      "now": 1002000,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": "container_missing",
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": 1000000,
+          "missing_sweeps": 6
+        }
+      ],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a listed name turns a container_missing schedule back on",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": "container_missing",
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [],
+      "disable": [],
+      "enable": [
+        1
+      ]
+    },
+    {
+      "name": "a listed name never turns on a schedule the user switched off",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a listed name never turns on a repeated_failures schedule",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": "repeated_failures",
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a listed name resets the window of an enabled schedule",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a listed name with nothing tracked changes nothing",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "updates": [],
+      "disable": [],
+      "enable": []
     },
     {
       "name": "a failed list changes nothing",
-      "now": 1200000, "names": null,
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 9}],
-      "updates": [], "delete": []
+      "now": 1090000,
+      "names": null,
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 11
+        },
+        {
+          "id": 2,
+          "target_type": "container",
+          "target_id": "nginx",
+          "enabled": 0,
+          "disabled_reason": "container_missing",
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "updates": [],
+      "disable": [],
+      "enable": []
     },
     {
-      "name": "the name coming back resets the window",
-      "now": 1050000, "names": ["test-app"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 3}],
-      "updates": [{"id": 1, "missing_since": null, "missing_sweeps": 0}], "delete": []
-    },
-    {
-      "name": "a listed (stopped) container is never tracked",
-      "now": 1050000, "names": ["test-app"],
-      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": null, "missing_sweeps": 0}],
-      "updates": [], "delete": []
-    },
-    {
-      "name": "stack schedules are untouched",
-      "now": 1086400, "names": [],
-      "rows": [{"id": 2, "target_type": "stack", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 9}],
-      "updates": [], "delete": []
+      "name": "stack rows are ignored",
+      "now": 1090000,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "stack",
+          "target_id": "test-app",
+          "enabled": 1,
+          "disabled_reason": null,
+          "missing_since": 1000000,
+          "missing_sweeps": 11
+        }
+      ],
+      "updates": [],
+      "disable": [],
+      "enable": []
     }
   ]
 }

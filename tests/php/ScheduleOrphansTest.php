@@ -44,9 +44,9 @@ final class ScheduleOrphansTest extends TestCase
         $instance->setValue(null, null);
     }
 
-    private function schedule(string $type, string $target, int $enabled = 1): int
+    private function schedule(string $type, string $target, int $enabled = 1, array $extra = []): int
     {
-        return (int) $this->db->insert('schedules', [
+        return (int) $this->db->insert('schedules', $extra + [
             'name' => "$type:$target",
             'target_type' => $type,
             'target_id' => $target,
@@ -143,13 +143,14 @@ final class ScheduleOrphansTest extends TestCase
         $this->assertSame([$back, $stack], $left);
     }
 
-    // ---- automatic removal (#62) ----
+    // ---- the sweep disables and re-enables (#62) ----
+
+    private const FIXTURE = __DIR__ . '/../../packages/unraid-api-plugin-docker-folders/src/schedules/__tests__/orphan-sweep.fixture.json';
 
     /** The cases shared with the plugin's orphan-sweep.spec.ts. */
     public static function sweepCases(): array
     {
-        $path = __DIR__ . '/../../packages/unraid-api-plugin-docker-folders/src/schedules/__tests__/orphan-sweep.fixture.json';
-        $fixture = json_decode((string) file_get_contents($path), true);
+        $fixture = json_decode((string) file_get_contents(self::FIXTURE), true);
         $out = [];
         foreach ($fixture['cases'] as $case) {
             $out[$case['name']] = [$case];
@@ -158,11 +159,11 @@ final class ScheduleOrphansTest extends TestCase
     }
 
     #[Test]
-    public function theRemovalWindowMatchesTheFixture(): void
+    public function theWindowMatchesTheFixture(): void
     {
-        $path = __DIR__ . '/../../packages/unraid-api-plugin-docker-folders/src/schedules/__tests__/orphan-sweep.fixture.json';
-        $fixture = json_decode((string) file_get_contents($path), true);
-        $this->assertSame($fixture['removeAfterSeconds'], ScheduleOrphans::REMOVE_AFTER_SECONDS);
+        $fixture = json_decode((string) file_get_contents(self::FIXTURE), true);
+        $this->assertSame($fixture['disableAfterSeconds'], ScheduleOrphans::DISABLE_AFTER_SECONDS);
+        $this->assertSame($fixture['minSweeps'], ScheduleOrphans::MIN_SWEEPS);
     }
 
     #[Test]
@@ -171,7 +172,8 @@ final class ScheduleOrphansTest extends TestCase
     {
         $plan = ScheduleOrphans::planSweep($case['now'], $case['rows'], $case['names']);
         $this->assertSame($case['updates'], $plan['updates']);
-        $this->assertSame($case['delete'], $plan['delete']);
+        $this->assertSame($case['disable'], $plan['disable']);
+        $this->assertSame($case['enable'], $plan['enable']);
     }
 
     private function sweepAt(int $now, ?array $list): array
@@ -179,92 +181,152 @@ final class ScheduleOrphansTest extends TestCase
         return ScheduleOrphans::sweep($now, fn() => $list);
     }
 
-    private function state(int $id): array
+    private function row(int $id): array
     {
-        return $this->db->fetchOne('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [$id]);
+        return $this->db->fetchOne('SELECT * FROM schedules WHERE id = ?', [$id]);
     }
 
-    /** Mark a schedule as seen gone since $since on $sweeps sweeps. */
-    private function missing(int $id, int $since, int $sweeps): void
+    private function idList(array $rows): array
     {
-        $this->db->update('schedules', ['missing_since' => $since, 'missing_sweeps' => $sweeps], 'id = ?', [$id]);
+        return array_map(fn($r) => (int) $r['id'], $rows);
     }
 
     #[Test]
-    public function aContainerGoneForADayOverEnoughSweepsIsDeletedAndReported(): void
+    public function aContainerGoneTenMinutesOverTwoSweepsIsDisabledOnceAndNothingIsDeleted(): void
     {
         $id = $this->schedule('container', 'test-app');
         $other = $this->schedule('container', 'nginx');
         $stack = $this->schedule('stack', 'test-app');
 
-        $this->assertSame([], $this->sweepAt(1000000, self::listed('nginx')));
-        $this->assertSame([], $this->sweepAt(1050000, self::listed('nginx')));
-        $this->assertSame(1000000, (int) $this->state($id)['missing_since']);
-        $this->assertSame(2, (int) $this->state($id)['missing_sweeps']);
+        $r = $this->sweepAt(1000000, self::listed('nginx'));
+        $this->assertSame([], $r['disabled']);
+        $r = $this->sweepAt(1000300, self::listed('nginx'));
+        $this->assertSame([], $r['disabled'], 'under ten minutes');
+        $this->assertSame(1, (int) $this->row($id)['enabled']);
 
-        // Two sightings a day apart are not enough on their own.
-        $this->assertSame([], $this->sweepAt(1086400, self::listed('nginx')));
-        $this->assertSame(3, (int) $this->state($id)['missing_sweeps']);
-        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+        $r = $this->sweepAt(1000600, self::listed('nginx'));
+        $this->assertSame([$id], $this->idList($r['disabled']));
+        $notice = ScheduleOrphans::disabledNotice($r['disabled'][0]);
+        $this->assertSame(
+            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It turns back on if the container returns.",
+            $notice['description']
+        );
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('container_missing', $s['disabled_reason']);
 
-        $deleted = $this->sweepAt(1086400, self::listed('nginx'));
-
-        $this->assertSame([$id], array_map(fn($r) => (int) $r['id'], $deleted));
-        $notice = ScheduleOrphans::removalNotice($deleted[0]);
-        $this->assertStringContainsString("'test-app' no longer exists", $notice['description']);
-        $this->assertStringContainsString("test-app", $notice['description']);
-        $left = array_map(fn($r) => (int) $r['id'], $this->db->fetchAll('SELECT id FROM schedules ORDER BY id'));
-        $this->assertSame([$other, $stack], $left);
+        // Not disabled, and so not announced, a second time.
+        $r = $this->sweepAt(1000900, self::listed('nginx'));
+        $this->assertSame([], $r['disabled']);
+        $this->assertSame([$id, $other, $stack], $this->idList($this->db->fetchAll('SELECT id FROM schedules ORDER BY id')));
+        $this->assertSame(1, (int) $this->row($other)['enabled']);
+        $this->assertSame(1, (int) $this->row($stack)['enabled'], 'a stack schedule is never touched');
     }
 
     #[Test]
-    public function aFailedListDoesNotMoveTheWindow(): void
+    public function oneSightingIsNeverEnough(): void
     {
-        $id = $this->schedule('container', 'test-app');
-        $this->sweepAt(1000000, []);
-        $before = $this->state($id);
-
-        $this->assertSame([], $this->sweepAt(2000000, null));
-
-        $this->assertSame($before, $this->state($id));
+        $id = $this->schedule('container', 'test-app', 1, ['missing_since' => 1000000, 'missing_sweeps' => 0]);
+        $r = $this->sweepAt(1090000, []);
+        $this->assertSame([], $r['disabled']);
+        $this->assertSame(1, (int) $this->row($id)['enabled']);
     }
 
     #[Test]
-    public function aNameThatReturnsResetsTheWindow(): void
+    public function aScheduleTheUserSwitchedOffIsNeverTouchedOrTurnedOn(): void
     {
-        $id = $this->schedule('container', 'test-app');
-        $this->sweepAt(1000000, []);
-        $this->sweepAt(1050000, self::listed('test-app'));
+        $id = $this->schedule('container', 'test-app', 0, ['missing_since' => 1000000, 'missing_sweeps' => 5]);
 
-        $s = $this->state($id);
+        $r = $this->sweepAt(1090000, []);
+        $this->assertSame([], $r['disabled']);
+        $this->assertNull($this->row($id)['disabled_reason']);
+
+        $r = $this->sweepAt(1090600, self::listed('test-app'));
+        $this->assertSame([], $r['enabled']);
+        $this->assertSame(0, (int) $this->row($id)['enabled']);
+    }
+
+    #[Test]
+    public function aNameThatReturnsTurnsTheScheduleBackOnFromNow(): void
+    {
+        $id = $this->schedule('container', 'test-app', 1, ['next_run_at' => 1000]);
+        $this->sweepAt(1000000, []);
+        $this->sweepAt(1000600, []);
+        $this->assertSame('container_missing', $this->row($id)['disabled_reason']);
+
+        $now = 1700000000;
+        $r = $this->sweepAt($now, self::listed('test-app'));
+
+        $this->assertSame([$id], $this->idList($r['enabled']));
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['disabled_reason']);
         $this->assertNull($s['missing_since']);
         $this->assertSame(0, (int) $s['missing_sweeps']);
+        $this->assertSame(ScheduleManager::computeNextRun('0 3 * * *', $now), (int) $s['next_run_at']);
+        $this->assertGreaterThan($now, (int) $s['next_run_at'], 'no catch-up run');
+
+        // Once only.
+        $this->assertSame([], $this->sweepAt($now + 300, self::listed('test-app'))['enabled']);
     }
 
     #[Test]
-    public function aNameThatReturnsBeforeTheDeleteIsKept(): void
+    public function aScheduleDisabledForFailuresIsNeverTurnedBackOn(): void
+    {
+        $id = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'repeated_failures']);
+        $r = $this->sweepAt(1000000, self::listed('test-app'));
+        $this->assertSame([], $r['enabled']);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('repeated_failures', $s['disabled_reason']);
+    }
+
+    #[Test]
+    public function aFailedListChangesNothing(): void
+    {
+        $gone = $this->schedule('container', 'test-app', 1, ['missing_since' => 1000000, 'missing_sweeps' => 11]);
+        $off = $this->schedule('container', 'nginx', 0, ['disabled_reason' => 'container_missing']);
+        $before = [$this->row($gone), $this->row($off)];
+
+        $r = $this->sweepAt(2000000, null);
+
+        $this->assertSame(['disabled' => [], 'enabled' => []], $r);
+        $this->assertSame($before, [$this->row($gone), $this->row($off)]);
+    }
+
+    #[Test]
+    public function aStoppedContainerIsNeverDisabled(): void
     {
         $id = $this->schedule('container', 'test-app');
-        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+        $this->sweepAt(1000000, self::listed('test-app'));
+        $this->sweepAt(1001000, self::listed('test-app'));
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['missing_since']);
+    }
+
+    #[Test]
+    public function aNameThatReturnsBeforeTheDisableIsKept(): void
+    {
+        $id = $this->schedule('container', 'test-app', 1, ['missing_since' => 1000000, 'missing_sweeps' => 1]);
         $calls = 0;
-        // Gone on the first read, back on the re-check right before deleting.
-        $deleted = ScheduleOrphans::sweep(1086400, function () use (&$calls) {
+        // Gone on the first read, back on the re-check right before disabling.
+        $r = ScheduleOrphans::sweep(1000600, function () use (&$calls) {
             return ++$calls === 1 ? [] : self::listed('test-app');
         });
 
         $this->assertSame(2, $calls, 'the re-check must run');
-        $this->assertSame([], $deleted);
-        $this->assertSame(1, (int) $this->db->fetchValue('SELECT COUNT(*) FROM schedules WHERE id = ?', [$id]));
+        $this->assertSame([], $r['disabled']);
+        $this->assertSame(1, (int) $this->row($id)['enabled']);
     }
 
     #[Test]
-    public function aScheduleRetargetedDuringTheSweepIsNotDeleted(): void
+    public function aScheduleRetargetedDuringTheSweepIsNotDisabled(): void
     {
-        $id = $this->schedule('container', 'test-app');
-        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+        $id = $this->schedule('container', 'test-app', 1, ['missing_since' => 1000000, 'missing_sweeps' => 1]);
         $calls = 0;
         // The user points the schedule at nginx between the two reads.
-        $deleted = ScheduleOrphans::sweep(1086400, function () use (&$calls, $id) {
+        $r = ScheduleOrphans::sweep(1000600, function () use (&$calls, $id) {
             if (++$calls === 2) {
                 $this->db->update('schedules', ['target_id' => 'nginx'], 'id = ?', [$id]);
             }
@@ -272,8 +334,8 @@ final class ScheduleOrphansTest extends TestCase
         });
 
         $this->assertSame(2, $calls);
-        $this->assertSame([], $deleted);
-        $this->assertSame('nginx', $this->db->fetchValue('SELECT target_id FROM schedules WHERE id = ?', [$id]));
+        $this->assertSame([], $r['disabled']);
+        $this->assertSame(1, (int) $this->row($id)['enabled']);
     }
 
     #[Test]
@@ -286,36 +348,63 @@ final class ScheduleOrphansTest extends TestCase
     }
 
     #[Test]
-    public function retargetingAScheduleStartsTheWindowOver(): void
+    public function aRecreateSeenOnceNeverDisablesAnything(): void
     {
-        // Disabled, so the cron rebuild in updateSchedule has nothing to write.
-        $id = $this->schedule('container', 'test-app', 0);
-        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+        $id = $this->schedule('container', 'test-app', 1, ['missing_since' => 1000000, 'missing_sweeps' => 1]);
+        // New id, same name: one sighting resets the window.
+        $this->sweepAt(1090000, [['Id' => 'new-id', 'Names' => ['/test-app'], 'State' => 'running']]);
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['missing_since']);
+    }
+
+    #[Test]
+    public function retargetingAScheduleStartsTheWindowOverAndClearsTheReason(): void
+    {
+        $id = $this->schedule('container', 'test-app', 0, ['missing_since' => 1000000, 'missing_sweeps' => 1, 'disabled_reason' => 'container_missing']);
 
         (new ScheduleManager())->updateSchedule($id, ['name' => 'renamed']);
-        $this->assertSame(1000000, (int) $this->state($id)['missing_since'], 'an edit that keeps the target keeps the window');
+        $s = $this->row($id);
+        $this->assertSame(1000000, (int) $s['missing_since'], 'an edit that keeps the target keeps the window');
+        $this->assertSame('container_missing', $s['disabled_reason']);
 
         (new ScheduleManager())->updateSchedule($id, ['target_id' => 'new-app']);
-        $s = $this->state($id);
+        $s = $this->row($id);
         $this->assertNull($s['missing_since']);
         $this->assertSame(0, (int) $s['missing_sweeps']);
-        $this->assertSame([], $this->sweepAt(1086400, []), 'the next sweep only starts a new window');
+        $this->assertNull($s['disabled_reason']);
     }
 
     #[Test]
-    public function aStoppedContainerIsNeverTracked(): void
+    public function aUserEditThatSetsEnabledClearsTheReasonSoTheScheduleStaysAsTheUserLeftIt(): void
     {
-        $id = $this->schedule('container', 'test-app');
-        $this->sweepAt(1000000, self::listed('test-app'));
-        $this->assertNull($this->state($id)['missing_since']);
+        $id = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
+
+        (new ScheduleManager())->updateSchedule($id, ['enabled' => false]);
+
+        $s = $this->row($id);
+        $this->assertNull($s['disabled_reason']);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame([], $this->sweepAt(1000000, self::listed('test-app'))['enabled'], 'never turned on again by the sweep');
     }
 
     #[Test]
-    public function theOrphanListShowsWhenARemovalIsDue(): void
+    public function toggleAndBulkClearTheReason(): void
     {
-        $this->schedule('container', 'test-app');
-        $this->sweepAt(1000000, []);
+        $a = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
+        $b = $this->schedule('container', 'nginx', 0, ['disabled_reason' => 'repeated_failures', 'consecutive_failures' => 3]);
+        (new ScheduleManager())->toggleSchedule($a, false);
+        (new ScheduleManager())->bulkSetEnabled([['id' => $b, 'enabled' => false]]);
+        $this->assertNull($this->row($a)['disabled_reason']);
+        $this->assertNull($this->row($b)['disabled_reason']);
+        $this->assertSame(0, (int) $this->row($b)['consecutive_failures']);
+    }
+
+    #[Test]
+    public function theOrphanListReportsTheReason(): void
+    {
+        $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
         $r = ScheduleOrphans::listOrphans(fn() => []);
-        $this->assertSame(1000000 + ScheduleOrphans::REMOVE_AFTER_SECONDS, $r['orphans'][0]['remove_at']);
+        $this->assertSame('container_missing', $r['orphans'][0]['disabled_reason']);
     }
 }

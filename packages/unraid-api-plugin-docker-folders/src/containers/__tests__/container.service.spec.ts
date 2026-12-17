@@ -294,7 +294,7 @@ describe('ContainerService', () => {
     });
 
     describe('remove and schedules (#62)', () => {
-        function seed(targetType: string, targetId: string, action = 'restart'): number {
+        function seed(targetType: string, targetId: string, action = 'restart', enabled = 1): number {
             const handle = new DatabaseSync(temp.path);
             try {
                 handle.exec('PRAGMA foreign_keys = ON');
@@ -302,9 +302,9 @@ describe('ContainerService', () => {
                     .prepare(
                         `INSERT INTO schedules (name, target_type, target_id, action, cron_expression,
                             enabled, next_run_at, created_at, updated_at)
-                         VALUES (?, ?, ?, ?, '0 3 * * *', 1, 1000, 0, 0)`
+                         VALUES (?, ?, ?, ?, '0 3 * * *', ?, 1000, 0, 0)`
                     )
-                    .run(`${targetType}:${targetId}:${action}`, targetType, targetId, action);
+                    .run(`${targetType}:${targetId}:${action}`, targetType, targetId, action, enabled);
                 return Number(result.lastInsertRowid);
             } finally {
                 handle.close();
@@ -316,12 +316,28 @@ describe('ContainerService', () => {
                 .rows('SELECT target_type, target_id FROM schedules ORDER BY id')
                 .map((r) => `${r.target_type}:${r.target_id}`);
 
-        it('removes every schedule that targets the removed container', async () => {
+        const state = (id: number) =>
+            temp.rows('SELECT enabled, disabled_reason FROM schedules WHERE id = ?', [id])[0];
+
+        it('without the flag disables the enabled schedules at once and keeps them', async () => {
+            const a = seed('container', 'test-app', 'restart');
+            const b = seed('container', 'test-app', 'backup');
+            const userOff = seed('container', 'test-app', 'stop', 0);
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            expect(state(a)).toEqual({ enabled: 0, disabled_reason: 'container_missing' });
+            expect(state(b)).toEqual({ enabled: 0, disabled_reason: 'container_missing' });
+            expect(state(userOff)).toEqual({ enabled: 0, disabled_reason: null });
+        });
+
+        it('with deleteSchedules deletes every schedule that targets the container', async () => {
             seed('container', 'test-app', 'restart');
             seed('container', 'test-app', 'backup');
             const { service } = build({ Name: '/test-app' });
 
-            await service.remove('abc');
+            await service.remove('abc', false, true);
 
             const left = temp.rows(
                 "SELECT id FROM schedules WHERE target_type = 'container' AND target_id = 'test-app'"
@@ -329,11 +345,20 @@ describe('ContainerService', () => {
             expect(left, `expected 0 schedules, got ${left}`).toBe(0);
         });
 
+        it('leaves no enabled schedule to fail on the removed container', async () => {
+            seed('container', 'test-app');
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            expect(temp.rows("SELECT id FROM schedules WHERE enabled = 1 AND target_id = 'test-app'")).toHaveLength(0);
+        });
+
         it('keeps a stack schedule that has the same name', async () => {
             seed('stack', 'test-app');
             const { service } = build({ Name: '/test-app' });
 
-            await service.remove('abc');
+            await service.remove('abc', false, true);
 
             expect(targets()).toEqual(['stack:test-app']);
         });
@@ -366,7 +391,7 @@ describe('ContainerService', () => {
             handle.close();
             const { service } = build({ Name: '/test-app' });
 
-            await service.remove('abc');
+            await service.remove('abc', false, true);
 
             const history = temp.rows('SELECT schedule_id FROM schedule_history').map((r) => r.schedule_id);
             expect(history).toContain(keep);

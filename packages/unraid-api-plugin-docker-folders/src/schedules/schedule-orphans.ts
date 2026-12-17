@@ -7,7 +7,9 @@ import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
 import { stripLeadingSlash } from '../updates/docker-refs.js';
 import { nowSeconds } from '../util/time.js';
+import { computeNextRun } from './cron.js';
 import { sendUnraidNotification } from './schedule-notifications.js';
+import { DISABLED_CONTAINER_MISSING } from './schedule.service.js';
 
 /**
  * Container schedules whose container no longer exists (#62). Ported from
@@ -22,15 +24,16 @@ import { sendUnraidNotification } from './schedule-notifications.js';
  * usually `compose down`, not gone, and nothing here can tell the two apart.
  */
 
-/** A schedule is removed on its own after its container has been gone this long... */
-export const REMOVE_AFTER_SECONDS = 86400;
+/** A schedule is switched off once its container has been gone this long... */
+export const DISABLE_AFTER_SECONDS = 600;
 /**
- * ...and only after it was seen gone on at least this many sweeps, about an
- * hour of observed absence at MIN_SWEEP_INTERVAL_SECONDS. The window is
- * wall-clock time, so without this two passing sightings a day apart (a
- * recreate caught twice, with Docker down in between) would be enough.
+ * ...and only after it was seen gone on at least this many sweeps. The window
+ * is wall-clock time, so without this one passing sighting after a long gap
+ * (a recreate caught once, with Docker down in between) would be enough.
+ * Switching off loses nothing: the schedule keeps its settings and turns back
+ * on when the container returns.
  */
-export const MIN_SWEEPS = 12;
+export const MIN_SWEEPS = 2;
 /** The temporary name a recreate gives the original: `<name>-recreating-<unix seconds>`. */
 const RECREATING_PATTERN = /^(.+)-recreating-\d+$/;
 /** The sweep runs at most this often, from the once-a-minute runner. */
@@ -42,40 +45,51 @@ export interface SweepRow {
     id: number;
     target_type: string;
     target_id: string;
+    enabled: number;
+    disabled_reason: string | null;
     missing_since: number | null;
     missing_sweeps: number;
 }
 
 export interface SweepPlan {
     updates: { id: number; missing_since: number | null; missing_sweeps: number }[];
-    delete: number[];
+    disable: number[];
+    enable: number[];
 }
 
 /**
  * What one sweep does, from rows and a Docker list. Pure. PHP's twin is
  * `ScheduleOrphans::planSweep`, and both read `orphan-sweep.fixture.json`.
- * A null `names` (failed list) changes nothing, so a failed list never
- * starts, advances or completes the window. Stack rows are ignored.
+ * A null `names` (failed list) changes nothing. Stack rows are ignored.
+ *
+ * A listed name resets the window and turns back on a schedule the sweep
+ * switched off ('container_missing'); a schedule the user switched off, or
+ * one off for repeated failures, is never turned on. A name absent for
+ * DISABLE_AFTER_SECONDS over MIN_SWEEPS sweeps switches off a schedule that
+ * is enabled right now.
  */
 export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string> | null): SweepPlan {
-    const plan: SweepPlan = { updates: [], delete: [] };
+    const plan: SweepPlan = { updates: [], disable: [], enable: [] };
     if (names === null) return plan;
     for (const row of rows) {
         if (row.target_type !== 'container') continue;
         const id = Number(row.id);
-        let since = row.missing_since === null ? null : Number(row.missing_since);
-        let sweeps = Number(row.missing_sweeps);
+        const since = row.missing_since === null ? null : Number(row.missing_since);
+        const sweeps = Number(row.missing_sweeps);
         if (names.has(row.target_id)) {
-            if (since !== null || sweeps !== 0) plan.updates.push({ id, missing_since: null, missing_sweeps: 0 });
+            if (row.disabled_reason === DISABLED_CONTAINER_MISSING) {
+                plan.enable.push(id);
+            } else if (since !== null || sweeps !== 0) {
+                plan.updates.push({ id, missing_since: null, missing_sweeps: 0 });
+            }
             continue;
         }
-        since = since ?? now;
-        sweeps += 1;
-        if (now - since >= REMOVE_AFTER_SECONDS && sweeps >= MIN_SWEEPS) {
-            plan.delete.push(id);
-        } else {
-            plan.updates.push({ id, missing_since: since, missing_sweeps: sweeps });
+        const first = since ?? now;
+        const count = sweeps + 1;
+        if (Number(row.enabled) === 1 && now - first >= DISABLE_AFTER_SECONDS && count >= MIN_SWEEPS) {
+            plan.disable.push(id);
         }
+        plan.updates.push({ id, missing_since: first, missing_sweeps: count });
     }
     return plan;
 }
@@ -90,8 +104,7 @@ export interface OrphanSchedule {
     target_id: string;
     action: string;
     enabled: boolean;
-    /** When the sweep will remove it, or null while it is not tracked. */
-    remove_at: number | null;
+    disabled_reason: string | null;
 }
 
 export interface OrphanList {
@@ -105,7 +118,7 @@ interface ContainerScheduleRow {
     target_id: string;
     action: string;
     enabled: number;
-    missing_since: number | null;
+    disabled_reason: string | null;
 }
 
 /** The names Docker lists, or null when the list failed. */
@@ -171,7 +184,7 @@ export class ScheduleOrphanService {
             (db) =>
                 db
                     .prepare(
-                        "SELECT id, name, target_id, action, enabled, missing_since FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
+                        "SELECT id, name, target_id, action, enabled, disabled_reason FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
                     )
                     .all() as unknown as ContainerScheduleRow[]
         );
@@ -186,7 +199,7 @@ export class ScheduleOrphanService {
             target_id: row.target_id,
             action: row.action,
             enabled: Boolean(row.enabled),
-            remove_at: row.missing_since === null ? null : Number(row.missing_since) + REMOVE_AFTER_SECONDS,
+            disabled_reason: row.disabled_reason ?? null,
         }));
         return { docker_available: true, orphans };
     }
@@ -212,58 +225,93 @@ export class ScheduleOrphanService {
     }
 
     /**
-     * The automatic removal, run from the scheduler's tick. At most once per
-     * MIN_SWEEP_INTERVAL_SECONDS. Records absences, then deletes what has been
-     * gone long enough, after reading the live list again. Returns the rows
-     * deleted. Mirrors `ScheduleOrphans::sweep` and `run`.
+     * The automatic pass, run from the scheduler's tick. At most once per
+     * MIN_SWEEP_INTERVAL_SECONDS. Records absences, switches off what has
+     * been gone long enough (after reading the live list again) and turns
+     * back on what returned. Mirrors `ScheduleOrphans::sweep` and `run`.
      */
     async sweep(
         now = nowSeconds(),
         notify: typeof sendUnraidNotification = sendUnraidNotification
-    ): Promise<{ id: number; name: string; target_id: string }[]> {
-        if (this.sweeping || now - this.lastSweepAt < MIN_SWEEP_INTERVAL_SECONDS) return [];
+    ): Promise<{ disabled: SweepNamed[]; enabled: SweepNamed[] }> {
+        const none = { disabled: [], enabled: [] };
+        if (this.sweeping || now - this.lastSweepAt < MIN_SWEEP_INTERVAL_SECONDS) return none;
         this.sweeping = true;
         try {
             this.lastSweepAt = now;
             const names = await liveContainerNames(this.docker);
-            if (names === null) return [];
+            if (names === null) return none;
 
             const rows = this.db.read(
                 (db) =>
                     db
                         .prepare(
-                            "SELECT id, name, target_type, target_id, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
+                            "SELECT id, name, target_type, target_id, cron_expression, enabled, disabled_reason, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
                         )
-                        .all() as unknown as (SweepRow & { name: string })[]
+                        .all() as unknown as SweepNamed[]
             );
             const plan = planOrphanSweep(now, rows, names);
-            if (plan.updates.length > 0) {
-                this.db.write((db) => {
-                    const upd = db.prepare('UPDATE schedules SET missing_since = ?, missing_sweeps = ? WHERE id = ?');
-                    for (const u of plan.updates) upd.run(u.missing_since, u.missing_sweeps, u.id);
-                });
-            }
-            if (plan.delete.length === 0) return [];
+            const byId = new Map(rows.map((r) => [Number(r.id), r]));
 
-            const doomed = rows.filter((r) => plan.delete.includes(Number(r.id)));
-            const fresh = await liveContainerNames(this.docker);
-            const removed = this.db.write((db) => deleteStillOrphaned(db, doomed, fresh));
-            if (removed.length === 0) return [];
+            // Switching off re-reads the live list first, outside the write.
+            const doomed = plan.disable.length > 0 ? findOrphans(plan.disable.map((id) => byId.get(id)!), await liveContainerNames(this.docker)) : [];
 
-            this.events.publish('schedules', 'deleted');
-            const deleted = removed.map((r) => ({ id: Number(r.id), name: r.name, target_id: r.target_id }));
-            for (const r of deleted) {
+            const result = this.db.write((db) => {
+                const upd = db.prepare('UPDATE schedules SET missing_since = ?, missing_sweeps = ? WHERE id = ?');
+                for (const u of plan.updates) upd.run(u.missing_since, u.missing_sweeps, u.id);
+
+                // The UPDATE matches the reason and the target, so a schedule
+                // the user switched off or moved since the row was read is
+                // left alone. Turning back on starts from now: no catch-up run.
+                const on = db.prepare(
+                    `UPDATE schedules SET enabled = 1, disabled_reason = NULL, missing_since = NULL, missing_sweeps = 0,
+                        next_run_at = ?, updated_at = ?
+                     WHERE id = ? AND target_type = 'container' AND target_id = ? AND disabled_reason = '${DISABLED_CONTAINER_MISSING}'`
+                );
+                const enabled = plan.enable
+                    .map((id) => byId.get(id)!)
+                    .filter(
+                        (r) =>
+                            Number(on.run(computeNextRun(r.cron_expression, now), now, Number(r.id), r.target_id).changes) > 0
+                    );
+
+                // Only a schedule that is enabled right now, on the same target.
+                const off = db.prepare(
+                    `UPDATE schedules SET enabled = 0, disabled_reason = '${DISABLED_CONTAINER_MISSING}', updated_at = ?
+                     WHERE id = ? AND enabled = 1 AND target_type = 'container' AND target_id = ?`
+                );
+                const disabled = doomed.filter((r) => Number(off.run(now, Number(r.id), r.target_id).changes) > 0);
+                return { disabled, enabled };
+            });
+
+            if (result.disabled.length + result.enabled.length === 0) return result;
+            this.events.publish('schedules', 'updated');
+            for (const r of result.disabled) {
                 notify(
                     {
-                        subject: 'Schedule removed',
-                        description: `Schedule '${r.name}' was removed because container '${r.target_id}' no longer exists.`,
+                        subject: 'Schedule disabled',
+                        description: `Schedule '${r.name}' was disabled because container '${r.target_id}' no longer exists. It turns back on if the container returns.`,
                     },
                     'normal'
                 );
             }
-            return deleted;
+            for (const r of result.enabled) {
+                notify(
+                    {
+                        subject: 'Schedule enabled',
+                        description: `Schedule '${r.name}' was turned back on because container '${r.target_id}' is back.`,
+                    },
+                    'normal'
+                );
+            }
+            return result;
         } finally {
             this.sweeping = false;
         }
     }
+}
+
+export interface SweepNamed extends SweepRow {
+    name: string;
+    cron_expression: string;
 }

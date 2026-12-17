@@ -622,7 +622,18 @@ describe('backend selection', () => {
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0];
     const body = JSON.parse((init as RequestInit).body as string);
-    expect(body.variables).toEqual({ id: 'abc', removeImage: true });
+    expect(body.variables).toEqual({ id: 'abc', removeImage: true, deleteSchedules: false });
+  });
+
+  it('passes delete_schedules as deleteSchedules, and defaults it to false', async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(gqlResponse({ data: { removeDockerContainer: true } }));
+
+    await graphqlBackend.containers.action('remove', 'abc', { delete_schedules: true });
+    await graphqlBackend.containers.action('remove', 'abc');
+
+    const sent = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string).variables);
+    expect(sent[0].deleteSchedules).toBe(true);
+    expect(sent[1].deleteSchedules).toBe(false);
   });
 
   it('asks to keep the image when the caller said nothing', async () => {
