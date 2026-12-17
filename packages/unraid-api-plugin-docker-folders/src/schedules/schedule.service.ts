@@ -35,7 +35,10 @@ export const MISFIRE_GRACE_SECONDS = 300;
  * `ScheduleManager::MAX_CONSECUTIVE_FAILURES`.
  */
 export const MAX_CONSECUTIVE_FAILURES = 3;
-/** `disabled_reason` values. Only 'container_missing' turns back on by itself. */
+/**
+ * `disabled_reason` values. Only 'container_missing' turns back on by itself,
+ * and only with the `schedules_reenable_on_return` setting on.
+ */
 export const DISABLED_CONTAINER_MISSING = 'container_missing';
 export const DISABLED_REPEATED_FAILURES = 'repeated_failures';
 
@@ -115,6 +118,8 @@ export interface RunResult {
     late_by?: number;
     /** A skip nobody needs told about, such as a run that found its container gone. */
     silent?: boolean;
+    /** This run switched the schedule off and already sent the notice for it. */
+    switched_off?: boolean;
     name?: string;
     target_type?: string;
     target_id?: string;
@@ -536,7 +541,14 @@ export class ScheduleService {
             );
         }
 
-        return { success: outcome.success, schedule_id: id, status, message: outcome.message, ...about };
+        return {
+            success: outcome.success,
+            schedule_id: id,
+            status,
+            message: outcome.message,
+            ...(switchedOff ? { switched_off: true } : {}),
+            ...about,
+        };
     }
 
     /**

@@ -11,7 +11,11 @@
     <span class="flex-1 min-w-0 text-xs text-text-secondary">
       <span class="text-warning">{{ count }} orphaned {{ count === 1 ? 'schedule' : 'schedules' }}:</span>
       the {{ count === 1 ? 'container' : 'containers' }} no longer {{ count === 1 ? 'exists' : 'exist' }}. A schedule
-      turns itself off after a while and back on if its container returns.
+      turns itself off after a while{{
+        settingsStore.schedulesReenableOnReturn
+          ? ' and back on if its container returns.'
+          : ' and stays off until you turn it back on.'
+      }}
     </span>
     <button class="nav-btn shrink-0" @click="open = true">Remove orphaned</button>
   </div>
@@ -56,9 +60,11 @@
 import { computed, ref, watch } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import { useScheduleStore } from '@/stores/schedules';
+import { useSettingsStore } from '@/stores/settings';
 import { SCHEDULE_ACTION_LABELS } from '@/types/schedule';
 
 const scheduleStore = useScheduleStore();
+const settingsStore = useSettingsStore();
 const open = ref(false);
 const busy = ref(false);
 const failure = ref<string | null>(null);

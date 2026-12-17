@@ -72,16 +72,22 @@ describe('schedule run safety', () => {
         expect(row(id)).toMatchObject({ enabled: 1, consecutive_failures: 2 });
         expect(notify).not.toHaveBeenCalled();
 
-        await service.execute(id);
+        const third = await service.execute(id);
         expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'repeated_failures', consecutive_failures: 3 });
         expect(notify).toHaveBeenCalledTimes(1);
         expect(notify.mock.calls[0]![0].description).toBe(
             "Schedule 'nightly' was disabled after 3 failed runs in a row. Last error: boom"
         );
+        // The switch-off notice carries the error. The runner's failure
+        // notice, sent in the same second, would overwrite it, so none goes.
+        expect(third.switched_off).toBe(true);
+        notifyScheduleResult(third);
+        expect(execFile).not.toHaveBeenCalled();
 
         // A manual run that fails again does not announce it a second time.
-        await service.execute(id);
+        const fourth = await service.execute(id);
         expect(notify).toHaveBeenCalledTimes(1);
+        expect(fourth.switched_off).toBeUndefined();
     });
 
     it('resets the streak on a success', async () => {
@@ -97,15 +103,15 @@ describe('schedule run safety', () => {
         outcomes = [false];
         await service.execute(id);
         names = null;
-        outcomes = [false, false, false];
-        for (let i = 0; i < 3; i++) {
-            const result = await service.execute(id);
-            expect(result.status).toBe('error');
-        }
+        outcomes = [false, false];
+        expect((await service.execute(id)).status).toBe('error');
+        expect(row(id)).toMatchObject({ enabled: 1, consecutive_failures: 2 });
+        // The second outage failure is the third in a row.
+        expect((await service.execute(id)).status).toBe('error');
         expect(row(id)).toMatchObject({
             enabled: 0,
             disabled_reason: 'repeated_failures',
-            consecutive_failures: 4,
+            consecutive_failures: 3,
         });
     });
 

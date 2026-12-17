@@ -61,6 +61,8 @@ export interface ScheduleRunOutcome extends ScheduleAbout {
     late_by?: number;
     /** A skip nobody needs told about, such as a run that found its container gone. */
     silent?: boolean;
+    /** The run switched the schedule off and already sent a notice with the error. */
+    switched_off?: boolean;
 }
 
 /**
@@ -81,7 +83,9 @@ export function notifyScheduleResult(result: ScheduleRunOutcome): void {
         sendUnraidNotification(buildScheduleSkipNotification(result, result.late_by ?? 0), 'normal');
         return;
     }
-    if (result.success) return;
+    // A second notice in the same second would overwrite the switch-off one:
+    // Unraid names a notice file from the second and the event.
+    if (result.success || result.switched_off) return;
     sendUnraidNotification(buildScheduleFailureNotification(result, result.message), 'warning');
 }
 

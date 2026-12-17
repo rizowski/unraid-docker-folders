@@ -26,8 +26,9 @@ class ScheduleOrphans
    * ...and only after it was seen gone on at least this many sweeps. The
    * window is wall-clock time, so without this one passing sighting after a
    * long gap (a recreate caught once, with Docker down in between) would be
-   * enough. Switching off loses nothing: the schedule keeps its settings and
-   * turns back on when the container returns.
+   * enough. Switching off loses nothing: the schedule keeps its settings,
+   * and turns back on when the container returns if the
+   * `schedules_reenable_on_return` setting is on.
    */
   const MIN_SWEEPS = 2;
   /** The temporary name a recreate gives the original: `<name>-recreating-<unix seconds>`. */

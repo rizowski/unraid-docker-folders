@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import OrphanedSchedulesNotice from '../OrphanedSchedulesNotice.vue';
 import { useScheduleStore } from '@/stores/schedules';
+import { useSettingsStore } from '@/stores/settings';
 import type { OrphanedSchedule } from '@/types/schedule';
 
 const APP_ROOT = 'unraid-docker-folders-modern';
@@ -35,6 +36,15 @@ describe('OrphanedSchedulesNotice', () => {
   it('renders nothing when no schedule is orphaned', () => {
     const { wrapper } = mountNotice([]);
     expect(wrapper.find('[data-testid="orphaned-schedules-notice"]').exists()).toBe(false);
+  });
+
+  it('says whether a schedule comes back, following the setting (off by default)', async () => {
+    const { wrapper } = mountNotice([orphan(1, 'test-app')]);
+    expect(wrapper.text()).toContain('stays off until you turn it back on');
+
+    useSettingsStore().schedulesReenableOnReturn = true;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('back on if its container returns');
   });
 
   it('shows the count and lists the orphans in the confirm modal', async () => {

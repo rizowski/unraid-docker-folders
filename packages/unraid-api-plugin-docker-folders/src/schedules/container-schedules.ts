@@ -6,8 +6,8 @@ import { DISABLED_CONTAINER_MISSING } from './schedule.service.js';
 /**
  * What the Remove button does to a container's schedules (#62): delete them
  * when the user asked, otherwise switch the enabled ones off with
- * `disabled_reason = 'container_missing'`, so they turn back on if the
- * container is added again. Removal is confirmed, so there is no wait.
+ * `disabled_reason = 'container_missing'`, so they can turn back on if the
+ * container is added again and `schedules_reenable_on_return` is on. Removal is confirmed, so there is no wait.
  * Mirrors `ScheduleManager::handleRemovedContainer`.
  *
  * `target_id` holds the container name for `target_type = 'container'`. A

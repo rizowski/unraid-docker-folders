@@ -120,12 +120,15 @@ final class ScheduleRunSafetyTest extends TestCase
         $this->manager([false])->executeSchedule($id);
         // A Docker outage is a failure like any other: the third in a row
         // switches the schedule off.
-        $manager = $this->manager([false, false, false], null);
-        for ($i = 0; $i < 3; $i++) {
-            $this->assertSame('error', $manager->executeSchedule($id)['status']);
-        }
+        $manager = $this->manager([false, false], null);
+        $this->assertSame('error', $manager->executeSchedule($id)['status']);
         $s = $this->row($id);
-        $this->assertSame(4, (int) $s['consecutive_failures']);
+        $this->assertSame(2, (int) $s['consecutive_failures']);
+        $this->assertSame(1, (int) $s['enabled']);
+
+        $this->assertSame('error', $manager->executeSchedule($id)['status']);
+        $s = $this->row($id);
+        $this->assertSame(3, (int) $s['consecutive_failures']);
         $this->assertSame(0, (int) $s['enabled']);
         $this->assertSame('repeated_failures', $s['disabled_reason']);
     }
@@ -149,11 +152,14 @@ final class ScheduleRunSafetyTest extends TestCase
         $this->assertSame(1, (int) $this->row($id)['enabled'], 'two failures keep it on');
         $this->assertSame([], $this->notices);
 
-        $m->executeSchedule($id);
+        $third = $m->executeSchedule($id);
         $s = $this->row($id);
         $this->assertSame(0, (int) $s['enabled']);
         $this->assertSame('repeated_failures', $s['disabled_reason']);
         $this->assertSame(3, (int) $s['consecutive_failures']);
+        // notifyScheduleResult() sends no failure notice for it, which would
+        // overwrite this one in the same second.
+        $this->assertTrue($third['switched_off']);
         $this->assertCount(1, $this->notices);
         $this->assertSame(
             "Schedule 'nightly' was disabled after 3 failed runs in a row. Last error: boom",
@@ -161,7 +167,7 @@ final class ScheduleRunSafetyTest extends TestCase
         );
 
         // A manual run that fails again does not announce a second time.
-        $m->executeSchedule($id);
+        $this->assertArrayNotHasKey('switched_off', $m->executeSchedule($id));
         $this->assertCount(1, $this->notices);
     }
 

@@ -1573,7 +1573,9 @@ function notifyScheduleResult(array $result)
     error_log('Schedule skipped: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
     return;
   }
-  if (!empty($result['success'])) {
+  // The run switched the schedule off and already sent a notice with the
+  // error. A second one in the same second would overwrite it.
+  if (!empty($result['success']) || !empty($result['switched_off'])) {
     return;
   }
   $notification = buildScheduleFailureNotification($result, $result['message'] ?? '');

@@ -945,7 +945,10 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   like any failure (a container schedule lists Docker before it runs, only to
   tell "missing" from "Docker down"; a failed list runs the action). The third failure in a row
   (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
-  `disabled_reason = 'repeated_failures'` and sends one notification. It is
+  `disabled_reason = 'repeated_failures'` and sends one notification that
+  carries the last error. That run's result has `switched_off`, and
+  `notifyScheduleResult()` sends no failure notice for it, which would land in
+  the same second and overwrite it. It is
   never turned back on automatically, and a manual run never turns it on.
 - `POST /api/containers.php?action=remove&id=<id>` also takes
   `delete_schedules`. Without it the container's enabled schedules are

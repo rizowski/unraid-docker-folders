@@ -22,7 +22,8 @@ class ScheduleManager
   // MAX_CONSECUTIVE_FAILURES in schedule.service.ts.
   const MAX_CONSECUTIVE_FAILURES = 3;
 
-  // disabled_reason values. Only 'container_missing' turns back on by itself.
+  // disabled_reason values. Only 'container_missing' turns back on by itself,
+  // and only with the schedules_reenable_on_return setting on.
   const DISABLED_CONTAINER_MISSING = 'container_missing';
   const DISABLED_REPEATED_FAILURES = 'repeated_failures';
 
@@ -287,8 +288,8 @@ class ScheduleManager
 
   /**
    * Switch off the enabled schedules of a container the plugin just removed,
-   * with disabled_reason 'container_missing' so they turn back on if the
-   * container is added again (#62). Removal is confirmed, so there is no
+   * with disabled_reason 'container_missing', so they can turn back on if
+   * the container is added again and schedules_reenable_on_return is on (#62). Removal is confirmed, so there is no
    * wait. A schedule the user already switched off is not touched. Stack
    * schedules and backup archives are left alone.
    *
@@ -756,19 +757,21 @@ class ScheduleManager
       }
 
       $this->db->update('schedule_history', $historyUpdate, 'id = ?', [$historyId]);
-      $this->recordRun($schedule, $id, $status, $message, $startedAt);
+      $switchedOff = $this->recordRun($schedule, $id, $status, $message, $startedAt);
       $this->pruneHistory($id);
 
-      return ['success' => $result['success'], 'schedule_id' => $id, 'status' => $status, 'message' => $message] + $about;
+      return ['success' => $result['success'], 'schedule_id' => $id, 'status' => $status, 'message' => $message]
+        + self::switchedOffFlag($switchedOff) + $about;
     } catch (Exception $e) {
       $this->db->update('schedule_history', [
         'finished_at' => time(),
         'status' => 'error',
         'message' => $e->getMessage(),
       ], 'id = ?', [$historyId]);
-      $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt);
+      $switchedOff = $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt);
 
-      return ['success' => false, 'schedule_id' => $id, 'status' => 'error', 'message' => $e->getMessage()] + $about;
+      return ['success' => false, 'schedule_id' => $id, 'status' => 'error', 'message' => $e->getMessage()]
+        + self::switchedOffFlag($switchedOff) + $about;
     }
   }
 
@@ -778,6 +781,12 @@ class ScheduleManager
    * row. Success resets the streak. Never switches a schedule on, so a
    * manual run cannot undo a switch-off. A failure counts whatever its
    * cause, a Docker outage included.
+   *
+   * @return bool True when this run switched the schedule off. Its notice
+   *              says so and carries the error, so the result is marked
+   *              `switched_off` and notifyScheduleResult() sends no second
+   *              one: Unraid names a notice file from the second and the
+   *              event, and the failure notice would overwrite this one.
    */
   private function recordRun(array $schedule, $id, $status, $message, $startedAt)
   {
@@ -812,6 +821,13 @@ class ScheduleManager
         'warning'
       );
     }
+    return $disabled;
+  }
+
+  /** The `switched_off` key of a run result, present only when true. */
+  private static function switchedOffFlag($switchedOff)
+  {
+    return $switchedOff ? ['switched_off' => true] : [];
   }
 
 
