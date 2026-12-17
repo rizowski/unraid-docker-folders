@@ -14,9 +14,21 @@
       "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 2}], "delete": []
     },
     {
-      "name": "missing 24 hours over two sweeps deletes",
+      "name": "missing 24 hours over twelve sweeps deletes",
+      "now": 1086400, "names": ["nginx"],
+      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 11}],
+      "updates": [], "delete": [1]
+    },
+    {
+      "name": "24 hours with only two sightings keeps",
       "now": 1086400, "names": ["nginx"],
       "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 1}],
+      "updates": [{"id": 1, "missing_since": 1000000, "missing_sweeps": 2}], "delete": []
+    },
+    {
+      "name": "the twelfth sighting long after 24 hours deletes",
+      "now": 1500000, "names": ["nginx"],
+      "rows": [{"id": 1, "target_type": "container", "target_id": "test-app", "missing_since": 1000000, "missing_sweeps": 11}],
       "updates": [], "delete": [1]
     },
     {

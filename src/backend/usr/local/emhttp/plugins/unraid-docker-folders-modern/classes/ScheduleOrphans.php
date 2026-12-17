@@ -22,8 +22,15 @@ class ScheduleOrphans
 {
   /** A schedule is removed on its own after its container has been gone this long. */
   const REMOVE_AFTER_SECONDS = 86400;
-  /** ...and only after it was seen gone on at least this many sweeps. */
-  const MIN_SWEEPS = 2;
+  /**
+   * ...and only after it was seen gone on at least this many sweeps, about an
+   * hour of observed absence at MIN_INTERVAL. The window is wall-clock time, so
+   * without this two passing sightings a day apart (a recreate caught twice,
+   * with Docker down in between) would be enough.
+   */
+  const MIN_SWEEPS = 12;
+  /** The temporary name a recreate gives the original: `<name>-recreating-<unix seconds>`. */
+  const RECREATING_PATTERN = '/^(.+)-recreating-\\d+$/';
   /** The sweep runs at most this often, from the once-a-minute runner. */
   const MIN_INTERVAL = 300;
   /** The job name in the plugin runner's heartbeat file. */
@@ -113,22 +120,36 @@ class ScheduleOrphans
     if (empty($plan['delete'])) {
       return [];
     }
-    $fresh = self::liveNames($lister);
-    if ($fresh === null) {
-      return [];
-    }
-    $byId = [];
-    foreach ($rows as $r) {
-      $byId[(int) $r['id']] = $r;
-    }
-    $present = array_flip($fresh);
+    $doomed = array_values(array_filter($rows, static function ($r) use ($plan) {
+      return in_array((int) $r['id'], $plan['delete'], true);
+    }));
+    return self::deleteStillOrphaned($doomed, self::liveNames($lister));
+  }
+
+  /**
+   * Delete each row that is still an orphan in $names, which the caller read
+   * right before. The DELETE matches the target too, so a schedule edited to
+   * another container since its row was read is kept. Database only: the
+   * caller rebuilds the scheduler cron. Not ScheduleManager::bulkDelete,
+   * which deletes by id alone and rebuilds the cron itself.
+   *
+   * @param array[] $rows id, target_type, target_id
+   * @param string[]|null $names a null (failed) list deletes nothing
+   * @return array[] the rows deleted
+   */
+  private static function deleteStillOrphaned(array $rows, $names)
+  {
     $deleted = [];
-    foreach ($plan['delete'] as $id) {
-      if (isset($present[(string) $byId[$id]['target_id']])) {
-        continue;
+    $db = Database::getInstance();
+    foreach (self::find($rows, $names) as $row) {
+      $changed = $db->delete(
+        'schedules',
+        "id = ? AND target_type = 'container' AND target_id = ?",
+        [(int) $row['id'], (string) $row['target_id']]
+      );
+      if ($changed > 0) {
+        $deleted[] = $row;
       }
-      $db->delete('schedules', 'id = ?', [$id]);
-      $deleted[] = $byId[$id];
     }
     return $deleted;
   }
@@ -181,7 +202,14 @@ class ScheduleOrphans
     $names = [];
     foreach ($raw as $c) {
       foreach (($c['Names'] ?? []) as $n) {
-        $names[] = ltrim((string) $n, '/');
+        $name = ltrim((string) $n, '/');
+        $names[] = $name;
+        // A recreate whose rollback could not rename the original back leaves
+        // it as `<name>-recreating-<ts>` until the user renames it by hand.
+        // The container still exists, so its schedules are not orphans.
+        if (preg_match(self::RECREATING_PATTERN, $name, $m)) {
+          $names[] = $m[1];
+        }
       }
     }
     return $names;
@@ -261,15 +289,8 @@ class ScheduleOrphans
         $rows[] = $row;
       }
     }
-    $confirmed = array_map(static function ($s) {
-      return (int) $s['id'];
-    }, self::find($rows, $names));
     // Database only: the caller rebuilds the scheduler cron.
-    $db = Database::getInstance();
-    foreach ($confirmed as $id) {
-      $db->delete('schedules', 'id = ?', [$id]);
-    }
-    $deleted = count($confirmed);
+    $deleted = count(self::deleteStillOrphaned($rows, $names));
     return ['deleted' => $deleted, 'skipped' => count($ids) - $deleted];
   }
 }

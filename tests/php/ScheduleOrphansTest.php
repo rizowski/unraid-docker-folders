@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/ScheduleOrphans.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/CronManager.php';
 
 error_reporting(E_ALL);
 ini_set('display_errors', '1');
@@ -43,7 +44,7 @@ final class ScheduleOrphansTest extends TestCase
         $instance->setValue(null, null);
     }
 
-    private function schedule(string $type, string $target): int
+    private function schedule(string $type, string $target, int $enabled = 1): int
     {
         return (int) $this->db->insert('schedules', [
             'name' => "$type:$target",
@@ -51,7 +52,7 @@ final class ScheduleOrphansTest extends TestCase
             'target_id' => $target,
             'action' => 'restart',
             'cron_expression' => '0 3 * * *',
-            'enabled' => 1,
+            'enabled' => $enabled,
             'next_run_at' => 1000,
             'created_at' => 0,
             'updated_at' => 0,
@@ -183,8 +184,14 @@ final class ScheduleOrphansTest extends TestCase
         return $this->db->fetchOne('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [$id]);
     }
 
+    /** Mark a schedule as seen gone since $since on $sweeps sweeps. */
+    private function missing(int $id, int $since, int $sweeps): void
+    {
+        $this->db->update('schedules', ['missing_since' => $since, 'missing_sweeps' => $sweeps], 'id = ?', [$id]);
+    }
+
     #[Test]
-    public function aContainerGoneForADayOverTwoSweepsIsDeletedAndReported(): void
+    public function aContainerGoneForADayOverEnoughSweepsIsDeletedAndReported(): void
     {
         $id = $this->schedule('container', 'test-app');
         $other = $this->schedule('container', 'nginx');
@@ -194,6 +201,11 @@ final class ScheduleOrphansTest extends TestCase
         $this->assertSame([], $this->sweepAt(1050000, self::listed('nginx')));
         $this->assertSame(1000000, (int) $this->state($id)['missing_since']);
         $this->assertSame(2, (int) $this->state($id)['missing_sweeps']);
+
+        // Two sightings a day apart are not enough on their own.
+        $this->assertSame([], $this->sweepAt(1086400, self::listed('nginx')));
+        $this->assertSame(3, (int) $this->state($id)['missing_sweeps']);
+        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
 
         $deleted = $this->sweepAt(1086400, self::listed('nginx'));
 
@@ -233,16 +245,61 @@ final class ScheduleOrphansTest extends TestCase
     public function aNameThatReturnsBeforeTheDeleteIsKept(): void
     {
         $id = $this->schedule('container', 'test-app');
-        $this->sweepAt(1000000, []);
-        $this->sweepAt(1050000, []);
+        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
         $calls = 0;
         // Gone on the first read, back on the re-check right before deleting.
         $deleted = ScheduleOrphans::sweep(1086400, function () use (&$calls) {
             return ++$calls === 1 ? [] : self::listed('test-app');
         });
 
+        $this->assertSame(2, $calls, 'the re-check must run');
         $this->assertSame([], $deleted);
         $this->assertSame(1, (int) $this->db->fetchValue('SELECT COUNT(*) FROM schedules WHERE id = ?', [$id]));
+    }
+
+    #[Test]
+    public function aScheduleRetargetedDuringTheSweepIsNotDeleted(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+        $calls = 0;
+        // The user points the schedule at nginx between the two reads.
+        $deleted = ScheduleOrphans::sweep(1086400, function () use (&$calls, $id) {
+            if (++$calls === 2) {
+                $this->db->update('schedules', ['target_id' => 'nginx'], 'id = ?', [$id]);
+            }
+            return self::listed('nginx');
+        });
+
+        $this->assertSame(2, $calls);
+        $this->assertSame([], $deleted);
+        $this->assertSame('nginx', $this->db->fetchValue('SELECT target_id FROM schedules WHERE id = ?', [$id]));
+    }
+
+    #[Test]
+    public function aContainerLeftAtItsRecreatingNameIsNotAnOrphan(): void
+    {
+        $this->schedule('container', 'test-app');
+        $list = [['Id' => 'old', 'Names' => ['/test-app-recreating-1700000000'], 'State' => 'exited']];
+        $this->assertSame([], ScheduleOrphans::listOrphans(fn() => $list)['orphans']);
+        $this->assertContains('test-app', ScheduleOrphans::namesFrom($list));
+    }
+
+    #[Test]
+    public function retargetingAScheduleStartsTheWindowOver(): void
+    {
+        // Disabled, so the cron rebuild in updateSchedule has nothing to write.
+        $id = $this->schedule('container', 'test-app', 0);
+        $this->missing($id, 1000000, ScheduleOrphans::MIN_SWEEPS - 1);
+
+        (new ScheduleManager())->updateSchedule($id, ['name' => 'renamed']);
+        $this->assertSame(1000000, (int) $this->state($id)['missing_since'], 'an edit that keeps the target keeps the window');
+
+        (new ScheduleManager())->updateSchedule($id, ['target_id' => 'new-app']);
+        $s = $this->state($id);
+        $this->assertNull($s['missing_since']);
+        $this->assertSame(0, (int) $s['missing_sweeps']);
+        $this->assertSame([], $this->sweepAt(1086400, []), 'the next sweep only starts a new window');
     }
 
     #[Test]

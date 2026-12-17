@@ -6,6 +6,8 @@ import { DatabaseService } from '../../db/database.service.js';
 import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
 import {
+    liveContainerNames,
+    MIN_SWEEPS,
     ORPHAN_SWEEP_JOB,
     planOrphanSweep,
     REMOVE_AFTER_SECONDS,
@@ -51,6 +53,8 @@ describe('ScheduleOrphanService.sweep', () => {
     let publish: ReturnType<typeof vi.fn>;
     let notify: ReturnType<typeof vi.fn>;
     let lists: ({ Names: string[] }[] | Error)[];
+    let listCalls: number;
+    let onList: ((call: number) => void) | null;
 
     beforeEach(() => {
         temp = createMigratedDatabase();
@@ -58,12 +62,16 @@ describe('ScheduleOrphanService.sweep', () => {
         publish = vi.fn();
         notify = vi.fn();
         lists = [];
+        listCalls = 0;
+        onList = null;
     });
     afterEach(() => temp.cleanup());
 
     /** Each list call answers the next entry; the last one repeats. */
     const docker: OrphanDockerClient = {
         listContainers: async () => {
+            listCalls += 1;
+            onList?.(listCalls);
             const next = lists.length > 1 ? lists.shift()! : lists[0]!;
             if (next instanceof Error) throw next;
             return next;
@@ -84,6 +92,11 @@ describe('ScheduleOrphanService.sweep', () => {
             )
         );
     }
+    /** Mark a schedule as seen gone since `since` on `sweeps` sweeps. */
+    const missing = (id: number, since: number, sweeps: number) =>
+        db.write((h) =>
+            h.prepare('UPDATE schedules SET missing_since = ?, missing_sweeps = ? WHERE id = ?').run(since, sweeps, id)
+        );
     const state = (id: number) => temp.rows('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [id])[0];
     const count = () => temp.rows('SELECT id FROM schedules').length;
     const nginx = [{ Names: ['/nginx'] }];
@@ -100,14 +113,19 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
-    it('deletes after 24 hours over two sweeps, notifies once, and spares stacks', async () => {
-        seed('container', 'test-app');
+    it('deletes after 24 hours over enough sweeps, notifies once, and spares stacks', async () => {
+        const id = seed('container', 'test-app');
         const stack = seed('stack', 'test-app');
         lists = [nginx];
         const svc = service();
         await sweep(svc, 1_000_000);
         await sweep(svc, 1_050_000);
-        const deleted = await sweep(svc, 1_086_400);
+        // Two sightings a day apart are not enough on their own.
+        expect(await sweep(svc, 1_086_400)).toEqual([]);
+        expect(state(id)!.missing_sweeps).toBe(3);
+
+        missing(id, 1_000_000, MIN_SWEEPS - 1);
+        const deleted = await sweep(svc, 1_090_000);
 
         expect(deleted.map((d) => d.target_id)).toEqual(['test-app']);
         expect(temp.rows('SELECT id FROM schedules').map((r) => Number(r.id))).toEqual([stack]);
@@ -140,16 +158,34 @@ describe('ScheduleOrphanService.sweep', () => {
     });
 
     it('keeps it when the name is back on the re-check before deleting', async () => {
-        seed('container', 'test-app');
-        lists = [[]];
-        const svc = service();
-        await sweep(svc, 1_000_000);
-        await sweep(svc, 1_050_000);
+        const id = seed('container', 'test-app');
+        missing(id, 1_000_000, MIN_SWEEPS - 1);
 
         // Gone on the first read of this sweep, back on the second.
         lists = [[], [{ Names: ['/test-app'] }]];
-        expect(await sweep(svc, 1_086_400)).toEqual([]);
+        expect(await sweep(service(), 1_086_400)).toEqual([]);
+        expect(listCalls).toBe(2);
         expect(count()).toBe(1);
+    });
+
+    it('keeps a schedule retargeted between the two reads', async () => {
+        const id = seed('container', 'test-app');
+        missing(id, 1_000_000, MIN_SWEEPS - 1);
+        lists = [nginx];
+        onList = (call) => {
+            if (call === 2) db.write((h) => h.prepare("UPDATE schedules SET target_id = 'nginx' WHERE id = ?").run(id));
+        };
+
+        expect(await sweep(service(), 1_086_400)).toEqual([]);
+        expect(listCalls).toBe(2);
+        expect(temp.rows('SELECT target_id FROM schedules WHERE id = ?', [id])[0]).toEqual({ target_id: 'nginx' });
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('counts a container left at its recreating name as present', async () => {
+        lists = [[{ Names: ['/test-app-recreating-1700000000'] }]];
+        const names = await liveContainerNames(docker);
+        expect(names?.has('test-app')).toBe(true);
     });
 
     it('never tracks a stopped container', async () => {

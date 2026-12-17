@@ -1,8 +1,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 
+import type { DatabaseSync } from 'node:sqlite';
+
 import { DOCKER_CLIENT_TOKEN } from '../containers/docker-client.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
+import { stripLeadingSlash } from '../updates/docker-refs.js';
 import { nowSeconds } from '../util/time.js';
 import { sendUnraidNotification } from './schedule-notifications.js';
 
@@ -21,8 +24,15 @@ import { sendUnraidNotification } from './schedule-notifications.js';
 
 /** A schedule is removed on its own after its container has been gone this long... */
 export const REMOVE_AFTER_SECONDS = 86400;
-/** ...and only after it was seen gone on at least this many sweeps. */
-export const MIN_SWEEPS = 2;
+/**
+ * ...and only after it was seen gone on at least this many sweeps, about an
+ * hour of observed absence at MIN_SWEEP_INTERVAL_SECONDS. The window is
+ * wall-clock time, so without this two passing sightings a day apart (a
+ * recreate caught twice, with Docker down in between) would be enough.
+ */
+export const MIN_SWEEPS = 12;
+/** The temporary name a recreate gives the original: `<name>-recreating-<unix seconds>`. */
+const RECREATING_PATTERN = /^(.+)-recreating-\d+$/;
 /** The sweep runs at most this often, from the once-a-minute runner. */
 export const MIN_SWEEP_INTERVAL_SECONDS = 300;
 /** The job name in the runner's heartbeat file, so PHP stands down for it. */
@@ -105,7 +115,16 @@ export async function liveContainerNames(docker: OrphanDockerClient): Promise<Se
         if (!Array.isArray(list)) return null;
         const names = new Set<string>();
         for (const container of list) {
-            for (const name of container.Names ?? []) names.add(name.replace(/^\//, ''));
+            for (const raw of container.Names ?? []) {
+                const name = stripLeadingSlash(raw);
+                names.add(name);
+                // A recreate whose rollback could not rename the original back
+                // leaves it as `<name>-recreating-<ts>` until the user renames
+                // it by hand. The container still exists, so its schedules are
+                // not orphans. Same rule as `ScheduleOrphans::namesFrom`.
+                const recreating = RECREATING_PATTERN.exec(name);
+                if (recreating) names.add(recreating[1]!);
+            }
         }
         return names;
     } catch {
@@ -114,9 +133,25 @@ export async function liveContainerNames(docker: OrphanDockerClient): Promise<Se
 }
 
 /** A null `names` (failed list) yields none. */
-export function findOrphans(rows: ContainerScheduleRow[], names: Set<string> | null): ContainerScheduleRow[] {
+export function findOrphans<T extends { target_id: string }>(rows: T[], names: Set<string> | null): T[] {
     if (names === null) return [];
     return rows.filter((row) => !names.has(row.target_id));
+}
+
+/**
+ * Delete each row that is still an orphan in `names`, which the caller read
+ * right before. The DELETE matches the target too, so a schedule edited to
+ * another container since its row was read is kept. Returns the rows deleted.
+ * Not `ScheduleService.bulkDelete`, which deletes by id alone. Twin of
+ * `ScheduleOrphans::deleteStillOrphaned`.
+ */
+function deleteStillOrphaned<T extends { id: number; target_id: string }>(
+    db: DatabaseSync,
+    rows: T[],
+    names: Set<string> | null
+): T[] {
+    const del = db.prepare("DELETE FROM schedules WHERE id = ? AND target_type = 'container' AND target_id = ?");
+    return findOrphans(rows, names).filter((row) => Number(del.run(Number(row.id), row.target_id).changes) > 0);
 }
 
 @Injectable()
@@ -166,20 +201,14 @@ export class ScheduleOrphanService {
         const names = await liveContainerNames(this.docker);
         if (names === null || wanted.length === 0) return { deleted: 0, skipped: wanted.length };
 
-        const confirmed = findOrphans(
-            this.containerSchedules().filter((row) => wanted.includes(Number(row.id))),
-            names
-        ).map((row) => Number(row.id));
+        const rows = this.containerSchedules().filter((row) => wanted.includes(Number(row.id)));
+        const deleted = this.db.write((db) => deleteStillOrphaned(db, rows, names)).length;
 
-        if (confirmed.length > 0) {
-            this.db.write((db) => {
-                const del = db.prepare('DELETE FROM schedules WHERE id = ?');
-                for (const id of confirmed) del.run(id);
-            });
+        if (deleted > 0) {
             this.events.publish('schedules', 'deleted');
-            this.logger.log(`Removed ${confirmed.length} orphaned schedule(s)`);
+            this.logger.log(`Removed ${deleted} orphaned schedule(s)`);
         }
-        return { deleted: confirmed.length, skipped: wanted.length - confirmed.length };
+        return { deleted, skipped: wanted.length - deleted };
     }
 
     /**
@@ -216,17 +245,13 @@ export class ScheduleOrphanService {
             }
             if (plan.delete.length === 0) return [];
 
+            const doomed = rows.filter((r) => plan.delete.includes(Number(r.id)));
             const fresh = await liveContainerNames(this.docker);
-            if (fresh === null) return [];
-            const doomed = rows.filter((r) => plan.delete.includes(Number(r.id)) && !fresh.has(r.target_id));
-            if (doomed.length === 0) return [];
+            const removed = this.db.write((db) => deleteStillOrphaned(db, doomed, fresh));
+            if (removed.length === 0) return [];
 
-            this.db.write((db) => {
-                const del = db.prepare('DELETE FROM schedules WHERE id = ?');
-                for (const r of doomed) del.run(r.id);
-            });
             this.events.publish('schedules', 'deleted');
-            const deleted = doomed.map((r) => ({ id: Number(r.id), name: r.name, target_id: r.target_id }));
+            const deleted = removed.map((r) => ({ id: Number(r.id), name: r.name, target_id: r.target_id }));
             for (const r of deleted) {
                 notify(
                     {

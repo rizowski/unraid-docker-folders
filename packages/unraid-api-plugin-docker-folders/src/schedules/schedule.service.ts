@@ -1,4 +1,3 @@
-import { deleteContainerSchedules } from './container-schedules.js';
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -279,6 +278,14 @@ export class ScheduleService {
                 );
             }
 
+            // A new target starts the orphan window over (#62), as in PHP.
+            const newType = (update.target_type as string | undefined) ?? schedule.target_type;
+            const newTarget = (update.target_id as string | undefined) ?? schedule.target_id;
+            if (newType !== schedule.target_type || newTarget !== schedule.target_id) {
+                update.missing_since = null;
+                update.missing_sweeps = 0;
+            }
+
             if (data.backup_config !== undefined && data.backup_config !== null) {
                 const targetType = data.target_type ?? schedule.target_type;
                 const targetId = data.target_id ?? schedule.target_id;
@@ -309,13 +316,6 @@ export class ScheduleService {
         });
         this.events.publish('schedules', 'deleted');
         return true;
-    }
-
-    /** Delete every schedule that targets this container name. Returns the count. */
-    deleteForContainer(containerName: string): number {
-        const count = this.db.write((db) => deleteContainerSchedules(db, containerName));
-        if (count > 0) this.events.publish('schedules', 'deleted');
-        return count;
     }
 
     toggle(id: number, enabled: boolean): boolean {

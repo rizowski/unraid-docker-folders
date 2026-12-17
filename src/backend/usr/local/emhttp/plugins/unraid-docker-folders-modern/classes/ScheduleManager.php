@@ -131,6 +131,16 @@ class ScheduleManager
       $update['next_run_at'] = self::computeNextRun($cronExpr, time());
     }
 
+    // A new target starts the orphan window over (#62). Otherwise a schedule
+    // moved off a long-gone container would carry its old missing_since to
+    // the new one, and the next sweep could delete it at once.
+    $newType = $update['target_type'] ?? $schedule['target_type'];
+    $newTarget = $update['target_id'] ?? $schedule['target_id'];
+    if ($newType !== $schedule['target_type'] || (string) $newTarget !== (string) $schedule['target_id']) {
+      $update['missing_since'] = null;
+      $update['missing_sweeps'] = 0;
+    }
+
     if (isset($data['backup_config'])) {
       $targetType = isset($data['target_type']) ? $data['target_type'] : $schedule['target_type'];
       $targetId = isset($data['target_id']) ? $data['target_id'] : $schedule['target_id'];
