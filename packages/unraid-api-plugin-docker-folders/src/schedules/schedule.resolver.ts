@@ -214,6 +214,7 @@ export class ScheduleResolver {
                 targetId: o.target_id,
                 action: o.action,
                 enabled: o.enabled,
+                removeAt: o.remove_at,
             })),
         };
     }

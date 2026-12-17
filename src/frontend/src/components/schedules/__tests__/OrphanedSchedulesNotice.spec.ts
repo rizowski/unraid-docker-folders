@@ -62,4 +62,15 @@ describe('OrphanedSchedulesNotice', () => {
 
     expect(remove).toHaveBeenCalledWith([1, 2]);
   });
+
+  it('shows when an orphan will be removed automatically', async () => {
+    const at = 1_800_000_000;
+    const { wrapper } = mountNotice([{ ...orphan(1, 'test-app'), remove_at: at }]);
+
+    await wrapper.find('button.nav-btn').trigger('click');
+
+    const list = document.getElementById(APP_ROOT)?.querySelector('[data-testid="orphaned-schedules-list"]');
+    expect(list?.textContent).toContain('removed');
+    expect(list?.textContent).toContain(new Date(at * 1000).toLocaleString());
+  });
 });

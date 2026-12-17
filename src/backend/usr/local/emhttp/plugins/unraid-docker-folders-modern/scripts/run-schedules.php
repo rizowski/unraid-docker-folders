@@ -41,6 +41,18 @@ register_shutdown_function(function () {
   }
 });
 
+// Remove schedules whose container has been gone for good (#62). At shutdown
+// for the same reason as the container watch, and it takes its own lock,
+// ownership check and interval.
+register_shutdown_function(function () {
+  try {
+    require_once dirname(__DIR__) . '/classes/ScheduleOrphans.php';
+    ScheduleOrphans::run();
+  } catch (Throwable $e) {
+    error_log('Schedule orphan sweep error: ' . $e->getMessage());
+  }
+});
+
 if (!file_exists(DOCKER_SOCKET)) {
   exit(0);
 }

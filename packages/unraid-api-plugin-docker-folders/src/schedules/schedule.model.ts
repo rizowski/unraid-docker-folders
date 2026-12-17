@@ -62,6 +62,7 @@ export class DockerFoldersOrphanedSchedule {
     @Field(() => String) targetId!: string;
     @Field(() => String) action!: string;
     @Field(() => Boolean) enabled!: boolean;
+    @Field(() => Int, { nullable: true }) removeAt!: number | null;
 }
 
 @ObjectType()

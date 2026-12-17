@@ -1,4 +1,4 @@
-import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 
 import { ContainerWatchService } from '../containers/container-watch.service.js';
@@ -9,6 +9,7 @@ import { nowSeconds } from '../util/time.js';
 import { notifyScheduleResult, sendUnraidNotification } from './schedule-notifications.js';
 import { UPDATE_CHECK_SCHEDULES, UpdatesService } from '../updates/updates.service.js';
 import { computeNextRun } from './cron.js';
+import { ORPHAN_SWEEP_JOB, ScheduleOrphanService } from './schedule-orphans.js';
 import { ScheduleService } from './schedule.service.js';
 
 /**
@@ -16,7 +17,7 @@ import { ScheduleService } from './schedule.service.js';
  * down for a job only when it is named here, so a job added later never makes
  * an older PHP stop, and a job removed here is picked back up by PHP.
  */
-export const RUNNER_JOBS = ['schedules', 'update-checks', 'container-watch'] as const;
+export const RUNNER_JOBS = ['schedules', 'update-checks', 'container-watch', ORPHAN_SWEEP_JOB] as const;
 
 /**
  * The once-a-minute schedule runner, for GraphQL mode. Ported from
@@ -93,7 +94,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         private readonly db: DatabaseService,
         private readonly events: EventBusService,
         private readonly updates: UpdatesService,
-        private readonly watch: ContainerWatchService
+        private readonly watch: ContainerWatchService,
+        // Last and optional so a runner built without it still works.
+        @Optional() private readonly orphans?: ScheduleOrphanService
     ) {}
 
     onModuleInit(): void {
@@ -148,6 +151,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         // Apart from the schedule pass below, which a backup can hold for
         // minutes: the watch has its own guard.
         void this.watch.run(now);
+
+        // Removes schedules whose container has been gone for good (#62).
+        // Its own guard and interval, and apart from the schedule pass.
+        void this.orphans?.sweep(now).catch((error: unknown) =>
+            this.logger.error(`Orphan sweep failed: ${String(error)}`)
+        );
 
         if (this.running) return;
 

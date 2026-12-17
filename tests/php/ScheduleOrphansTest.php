@@ -141,4 +141,124 @@ final class ScheduleOrphansTest extends TestCase
         $left = array_map(static fn($x) => (int) $x['id'], $this->db->fetchAll('SELECT id FROM schedules ORDER BY id'));
         $this->assertSame([$back, $stack], $left);
     }
+
+    // ---- automatic removal (#62) ----
+
+    /** The cases shared with the plugin's orphan-sweep.spec.ts. */
+    public static function sweepCases(): array
+    {
+        $path = __DIR__ . '/../../packages/unraid-api-plugin-docker-folders/src/schedules/__tests__/orphan-sweep.fixture.json';
+        $fixture = json_decode((string) file_get_contents($path), true);
+        $out = [];
+        foreach ($fixture['cases'] as $case) {
+            $out[$case['name']] = [$case];
+        }
+        return $out;
+    }
+
+    #[Test]
+    public function theRemovalWindowMatchesTheFixture(): void
+    {
+        $path = __DIR__ . '/../../packages/unraid-api-plugin-docker-folders/src/schedules/__tests__/orphan-sweep.fixture.json';
+        $fixture = json_decode((string) file_get_contents($path), true);
+        $this->assertSame($fixture['removeAfterSeconds'], ScheduleOrphans::REMOVE_AFTER_SECONDS);
+    }
+
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\DataProvider('sweepCases')]
+    public function planSweepMatchesTheSharedFixture(array $case): void
+    {
+        $plan = ScheduleOrphans::planSweep($case['now'], $case['rows'], $case['names']);
+        $this->assertSame($case['updates'], $plan['updates']);
+        $this->assertSame($case['delete'], $plan['delete']);
+    }
+
+    private function sweepAt(int $now, ?array $list): array
+    {
+        return ScheduleOrphans::sweep($now, fn() => $list);
+    }
+
+    private function state(int $id): array
+    {
+        return $this->db->fetchOne('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [$id]);
+    }
+
+    #[Test]
+    public function aContainerGoneForADayOverTwoSweepsIsDeletedAndReported(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $other = $this->schedule('container', 'nginx');
+        $stack = $this->schedule('stack', 'test-app');
+
+        $this->assertSame([], $this->sweepAt(1000000, self::listed('nginx')));
+        $this->assertSame([], $this->sweepAt(1050000, self::listed('nginx')));
+        $this->assertSame(1000000, (int) $this->state($id)['missing_since']);
+        $this->assertSame(2, (int) $this->state($id)['missing_sweeps']);
+
+        $deleted = $this->sweepAt(1086400, self::listed('nginx'));
+
+        $this->assertSame([$id], array_map(fn($r) => (int) $r['id'], $deleted));
+        $notice = ScheduleOrphans::removalNotice($deleted[0]);
+        $this->assertStringContainsString("'test-app' no longer exists", $notice['description']);
+        $this->assertStringContainsString("test-app", $notice['description']);
+        $left = array_map(fn($r) => (int) $r['id'], $this->db->fetchAll('SELECT id FROM schedules ORDER BY id'));
+        $this->assertSame([$other, $stack], $left);
+    }
+
+    #[Test]
+    public function aFailedListDoesNotMoveTheWindow(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $this->sweepAt(1000000, []);
+        $before = $this->state($id);
+
+        $this->assertSame([], $this->sweepAt(2000000, null));
+
+        $this->assertSame($before, $this->state($id));
+    }
+
+    #[Test]
+    public function aNameThatReturnsResetsTheWindow(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $this->sweepAt(1000000, []);
+        $this->sweepAt(1050000, self::listed('test-app'));
+
+        $s = $this->state($id);
+        $this->assertNull($s['missing_since']);
+        $this->assertSame(0, (int) $s['missing_sweeps']);
+    }
+
+    #[Test]
+    public function aNameThatReturnsBeforeTheDeleteIsKept(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $this->sweepAt(1000000, []);
+        $this->sweepAt(1050000, []);
+        $calls = 0;
+        // Gone on the first read, back on the re-check right before deleting.
+        $deleted = ScheduleOrphans::sweep(1086400, function () use (&$calls) {
+            return ++$calls === 1 ? [] : self::listed('test-app');
+        });
+
+        $this->assertSame([], $deleted);
+        $this->assertSame(1, (int) $this->db->fetchValue('SELECT COUNT(*) FROM schedules WHERE id = ?', [$id]));
+    }
+
+    #[Test]
+    public function aStoppedContainerIsNeverTracked(): void
+    {
+        $id = $this->schedule('container', 'test-app');
+        $this->sweepAt(1000000, self::listed('test-app'));
+        $this->assertNull($this->state($id)['missing_since']);
+    }
+
+    #[Test]
+    public function theOrphanListShowsWhenARemovalIsDue(): void
+    {
+        $this->schedule('container', 'test-app');
+        $this->sweepAt(1000000, []);
+        $r = ScheduleOrphans::listOrphans(fn() => []);
+        $this->assertSame(1000000 + ScheduleOrphans::REMOVE_AFTER_SECONDS, $r['orphans'][0]['remove_at']);
+    }
 }

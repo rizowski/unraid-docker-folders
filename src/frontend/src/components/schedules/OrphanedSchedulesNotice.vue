@@ -27,7 +27,7 @@
     <div class="p-4 sm:p-6 flex flex-col gap-3">
       <p class="text-sm text-text-secondary m-0">
         These schedules target containers that Docker no longer lists. Removing them also removes their run
-        history. Backup archives on disk are kept.
+        history. Backup archives on disk are kept. A schedule is also removed on its own once its container has been gone for 24 hours.
       </p>
       <ul class="m-0 p-0 list-none flex flex-col gap-1 max-h-[300px] overflow-auto" data-testid="orphaned-schedules-list">
         <li
@@ -37,7 +37,10 @@
         >
           <span class="text-text truncate">{{ o.name }}</span>
           <span class="text-text-secondary shrink-0">{{ SCHEDULE_ACTION_LABELS[o.action] }}</span>
-          <span class="text-warning shrink-0 ml-auto">{{ o.target_id }}</span>
+          <span v-if="o.remove_at" class="text-text-secondary shrink-0 ml-auto" :title="'Removed automatically after ' + removeTime(o.remove_at)">
+            removed {{ removeTime(o.remove_at) }}
+          </span>
+          <span class="text-warning shrink-0" :class="{ 'ml-auto': !o.remove_at }">{{ o.target_id }}</span>
         </li>
       </ul>
       <p v-if="failure" class="text-xs text-error m-0">{{ failure }}</p>
@@ -63,6 +66,10 @@ const open = ref(false);
 const busy = ref(false);
 const failure = ref<string | null>(null);
 const count = computed(() => scheduleStore.orphans.length);
+
+function removeTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString();
+}
 
 function close() {
   open.value = false;

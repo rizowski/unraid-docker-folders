@@ -3,6 +3,8 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DOCKER_CLIENT_TOKEN } from '../containers/docker-client.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
+import { nowSeconds } from '../util/time.js';
+import { sendUnraidNotification } from './schedule-notifications.js';
 
 /**
  * Container schedules whose container no longer exists (#62). Ported from
@@ -17,6 +19,57 @@ import { EventBusService } from '../events/event-bus.service.js';
  * usually `compose down`, not gone, and nothing here can tell the two apart.
  */
 
+/** A schedule is removed on its own after its container has been gone this long... */
+export const REMOVE_AFTER_SECONDS = 86400;
+/** ...and only after it was seen gone on at least this many sweeps. */
+export const MIN_SWEEPS = 2;
+/** The sweep runs at most this often, from the once-a-minute runner. */
+export const MIN_SWEEP_INTERVAL_SECONDS = 300;
+/** The job name in the runner's heartbeat file, so PHP stands down for it. */
+export const ORPHAN_SWEEP_JOB = 'schedule-orphans';
+
+export interface SweepRow {
+    id: number;
+    target_type: string;
+    target_id: string;
+    missing_since: number | null;
+    missing_sweeps: number;
+}
+
+export interface SweepPlan {
+    updates: { id: number; missing_since: number | null; missing_sweeps: number }[];
+    delete: number[];
+}
+
+/**
+ * What one sweep does, from rows and a Docker list. Pure. PHP's twin is
+ * `ScheduleOrphans::planSweep`, and both read `orphan-sweep.fixture.json`.
+ * A null `names` (failed list) changes nothing, so a failed list never
+ * starts, advances or completes the window. Stack rows are ignored.
+ */
+export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string> | null): SweepPlan {
+    const plan: SweepPlan = { updates: [], delete: [] };
+    if (names === null) return plan;
+    for (const row of rows) {
+        if (row.target_type !== 'container') continue;
+        const id = Number(row.id);
+        let since = row.missing_since === null ? null : Number(row.missing_since);
+        let sweeps = Number(row.missing_sweeps);
+        if (names.has(row.target_id)) {
+            if (since !== null || sweeps !== 0) plan.updates.push({ id, missing_since: null, missing_sweeps: 0 });
+            continue;
+        }
+        since = since ?? now;
+        sweeps += 1;
+        if (now - since >= REMOVE_AFTER_SECONDS && sweeps >= MIN_SWEEPS) {
+            plan.delete.push(id);
+        } else {
+            plan.updates.push({ id, missing_since: since, missing_sweeps: sweeps });
+        }
+    }
+    return plan;
+}
+
 export interface OrphanDockerClient {
     listContainers(options: { all: boolean }): Promise<{ Names?: string[] }[]>;
 }
@@ -27,6 +80,8 @@ export interface OrphanSchedule {
     target_id: string;
     action: string;
     enabled: boolean;
+    /** When the sweep will remove it, or null while it is not tracked. */
+    remove_at: number | null;
 }
 
 export interface OrphanList {
@@ -40,6 +95,7 @@ interface ContainerScheduleRow {
     target_id: string;
     action: string;
     enabled: number;
+    missing_since: number | null;
 }
 
 /** The names Docker lists, or null when the list failed. */
@@ -66,6 +122,8 @@ export function findOrphans(rows: ContainerScheduleRow[], names: Set<string> | n
 @Injectable()
 export class ScheduleOrphanService {
     private readonly logger = new Logger(ScheduleOrphanService.name);
+    private lastSweepAt = 0;
+    private sweeping = false;
 
     constructor(
         private readonly db: DatabaseService,
@@ -78,7 +136,7 @@ export class ScheduleOrphanService {
             (db) =>
                 db
                     .prepare(
-                        "SELECT id, name, target_id, action, enabled FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
+                        "SELECT id, name, target_id, action, enabled, missing_since FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
                     )
                     .all() as unknown as ContainerScheduleRow[]
         );
@@ -93,6 +151,7 @@ export class ScheduleOrphanService {
             target_id: row.target_id,
             action: row.action,
             enabled: Boolean(row.enabled),
+            remove_at: row.missing_since === null ? null : Number(row.missing_since) + REMOVE_AFTER_SECONDS,
         }));
         return { docker_available: true, orphans };
     }
@@ -121,5 +180,65 @@ export class ScheduleOrphanService {
             this.logger.log(`Removed ${confirmed.length} orphaned schedule(s)`);
         }
         return { deleted: confirmed.length, skipped: wanted.length - confirmed.length };
+    }
+
+    /**
+     * The automatic removal, run from the scheduler's tick. At most once per
+     * MIN_SWEEP_INTERVAL_SECONDS. Records absences, then deletes what has been
+     * gone long enough, after reading the live list again. Returns the rows
+     * deleted. Mirrors `ScheduleOrphans::sweep` and `run`.
+     */
+    async sweep(
+        now = nowSeconds(),
+        notify: typeof sendUnraidNotification = sendUnraidNotification
+    ): Promise<{ id: number; name: string; target_id: string }[]> {
+        if (this.sweeping || now - this.lastSweepAt < MIN_SWEEP_INTERVAL_SECONDS) return [];
+        this.sweeping = true;
+        try {
+            this.lastSweepAt = now;
+            const names = await liveContainerNames(this.docker);
+            if (names === null) return [];
+
+            const rows = this.db.read(
+                (db) =>
+                    db
+                        .prepare(
+                            "SELECT id, name, target_type, target_id, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
+                        )
+                        .all() as unknown as (SweepRow & { name: string })[]
+            );
+            const plan = planOrphanSweep(now, rows, names);
+            if (plan.updates.length > 0) {
+                this.db.write((db) => {
+                    const upd = db.prepare('UPDATE schedules SET missing_since = ?, missing_sweeps = ? WHERE id = ?');
+                    for (const u of plan.updates) upd.run(u.missing_since, u.missing_sweeps, u.id);
+                });
+            }
+            if (plan.delete.length === 0) return [];
+
+            const fresh = await liveContainerNames(this.docker);
+            if (fresh === null) return [];
+            const doomed = rows.filter((r) => plan.delete.includes(Number(r.id)) && !fresh.has(r.target_id));
+            if (doomed.length === 0) return [];
+
+            this.db.write((db) => {
+                const del = db.prepare('DELETE FROM schedules WHERE id = ?');
+                for (const r of doomed) del.run(r.id);
+            });
+            this.events.publish('schedules', 'deleted');
+            const deleted = doomed.map((r) => ({ id: Number(r.id), name: r.name, target_id: r.target_id }));
+            for (const r of deleted) {
+                notify(
+                    {
+                        subject: 'Schedule removed',
+                        description: `Schedule '${r.name}' was removed because container '${r.target_id}' no longer exists.`,
+                    },
+                    'normal'
+                );
+            }
+            return deleted;
+        } finally {
+            this.sweeping = false;
+        }
     }
 }

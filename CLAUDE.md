@@ -912,6 +912,13 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   once (`FolderManager::removeContainerByName`, `FolderService.forgetContainer`).
   Plugin twin: `dockerFoldersOrphanedSchedules` and
   `removeDockerFoldersOrphanedSchedules`.
+  The runner also removes orphans on its own (`ScheduleOrphans::run`, job
+  `schedule-orphans`; plugin: `ScheduleOrphanService.sweep`): at most every 5
+  minutes it records `schedules.missing_since` and `missing_sweeps` from a
+  successful list, clears them when the name is seen again, and deletes a
+  schedule gone 24 hours over at least 2 sweeps, after reading the live list
+  once more, with one notification each. A failed list changes nothing. The two
+  backends share `orphan-sweep.fixture.json`. Backup archives are never deleted.
 - `GET /api/paths.php?scope=host|container&path=<partial>&container=<name>` -
   Lists directories for the backup form's path suggestions. Read only. A host
   listing stays inside `BACKUP_ALLOWED_ROOTS`. A container listing stays inside

@@ -20,6 +20,153 @@ require_once __DIR__ . '/ScheduleManager.php';
  */
 class ScheduleOrphans
 {
+  /** A schedule is removed on its own after its container has been gone this long. */
+  const REMOVE_AFTER_SECONDS = 86400;
+  /** ...and only after it was seen gone on at least this many sweeps. */
+  const MIN_SWEEPS = 2;
+  /** The sweep runs at most this often, from the once-a-minute runner. */
+  const MIN_INTERVAL = 300;
+  /** The job name in the plugin runner's heartbeat file. */
+  const JOB = 'schedule-orphans';
+  const STATE_PATH = '/var/run/' . PLUGIN_NAME . '.schedule-orphans';
+  const LOCK_PATH = '/tmp/unraid-docker-schedule-orphans.lock';
+
+  /** When the sweep will remove the schedule, or null while it is not tracked. */
+  public static function removeAt($row)
+  {
+    $since = $row['missing_since'] ?? null;
+    return $since === null ? null : (int) $since + self::REMOVE_AFTER_SECONDS;
+  }
+
+  /**
+   * What one sweep does, from rows and a Docker list. Pure; the plugin's twin
+   * is planOrphanSweep() in schedule-orphans.ts, and both read the same
+   * fixture. A null $names (failed list) changes nothing, so a failed list
+   * never starts, advances or completes the window. Stack rows are ignored.
+   *
+   * @param array[] $rows id, target_type, target_id, missing_since, missing_sweeps
+   * @param string[]|null $names
+   * @return array{updates: array[], delete: int[]}
+   */
+  public static function planSweep($now, array $rows, $names)
+  {
+    $plan = ['updates' => [], 'delete' => []];
+    if ($names === null) {
+      return $plan;
+    }
+    $present = array_flip($names);
+    foreach ($rows as $row) {
+      if (($row['target_type'] ?? '') !== 'container') {
+        continue;
+      }
+      $id = (int) $row['id'];
+      $since = $row['missing_since'] === null ? null : (int) $row['missing_since'];
+      $sweeps = (int) $row['missing_sweeps'];
+      if (isset($present[(string) $row['target_id']])) {
+        if ($since !== null || $sweeps !== 0) {
+          $plan['updates'][] = ['id' => $id, 'missing_since' => null, 'missing_sweeps' => 0];
+        }
+        continue;
+      }
+      $since = $since ?? (int) $now;
+      $sweeps += 1;
+      if ($now - $since >= self::REMOVE_AFTER_SECONDS && $sweeps >= self::MIN_SWEEPS) {
+        $plan['delete'][] = $id;
+      } else {
+        $plan['updates'][] = ['id' => $id, 'missing_since' => $since, 'missing_sweeps' => $sweeps];
+      }
+    }
+    return $plan;
+  }
+
+  /** The notification for one automatic deletion. */
+  public static function removalNotice($row)
+  {
+    return [
+      'subject' => 'Schedule removed',
+      'description' => "Schedule '{$row['name']}' was removed because container '{$row['target_id']}' no longer exists.",
+    ];
+  }
+
+  /**
+   * One sweep: record absences, then delete what has been gone long enough.
+   * The live list is read again right before deleting, and a name that came
+   * back in between is kept (the next sweep resets it).
+   *
+   * @param callable|null $lister returns the raw Docker list or null
+   * @return array[] the schedule rows deleted
+   */
+  public static function sweep($now, $lister = null)
+  {
+    $names = self::liveNames($lister);
+    if ($names === null) {
+      return [];
+    }
+    $db = Database::getInstance();
+    $rows = $db->fetchAll(
+      "SELECT id, name, target_type, target_id, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
+    );
+    $plan = self::planSweep($now, $rows, $names);
+    foreach ($plan['updates'] as $u) {
+      $db->update('schedules', ['missing_since' => $u['missing_since'], 'missing_sweeps' => $u['missing_sweeps']], 'id = ?', [$u['id']]);
+    }
+    if (empty($plan['delete'])) {
+      return [];
+    }
+    $fresh = self::liveNames($lister);
+    if ($fresh === null) {
+      return [];
+    }
+    $byId = [];
+    foreach ($rows as $r) {
+      $byId[(int) $r['id']] = $r;
+    }
+    $present = array_flip($fresh);
+    $deleted = [];
+    foreach ($plan['delete'] as $id) {
+      if (isset($present[(string) $byId[$id]['target_id']])) {
+        continue;
+      }
+      $db->delete('schedules', 'id = ?', [$id]);
+      $deleted[] = $byId[$id];
+    }
+    return $deleted;
+  }
+
+  /** The runner entry: ownership, lock, interval, sweep, notify, cron. */
+  public static function run()
+  {
+    if (!file_exists(DOCKER_SOCKET) || dfmPluginRunnerOwns(self::JOB)) {
+      return;
+    }
+    $fp = @fopen(self::LOCK_PATH, 'w');
+    if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
+      return;
+    }
+    try {
+      $now = time();
+      clearstatcache(true, self::STATE_PATH);
+      $last = @filemtime(self::STATE_PATH);
+      if ($last !== false && $now - $last < self::MIN_INTERVAL) {
+        return;
+      }
+      @touch(self::STATE_PATH);
+      $deleted = self::sweep($now);
+      if (!empty($deleted)) {
+        require_once __DIR__ . '/CronManager.php';
+        require_once __DIR__ . '/WebSocketPublisher.php';
+        CronManager::ensureSchedulerCron();
+        WebSocketPublisher::publish('schedules', 'deleted', ['count' => count($deleted)]);
+        foreach ($deleted as $row) {
+          $n = self::removalNotice($row);
+          sendUnraidNotification($n['subject'], $n['description'], 'normal');
+        }
+      }
+    } finally {
+      flock($fp, LOCK_UN);
+      fclose($fp);
+    }
+  }
   /**
    * Container names from a raw Docker list, or null when the list failed.
    *
@@ -75,7 +222,9 @@ class ScheduleOrphans
     if ($names === null) {
       return ['docker_available' => false, 'orphans' => []];
     }
-    $rows = (new ScheduleManager())->listSchedules(['target_type' => 'container']);
+    $rows = Database::getInstance()->fetchAll(
+      "SELECT id, name, target_type, target_id, action, enabled, missing_since FROM schedules WHERE target_type = 'container' ORDER BY name ASC"
+    );
     $orphans = array_map(static function ($s) {
       return [
         'id' => (int) $s['id'],
@@ -83,6 +232,7 @@ class ScheduleOrphans
         'target_id' => $s['target_id'],
         'action' => $s['action'],
         'enabled' => (bool) $s['enabled'],
+        'remove_at' => self::removeAt($s),
       ];
     }, self::find($rows, $names));
     return ['docker_available' => true, 'orphans' => $orphans];

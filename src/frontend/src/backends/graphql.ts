@@ -743,7 +743,7 @@ const BULK_DELETE_SCHEDULES = `
 
 const ORPHANED_SCHEDULES = `
   query DockerFoldersOrphanedSchedules {
-    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled } }
+    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled removeAt } }
   }
 `;
 
@@ -1370,7 +1370,7 @@ export const graphqlBackend: Backend = {
         await gql<{
           dockerFoldersOrphanedSchedules: {
             dockerAvailable: boolean;
-            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean }[];
+            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean; removeAt: number | null }[];
           };
         }>(ORPHANED_SCHEDULES),
         (data) => ({
@@ -1381,6 +1381,7 @@ export const graphqlBackend: Backend = {
             target_id: o.targetId,
             action: o.action as OrphanedSchedule['action'],
             enabled: o.enabled,
+            remove_at: o.removeAt,
           })),
         }),
       ),

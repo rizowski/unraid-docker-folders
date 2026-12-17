@@ -186,7 +186,7 @@ describe('SchedulerService', () => {
 
             await service.tick();
 
-            expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch\n');
+            expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch schedule-orphans\n');
             expect(runDue).not.toHaveBeenCalled();
             expect(watchRun).not.toHaveBeenCalled();
         });
@@ -312,7 +312,7 @@ describe('SchedulerService', () => {
 
                 service.onModuleInit();
 
-                expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch\n');
+                expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch schedule-orphans\n');
                 expect(runDue).not.toHaveBeenCalled();
             } finally {
                 service.onModuleDestroy();

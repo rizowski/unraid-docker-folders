@@ -184,4 +184,6 @@ export interface OrphanedSchedule {
   target_id: string;
   action: ScheduleAction;
   enabled: boolean;
+  /** Unix seconds when the server removes it on its own, or null while not tracked. */
+  remove_at?: number | null;
 }
