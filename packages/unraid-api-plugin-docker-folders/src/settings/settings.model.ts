@@ -77,6 +77,7 @@ export const ALLOWED_SETTING_KEYS = [
     'sort_folders',
     'memory_calculation',
     'memory_percent_basis',
+    'schedules_reenable_on_return',
 ] as const;
 
 export type AllowedSettingKey = (typeof ALLOWED_SETTING_KEYS)[number];

@@ -223,7 +223,7 @@
       "enable": []
     },
     {
-      "name": "a listed name turns a container_missing schedule back on",
+      "name": "a listed name turns a container_missing schedule back on (setting on)",
       "now": 1002000,
       "names": [
         "test-app"
@@ -243,7 +243,36 @@
       "disable": [],
       "enable": [
         1
-      ]
+      ],
+      "reenable": true
+    },
+    {
+      "name": "a listed name keeps a container_missing schedule off by default",
+      "now": 1002000,
+      "names": [
+        "test-app"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": "container_missing",
+          "missing_since": 1000000,
+          "missing_sweeps": 5
+        }
+      ],
+      "updates": [
+        {
+          "id": 1,
+          "missing_since": null,
+          "missing_sweeps": 0
+        }
+      ],
+      "disable": [],
+      "enable": [],
+      "reenable": false
     },
     {
       "name": "a listed name never turns on a schedule the user switched off",

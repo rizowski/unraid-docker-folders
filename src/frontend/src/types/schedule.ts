@@ -110,7 +110,8 @@ export interface PathSuggestion {
 
 /**
  * Why the plugin switched a schedule off, or null when it is the user's call.
- * 'container_missing' turns back on when the container returns;
+ * 'container_missing' turns back on when the container returns, only if the
+ * `schedules_reenable_on_return` setting is on;
  * 'repeated_failures' stays off until the user turns it on.
  */
 export type DisabledReason = 'container_missing' | 'repeated_failures';

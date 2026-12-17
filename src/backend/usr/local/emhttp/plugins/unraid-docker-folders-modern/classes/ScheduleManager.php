@@ -156,15 +156,15 @@ class ScheduleManager
       $update['missing_since'] = null;
       $update['missing_sweeps'] = 0;
     }
-    // The user took charge of the schedule, by switching it on or off or by
-    // moving it to another target. What the plugin switched off no longer
-    // applies, and the failure streak starts again. Only a real change
-    // counts: the edit form always sends `enabled`, and a rename of a
-    // schedule off for a missing container must keep it coming back.
+    // Any edit by the user starts the failure streak again. What the plugin
+    // switched off no longer applies only when the user switched the schedule
+    // on or off for real or moved it to another target: the edit form always
+    // sends `enabled`, and a rename of a schedule off for a missing container
+    // must keep the mark.
+    $update['consecutive_failures'] = 0;
     $toggled = isset($update['enabled']) && $update['enabled'] !== (int) $schedule['enabled'];
     if ($toggled || $retargeted) {
       $update['disabled_reason'] = null;
-      $update['consecutive_failures'] = 0;
     }
 
     if (isset($data['backup_config'])) {
@@ -329,10 +329,10 @@ class ScheduleManager
 
   /**
    * The columns a user's switch on or off writes. Switching on moves the
-   * schedule to its next slot. A real change also clears what the plugin
-   * switched off (#62) and the failure streak. Setting the value a schedule
-   * already has keeps them, so a bulk "disable" over a schedule off for a
-   * missing container does not stop it coming back with the container.
+   * schedule to its next slot. Every switch starts the failure streak again.
+   * A real change also clears what the plugin switched off (#62). Setting the
+   * value a schedule already has keeps that, so a bulk "disable" over a
+   * schedule off for a missing container keeps the mark.
    *
    * @param array|false $schedule enabled and cron_expression, or false
    */
@@ -345,9 +345,9 @@ class ScheduleManager
     if ($enabled) {
       $update['next_run_at'] = self::computeNextRun($schedule['cron_expression'], $now);
     }
+    $update['consecutive_failures'] = 0;
     if ((int) $schedule['enabled'] !== $update['enabled']) {
       $update['disabled_reason'] = null;
-      $update['consecutive_failures'] = 0;
     }
     return $update;
   }
@@ -732,19 +732,12 @@ class ScheduleManager
       'status' => 'running',
     ]);
 
-    // Whether Docker answered the list below. When it did not, a failure is
-    // Docker's, not the schedule's, and does not count toward the streak:
-    // a few slots with Docker stopped must not switch every schedule off.
-    $dockerAnswered = true;
     try {
       // A container that is not in a successful Docker list can only fail
       // the action, every slot, until the sweep switches the schedule off.
       // Record a quiet skip instead (#62). A failed list falls through to
       // the action, which reports its own error as before.
-      require_once __DIR__ . '/ScheduleOrphans.php';
-      $names = ScheduleOrphans::liveNames($this->lister);
-      $dockerAnswered = $names !== null;
-      if (self::targetMissingFrom($schedule, $names)) {
+      if ($this->targetIsMissing($schedule)) {
         return $this->finishMissingSkip($schedule, $id, $historyId, $startedAt, $about);
       }
 
@@ -763,7 +756,7 @@ class ScheduleManager
       }
 
       $this->db->update('schedule_history', $historyUpdate, 'id = ?', [$historyId]);
-      $this->recordRun($schedule, $id, $status, $message, $startedAt, $dockerAnswered);
+      $this->recordRun($schedule, $id, $status, $message, $startedAt);
       $this->pruneHistory($id);
 
       return ['success' => $result['success'], 'schedule_id' => $id, 'status' => $status, 'message' => $message] + $about;
@@ -773,7 +766,7 @@ class ScheduleManager
         'status' => 'error',
         'message' => $e->getMessage(),
       ], 'id = ?', [$historyId]);
-      $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt, $dockerAnswered);
+      $this->recordRun($schedule, $id, 'error', $e->getMessage(), $startedAt);
 
       return ['success' => false, 'schedule_id' => $id, 'status' => 'error', 'message' => $e->getMessage()] + $about;
     }
@@ -783,10 +776,10 @@ class ScheduleManager
    * Write the outcome of a run on the schedule row, count it toward the
    * failure streak and switch the schedule off on the third failure in a
    * row. Success resets the streak. Never switches a schedule on, so a
-   * manual run cannot undo a switch-off. A failure while Docker did not
-   * answer leaves the streak as it is.
+   * manual run cannot undo a switch-off. A failure counts whatever its
+   * cause, a Docker outage included.
    */
-  private function recordRun(array $schedule, $id, $status, $message, $startedAt, $dockerAnswered = true)
+  private function recordRun(array $schedule, $id, $status, $message, $startedAt)
   {
     $update = [
       'last_run_at' => $startedAt,
@@ -798,7 +791,7 @@ class ScheduleManager
 
     $row = $this->db->fetchOne('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?', [$id]);
     $disabled = false;
-    if ($row && ($status !== 'error' || $dockerAnswered)) {
+    if ($row) {
       $streak = $status === 'error' ? (int) $row['consecutive_failures'] + 1 : 0;
       $update['consecutive_failures'] = $streak;
       if ($streak >= self::MAX_CONSECUTIVE_FAILURES && (int) $row['enabled'] === 1) {
@@ -823,11 +816,14 @@ class ScheduleManager
 
 
   /** True only when a successful Docker list shows a container schedule's target gone. */
-  private static function targetMissingFrom(array $schedule, $names)
+  private function targetIsMissing(array $schedule)
   {
-    return $schedule['target_type'] === 'container'
-      && $names !== null
-      && !in_array((string) $schedule['target_id'], $names, true);
+    if ($schedule['target_type'] !== 'container') {
+      return false;
+    }
+    require_once __DIR__ . '/ScheduleOrphans.php';
+    $names = ScheduleOrphans::liveNames($this->lister);
+    return $names !== null && !in_array((string) $schedule['target_id'], $names, true);
   }
 
   /**

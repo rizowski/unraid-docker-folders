@@ -305,13 +305,14 @@ export class ScheduleService {
                 update.missing_since = null;
                 update.missing_sweeps = 0;
             }
-            // The user took charge: what the plugin switched off no longer
-            // applies, and the failure streak starts again. Only a real
-            // change counts, as in PHP: the edit form always sends `enabled`.
+            // Any edit starts the failure streak again. What the plugin
+            // switched off no longer applies only on a real change of
+            // `enabled` or a retarget, as in PHP: the edit form always sends
+            // `enabled`, and a rename must keep the container-missing mark.
+            update.consecutive_failures = 0;
             const toggled = update.enabled !== undefined && update.enabled !== Number(schedule.enabled);
             if (toggled || retargeted) {
                 update.disabled_reason = null;
-                update.consecutive_failures = 0;
             }
 
             if (data.backup_config !== undefined && data.backup_config !== null) {
@@ -468,12 +469,13 @@ export class ScheduleService {
         // A container that is not in a successful Docker list can only fail
         // the action every slot, until the sweep switches the schedule off,
         // so record a quiet skip instead (#62). When Docker did not answer,
-        // the action runs and reports its own error, but that failure is
-        // Docker's, not the schedule's, and does not count toward the streak.
-        const names = await this.liveNames();
-        const dockerAnswered = names !== null;
-        if (schedule.target_type === 'container' && names != null && !names.has(schedule.target_id)) {
-            return this.finishMissingSkip(schedule, id, historyId, startedAt, about);
+        // the action runs and reports its own error, which counts toward the
+        // streak like any other failure.
+        if (schedule.target_type === 'container') {
+            const names = await this.liveNames();
+            if (names != null && !names.has(schedule.target_id)) {
+                return this.finishMissingSkip(schedule, id, historyId, startedAt, about);
+            }
         }
 
         let outcome: ActionOutcome;
@@ -506,11 +508,8 @@ export class ScheduleService {
             const row = db.prepare('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?').get(id) as
                 | { enabled: number; consecutive_failures: number }
                 | undefined;
-            const counted = status === 'error' && dockerAnswered;
-            let streak = Number(row?.consecutive_failures ?? 0);
-            if (status === 'success') streak = 0;
-            else if (counted) streak += 1;
-            const switchOff = counted && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
+            const streak = status === 'success' ? 0 : Number(row?.consecutive_failures ?? 0) + 1;
+            const switchOff = status === 'error' && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
             db.prepare(
                 `UPDATE schedules SET last_run_at = ?, last_run_status = ?, last_run_message = ?,
                     next_run_at = ?, updated_at = ?, consecutive_failures = ? WHERE id = ?`
@@ -614,8 +613,8 @@ export class ScheduleService {
 
     /**
      * The names Docker lists, or null when it did not answer. Without the
-     * executor's `containerNames` (tests), Docker counts as answered with
-     * nothing to compare, so no run is skipped and every failure counts.
+     * executor's `containerNames` (tests) there is nothing to compare, so no
+     * run is skipped.
      */
     private async liveNames(): Promise<Set<string> | null | undefined> {
         if (!this.executors.containerNames) return undefined;
@@ -686,18 +685,18 @@ function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number)
         | undefined;
     if (row === undefined) return false;
 
-    // A real change also clears what the plugin switched off (#62) and the
-    // failure streak. Setting the value a schedule already has keeps them,
-    // as `ScheduleManager::enabledUpdate` does. Switching on moves the
-    // schedule to its next slot.
+    // Every switch starts the failure streak again. A real change also
+    // clears what the plugin switched off (#62); setting the value a schedule
+    // already has keeps that, as `ScheduleManager::enabledUpdate` does.
+    // Switching on moves the schedule to its next slot.
     const value = enabled ? 1 : 0;
     db.prepare(
         `UPDATE schedules SET
             disabled_reason = CASE WHEN enabled != ? THEN NULL ELSE disabled_reason END,
-            consecutive_failures = CASE WHEN enabled != ? THEN 0 ELSE consecutive_failures END,
+            consecutive_failures = 0,
             enabled = ?, updated_at = ?, next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
          WHERE id = ?`
-    ).run(value, value, value, now, value, computeNextRun(row.cron_expression, now), id);
+    ).run(value, value, now, value, computeNextRun(row.cron_expression, now), id);
     return true;
 }
 

@@ -116,6 +116,7 @@ function handlePost()
     'sort_mode', 'sort_folders',
     'backend_mode',
     'memory_calculation',
+    'schedules_reenable_on_return',
     'memory_percent_basis',
   ];
   if (!in_array($key, $allowedKeys, true)) {
@@ -134,7 +135,7 @@ function handlePost()
   // deletes the flash copy of a setting that then reads as on. For the
   // confirm settings, the settings page reads only '1' as on and the Vue app
   // anything but '0', so any other value would show the two disagreeing.
-  $checkboxKeys = ['compose_auto_install', 'confirm_stack_down', 'confirm_recompose'];
+  $checkboxKeys = ['compose_auto_install', 'confirm_stack_down', 'confirm_recompose', 'schedules_reenable_on_return'];
   if (in_array($key, $checkboxKeys, true) && !in_array($value, ['0', '1'], true)) {
     errorResponse($key . ' must be "0" or "1"', 400);
   }
@@ -244,6 +245,12 @@ function handlePost()
         errorResponse('Saved, but ' . $cached['error'], 500);
       }
     }
+  }
+
+  // Whether schedules off for a missing container keep the runner alive
+  // depends on this, so rebuild the cron line (#62).
+  if ($key === 'schedules_reenable_on_return') {
+    CronManager::ensureSchedulerCron($db);
   }
 
   // When update_check_schedule changes, update or remove the cron file

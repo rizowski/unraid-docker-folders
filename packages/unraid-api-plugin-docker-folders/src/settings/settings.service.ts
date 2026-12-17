@@ -128,7 +128,10 @@ export class SettingsService {
 
         // A checkbox: '0' or '1' only, as in settings.php.
         if (
-            (key === 'compose_auto_install' || key === 'confirm_stack_down' || key === 'confirm_recompose') &&
+            (key === 'compose_auto_install' ||
+                key === 'confirm_stack_down' ||
+                key === 'confirm_recompose' ||
+                key === 'schedules_reenable_on_return') &&
             value !== '0' &&
             value !== '1'
         ) {

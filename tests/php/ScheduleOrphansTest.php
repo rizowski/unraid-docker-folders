@@ -170,10 +170,15 @@ final class ScheduleOrphansTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('sweepCases')]
     public function planSweepMatchesTheSharedFixture(array $case): void
     {
-        $plan = ScheduleOrphans::planSweep($case['now'], $case['rows'], $case['names']);
+        $plan = ScheduleOrphans::planSweep($case['now'], $case['rows'], $case['names'], $case['reenable'] ?? false);
         $this->assertSame($case['updates'], $plan['updates']);
         $this->assertSame($case['disable'], $plan['disable']);
         $this->assertSame($case['enable'], $plan['enable']);
+    }
+
+    private function setReenable(bool $on): void
+    {
+        $this->db->exec("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('schedules_reenable_on_return', '" . ($on ? '1' : '0') . "', 0)");
     }
 
     private function sweepAt(int $now, ?array $list): array
@@ -208,8 +213,12 @@ final class ScheduleOrphansTest extends TestCase
         $this->assertSame([$id], $this->idList($r['disabled']));
         $notice = ScheduleOrphans::disabledNotice($r['disabled'][0]);
         $this->assertSame(
-            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It turns back on if the container returns.",
+            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It stays disabled until you turn it back on.",
             $notice['description']
+        );
+        $this->assertStringContainsString(
+            'It turns back on if the container returns.',
+            ScheduleOrphans::disabledNotice($r['disabled'][0], true)['description']
         );
         $s = $this->row($id);
         $this->assertSame(0, (int) $s['enabled']);
@@ -247,8 +256,9 @@ final class ScheduleOrphansTest extends TestCase
     }
 
     #[Test]
-    public function aNameThatReturnsTurnsTheScheduleBackOnFromNow(): void
+    public function aNameThatReturnsTurnsTheScheduleBackOnFromNowWhenTheSettingIsOn(): void
     {
+        $this->setReenable(true);
         $id = $this->schedule('container', 'test-app', 1, ['next_run_at' => 1000]);
         $this->sweepAt(1000000, []);
         $this->sweepAt(1000600, []);
@@ -384,6 +394,7 @@ final class ScheduleOrphansTest extends TestCase
         (new ScheduleManager())->updateSchedule($id, ['name' => 'renamed', 'enabled' => false]);
 
         $this->assertSame('container_missing', $this->row($id)['disabled_reason']);
+        $this->setReenable(true);
         $this->assertSame([$id], array_map(
             static fn($r) => (int) $r['id'],
             $this->sweepAt(1000000, self::listed('test-app'))['enabled']
@@ -412,7 +423,7 @@ final class ScheduleOrphansTest extends TestCase
         (new ScheduleManager())->bulkSetEnabled([['id' => $b, 'enabled' => false]]);
         $this->assertSame('container_missing', $this->row($a)['disabled_reason']);
         $this->assertSame('repeated_failures', $this->row($b)['disabled_reason']);
-        $this->assertSame(3, (int) $this->row($b)['consecutive_failures']);
+        $this->assertSame(0, (int) $this->row($b)['consecutive_failures'], 'every edit resets the streak');
 
         (new ScheduleManager())->toggleSchedule($a, true);
         (new ScheduleManager())->bulkSetEnabled([['id' => $b, 'enabled' => true]]);
@@ -427,5 +438,68 @@ final class ScheduleOrphansTest extends TestCase
         $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
         $r = ScheduleOrphans::listOrphans(fn() => []);
         $this->assertSame('container_missing', $r['orphans'][0]['disabled_reason']);
+    }
+
+    #[Test]
+    public function aReturnedContainerKeepsItsScheduleOffByDefaultAndTurnsItOnWithTheSetting(): void
+    {
+        $id = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
+        $r = $this->sweepAt(1000000, self::listed('test-app'));
+        $this->assertSame([], $r['enabled']);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('container_missing', $s['disabled_reason']);
+
+        $this->setReenable(true);
+        $r = $this->sweepAt(1000300, self::listed('test-app'));
+        $this->assertSame([$id], $this->idList($r['enabled']));
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['disabled_reason']);
+    }
+
+    #[Test]
+    public function severalSchedulesInOneSweepMakeOneNoticePerKindNamingAllOfThem(): void
+    {
+        $rows = [
+            ['name' => 'a', 'target_id' => 'x'],
+            ['name' => 'b', 'target_id' => 'y'],
+            ['name' => 'c', 'target_id' => 'z'],
+        ];
+        $notices = ScheduleOrphans::sweepNotices($rows, [], false);
+        $this->assertCount(1, $notices);
+        $this->assertStringContainsString('3 schedules were disabled', $notices[0]['description']);
+        foreach (['a (x)', 'b (y)', 'c (z)'] as $part) {
+            $this->assertStringContainsString($part, $notices[0]['description']);
+        }
+        $this->assertStringContainsString('stay disabled until you turn them back on', $notices[0]['description']);
+
+        $back = ScheduleOrphans::sweepNotices([], $rows, true);
+        $this->assertCount(1, $back);
+        $this->assertStringContainsString('3 schedules were turned back on', $back[0]['description']);
+        $this->assertStringContainsString('c (z)', $back[0]['description']);
+
+        $one = ScheduleOrphans::sweepNotices([$rows[0]], [], true);
+        $this->assertSame('Schedule disabled', $one[0]['subject']);
+        $this->assertSame([], ScheduleOrphans::sweepNotices([], [], true));
+    }
+
+    #[Test]
+    public function theRunnerCronStaysForMissingSchedulesOnlyWhenTheySwitchBackOn(): void
+    {
+        $source = file_get_contents(__DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/CronManager.php');
+        $this->assertStringContainsString("'schedules_reenable_on_return'", $source);
+    }
+
+    #[Test]
+    public function settingsEndpointAndPageKnowTheReenableSetting(): void
+    {
+        $dir = __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern';
+        $api = file_get_contents($dir . '/api/settings.php');
+        $this->assertStringContainsString("'schedules_reenable_on_return',\n    'memory_percent_basis'", $api);
+        $this->assertMatchesRegularExpression("/\\\$checkboxKeys = \\[[^\\]]*'schedules_reenable_on_return'/", $api);
+        $page = file_get_contents($dir . '/DockerFolders.page');
+        $this->assertStringContainsString("(\$settings['schedules_reenable_on_return'] ?? '0') === '1'", $page);
+        $this->assertStringContainsString("saveSetting('schedules_reenable_on_return'", $page);
     }
 }

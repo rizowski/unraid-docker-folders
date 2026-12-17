@@ -26,6 +26,7 @@ interface Case {
     updates: unknown[];
     disable: number[];
     enable: number[];
+    reenable?: boolean;
 }
 const fixture = JSON.parse(readFileSync(join(__dirname, 'orphan-sweep.fixture.json'), 'utf8')) as {
     disableAfterSeconds: number;
@@ -40,7 +41,7 @@ describe('planOrphanSweep (parity with ScheduleOrphans::planSweep)', () => {
     });
 
     it.each(fixture.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-        const plan = planOrphanSweep(c.now, c.rows, c.names === null ? null : new Set(c.names));
+        const plan = planOrphanSweep(c.now, c.rows, c.names === null ? null : new Set(c.names), c.reenable === true);
         expect(plan.updates).toEqual(c.updates);
         expect(plan.disable).toEqual(c.disable);
         expect(plan.enable).toEqual(c.enable);
@@ -105,6 +106,12 @@ describe('ScheduleOrphanService.sweep', () => {
     const row = (id: number) => temp.rows('SELECT * FROM schedules WHERE id = ?', [id])[0]!;
     const count = () => temp.rows('SELECT id FROM schedules').length;
     const nginx = [{ Names: ['/nginx'] }];
+    const reenableOnReturn = (on: boolean) =>
+        db.write((h) =>
+            h
+                .prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('schedules_reenable_on_return', ?, 0)")
+                .run(on ? '1' : '0')
+        );
 
     it('keeps a schedule on while it has been gone under ten minutes or on one sweep', async () => {
         const id = seed('container', 'test-app');
@@ -132,7 +139,7 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(count()).toBe(2);
         expect(notify).toHaveBeenCalledTimes(1);
         expect(notify.mock.calls[0]![0].description).toBe(
-            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It turns back on if the container returns."
+            "Schedule 'container:test-app' was disabled because container 'test-app' no longer exists. It stays disabled until you turn it back on."
         );
         expect(publish).toHaveBeenCalledWith('schedules', 'updated');
 
@@ -155,7 +162,56 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
+    it('keeps a container_missing schedule off when the name returns, by default', async () => {
+        const id = seed('container', 'test-app');
+        lists = [[]];
+        const svc = service();
+        await sweep(svc, 1_000_000);
+        await sweep(svc, 1_000_600);
+        notify.mockClear();
+
+        lists = [[{ Names: ['/test-app'] }]];
+        await sweep(svc, 1_700_000_000);
+
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'container_missing', missing_since: null });
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('says it turns back on when the setting is on', async () => {
+        reenableOnReturn(true);
+        seed('container', 'test-app');
+        lists = [[]];
+        const svc = service();
+        await sweep(svc, 1_000_000);
+        await sweep(svc, 1_000_600);
+        expect(notify.mock.calls[0]![0].description).toContain('It turns back on if the container returns.');
+    });
+
+    it('sends one notice naming all schedules when several are disabled or turned on in one sweep', async () => {
+        reenableOnReturn(true);
+        seed('container', 'a');
+        seed('container', 'b');
+        seed('container', 'c');
+        lists = [[]];
+        const svc = service();
+        await sweep(svc, 1_000_000);
+        await sweep(svc, 1_000_600);
+        expect(notify).toHaveBeenCalledTimes(1);
+        const text = notify.mock.calls[0]![0].description as string;
+        expect(text).toContain('3 schedules were disabled');
+        for (const n of ['container:a (a)', 'container:b (b)', 'container:c (c)']) expect(text).toContain(n);
+
+        notify.mockClear();
+        lists = [[{ Names: ['/a'] }, { Names: ['/b'] }, { Names: ['/c'] }]];
+        await sweep(svc, 1_700_000_000);
+        expect(notify).toHaveBeenCalledTimes(1);
+        const back = notify.mock.calls[0]![0].description as string;
+        expect(back).toContain('3 schedules were turned back on');
+        for (const n of ['container:a (a)', 'container:b (b)', 'container:c (c)']) expect(back).toContain(n);
+    });
+
     it('turns a container_missing schedule back on from now when the name returns, and notifies once', async () => {
+        reenableOnReturn(true);
         const id = seed('container', 'test-app');
         lists = [[]];
         const svc = service();

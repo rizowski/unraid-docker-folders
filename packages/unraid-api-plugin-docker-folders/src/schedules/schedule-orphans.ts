@@ -68,13 +68,20 @@ export interface SweepPlan {
  * `ScheduleOrphans::planSweep`, and both read `orphan-sweep.fixture.json`.
  * A null `names` (failed list) changes nothing. Stack rows are ignored.
  *
- * A listed name resets the window and turns back on a schedule the sweep
- * switched off ('container_missing'); a schedule the user switched off, or
- * one off for repeated failures, is never turned on. A name absent for
+ * A listed name resets the window. With `reenable` (the
+ * `schedules_reenable_on_return` setting, off by default) it also turns back
+ * on a schedule the sweep switched off ('container_missing'); a schedule the
+ * user switched off, or one off for repeated failures, is never turned on,
+ * and with `reenable` false none is. A name absent for
  * DISABLE_AFTER_SECONDS over MIN_SWEEPS sweeps switches off a schedule that
  * is enabled right now.
  */
-export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string> | null): SweepPlan {
+export function planOrphanSweep(
+    now: number,
+    rows: SweepRow[],
+    names: Set<string> | null,
+    reenable = false
+): SweepPlan {
     const plan: SweepPlan = { updates: [], disable: [], enable: [] };
     if (names === null) return plan;
     for (const row of rows) {
@@ -83,7 +90,7 @@ export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string
         const since = row.missing_since === null ? null : Number(row.missing_since);
         const sweeps = Number(row.missing_sweeps);
         if (names.has(row.target_id)) {
-            if (row.disabled_reason === DISABLED_CONTAINER_MISSING) {
+            if (reenable && row.disabled_reason === DISABLED_CONTAINER_MISSING) {
                 plan.enable.push(id);
             } else if (since !== null || sweeps !== 0) {
                 plan.updates.push({ id, missing_since: null, missing_sweeps: 0 });
@@ -100,6 +107,56 @@ export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string
         if (first !== since || count !== sweeps) plan.updates.push({ id, missing_since: first, missing_sweeps: count });
     }
     return plan;
+}
+
+/** The setting that lets a returning container turn its schedules back on. */
+export const REENABLE_SETTING = 'schedules_reenable_on_return';
+
+/** Text of the notice for a schedule the sweep switched off. */
+export function disabledNoticeText(name: string, targetId: string, reenable: boolean): string {
+    return `Schedule '${name}' was disabled because container '${targetId}' no longer exists. ${
+        reenable ? 'It turns back on if the container returns.' : 'It stays disabled until you turn it back on.'
+    }`;
+}
+
+/**
+ * One notice per kind for a whole sweep, as `ScheduleOrphans::sweepNotices`.
+ * Unraid names a notice file from the second and the event, so several sent
+ * in the same second overwrite each other. One schedule keeps its own text.
+ */
+export function sweepNotices(
+    disabled: { name: string; target_id: string }[],
+    enabled: { name: string; target_id: string }[],
+    reenable: boolean
+): { subject: string; description: string }[] {
+    const list = (rows: { name: string; target_id: string }[]) =>
+        rows.map((r) => `${r.name} (${r.target_id})`).join(', ');
+    const notices: { subject: string; description: string }[] = [];
+    if (disabled.length === 1) {
+        notices.push({
+            subject: 'Schedule disabled',
+            description: disabledNoticeText(disabled[0]!.name, disabled[0]!.target_id, reenable),
+        });
+    } else if (disabled.length > 1) {
+        notices.push({
+            subject: 'Schedules disabled',
+            description: `${disabled.length} schedules were disabled because their container no longer exists: ${list(disabled)}. ${
+                reenable ? 'They turn back on if the container returns.' : 'They stay disabled until you turn them back on.'
+            }`,
+        });
+    }
+    if (enabled.length === 1) {
+        notices.push({
+            subject: 'Schedule enabled',
+            description: `Schedule '${enabled[0]!.name}' was turned back on because container '${enabled[0]!.target_id}' is back.`,
+        });
+    } else if (enabled.length > 1) {
+        notices.push({
+            subject: 'Schedules enabled',
+            description: `${enabled.length} schedules were turned back on because their container is back: ${list(enabled)}.`,
+        });
+    }
+    return notices;
 }
 
 export interface OrphanDockerClient {
@@ -187,6 +244,13 @@ export class ScheduleOrphanService {
         @Inject(DOCKER_CLIENT_TOKEN) private readonly docker: OrphanDockerClient
     ) {}
 
+    private reenableOnReturn(): boolean {
+        const row = this.db.read(
+            (db) => db.prepare('SELECT value FROM settings WHERE key = ?').get(REENABLE_SETTING) as { value: string } | undefined
+        );
+        return row?.value === '1';
+    }
+
     private containerSchedules(): ContainerScheduleRow[] {
         return this.db.read(
             (db) =>
@@ -258,7 +322,8 @@ export class ScheduleOrphanService {
                         )
                         .all() as unknown as SweepNamed[]
             );
-            const plan = planOrphanSweep(now, rows, names);
+            const reenable = this.reenableOnReturn();
+            const plan = planOrphanSweep(now, rows, names, reenable);
             const pick = (ids: number[]) => rows.filter((r) => ids.includes(Number(r.id)));
 
             // Switching off re-reads the live list first, outside the write.
@@ -302,16 +367,7 @@ export class ScheduleOrphanService {
 
             if (result.disabled.length + result.enabled.length === 0) return result;
             this.events.publish('schedules', 'updated');
-            const notices = [
-                ...result.disabled.map((r) => ({
-                    subject: 'Schedule disabled',
-                    description: `Schedule '${r.name}' was disabled because container '${r.target_id}' no longer exists. It turns back on if the container returns.`,
-                })),
-                ...result.enabled.map((r) => ({
-                    subject: 'Schedule enabled',
-                    description: `Schedule '${r.name}' was turned back on because container '${r.target_id}' is back.`,
-                })),
-            ];
+            const notices = sweepNotices(result.disabled, result.enabled, reenable);
             for (const notice of notices) notify(notice, 'normal');
             return result;
         } finally {

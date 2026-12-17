@@ -45,17 +45,20 @@ class ScheduleOrphans
    * fixture. A null $names (failed list) changes nothing, so a failed list
    * never starts, advances or completes the window. Stack rows are ignored.
    *
-   * - A name that is listed resets the window, and turns back on a schedule
-   *   this sweep switched off ('container_missing'). A schedule the user
-   *   switched off, or one off for repeated failures, is never turned on.
+   * - A name that is listed resets the window. With $reenable (the
+   *   `schedules_reenable_on_return` setting, off by default) it also turns
+   *   back on a schedule this sweep switched off ('container_missing'). A
+   *   schedule the user switched off, or one off for repeated failures, is
+   *   never turned on, and with $reenable false none is.
    * - A name that is absent for DISABLE_AFTER_SECONDS over MIN_SWEEPS sweeps
    *   switches off a schedule that is enabled right now.
    *
    * @param array[] $rows id, target_type, target_id, enabled, disabled_reason, missing_since, missing_sweeps
    * @param string[]|null $names
+   * @param bool $reenable
    * @return array{updates: array[], disable: int[], enable: int[]}
    */
-  public static function planSweep($now, array $rows, $names)
+  public static function planSweep($now, array $rows, $names, $reenable = false)
   {
     $plan = ['updates' => [], 'disable' => [], 'enable' => []];
     if ($names === null) {
@@ -70,7 +73,7 @@ class ScheduleOrphans
       $since = $row['missing_since'] === null ? null : (int) $row['missing_since'];
       $sweeps = (int) $row['missing_sweeps'];
       if (isset($present[(string) $row['target_id']])) {
-        if (($row['disabled_reason'] ?? null) === ScheduleManager::DISABLED_CONTAINER_MISSING) {
+        if ($reenable && ($row['disabled_reason'] ?? null) === ScheduleManager::DISABLED_CONTAINER_MISSING) {
           $plan['enable'][] = $id;
         } elseif ($since !== null || $sweeps !== 0) {
           $plan['updates'][] = ['id' => $id, 'missing_since' => null, 'missing_sweeps' => 0];
@@ -91,12 +94,58 @@ class ScheduleOrphans
     return $plan;
   }
 
-  public static function disabledNotice($row)
+  /** The setting that lets a returning container turn its schedules back on. */
+  const REENABLE_SETTING = 'schedules_reenable_on_return';
+
+  public static function reenableOnReturn()
+  {
+    return Database::getInstance()->fetchValue('SELECT value FROM settings WHERE key = ?', [self::REENABLE_SETTING]) === '1';
+  }
+
+  public static function disabledNotice($row, $reenable = false)
   {
     return [
       'subject' => 'Schedule disabled',
-      'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. It turns back on if the container returns.",
+      'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. "
+        . ($reenable ? 'It turns back on if the container returns.' : 'It stays disabled until you turn it back on.'),
     ];
+  }
+
+  /**
+   * One notice per kind for a whole sweep. Unraid names a notice file from
+   * the second and the event, so several sent in the same second overwrite
+   * each other and only one survives. A single schedule keeps its own text.
+   *
+   * @param array[] $disabled rows with name, target_id
+   * @param array[] $enabled
+   * @return array[] subject and description
+   */
+  public static function sweepNotices(array $disabled, array $enabled, $reenable = false)
+  {
+    $list = static function (array $rows) {
+      return implode(', ', array_map(static function ($r) {
+        return "{$r['name']} ({$r['target_id']})";
+      }, $rows));
+    };
+    $notices = [];
+    if (count($disabled) === 1) {
+      $notices[] = self::disabledNotice($disabled[0], $reenable);
+    } elseif (count($disabled) > 1) {
+      $notices[] = [
+        'subject' => 'Schedules disabled',
+        'description' => count($disabled) . ' schedules were disabled because their container no longer exists: ' . $list($disabled) . '. '
+          . ($reenable ? 'They turn back on if the container returns.' : 'They stay disabled until you turn them back on.'),
+      ];
+    }
+    if (count($enabled) === 1) {
+      $notices[] = self::enabledNotice($enabled[0]);
+    } elseif (count($enabled) > 1) {
+      $notices[] = [
+        'subject' => 'Schedules enabled',
+        'description' => count($enabled) . ' schedules were turned back on because their container is back: ' . $list($enabled) . '.',
+      ];
+    }
+    return $notices;
   }
 
   public static function enabledNotice($row)
@@ -127,7 +176,7 @@ class ScheduleOrphans
     $rows = $db->fetchAll(
       "SELECT id, name, target_type, target_id, cron_expression, enabled, disabled_reason, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
     );
-    $plan = self::planSweep($now, $rows, $names);
+    $plan = self::planSweep($now, $rows, $names, self::reenableOnReturn());
     if (!empty($plan['updates'])) {
       // One transaction, so a sweep with many orphans syncs to flash once.
       $db->beginTransaction();
@@ -227,11 +276,8 @@ class ScheduleOrphans
       @touch(self::STATE_PATH);
       $result = self::sweep($now);
       ScheduleManager::announceUpdated(count($result['disabled']) + count($result['enabled']));
-      $notices = array_merge(
-        array_map([self::class, 'disabledNotice'], $result['disabled']),
-        array_map([self::class, 'enabledNotice'], $result['enabled'])
-      );
-      foreach ($notices as $n) {
+      $reenable = self::reenableOnReturn();
+      foreach (self::sweepNotices($result['disabled'], $result['enabled'], $reenable) as $n) {
         sendUnraidNotification($n['subject'], $n['description'], 'normal');
       }
     });

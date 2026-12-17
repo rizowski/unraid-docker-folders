@@ -114,19 +114,20 @@ final class ScheduleRunSafetyTest extends TestCase
     }
 
     #[Test]
-    public function aFailedDockerListStillRunsTheActionButItsFailureDoesNotCount(): void
+    public function aFailedDockerListStillRunsTheActionAndItsFailureCounts(): void
     {
         $id = $this->schedule();
         $this->manager([false])->executeSchedule($id);
-        // Docker down for three slots must not switch the schedule off.
+        // A Docker outage is a failure like any other: the third in a row
+        // switches the schedule off.
         $manager = $this->manager([false, false, false], null);
         for ($i = 0; $i < 3; $i++) {
             $this->assertSame('error', $manager->executeSchedule($id)['status']);
         }
         $s = $this->row($id);
-        $this->assertSame(1, (int) $s['consecutive_failures']);
-        $this->assertSame(1, (int) $s['enabled']);
-        $this->assertNull($s['disabled_reason']);
+        $this->assertSame(4, (int) $s['consecutive_failures']);
+        $this->assertSame(0, (int) $s['enabled']);
+        $this->assertSame('repeated_failures', $s['disabled_reason']);
     }
 
     #[Test]
@@ -228,5 +229,29 @@ final class ScheduleRunSafetyTest extends TestCase
         $result = $this->manager([true], [])->executeSchedule($id);
         // notifyScheduleResult() returns early for a quiet skip.
         $this->assertNotEmpty($result['silent']);
+    }
+
+    #[Test]
+    public function anyEditResetsTheStreakButOnlyARealSwitchOrRetargetClearsTheMissingMark(): void
+    {
+        $id = $this->schedule('test-app', ['enabled' => 0, 'disabled_reason' => 'container_missing', 'consecutive_failures' => 2]);
+        $manager = new ScheduleManager();
+        $manager->updateSchedule($id, ['name' => 'renamed', 'enabled' => false]);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['consecutive_failures']);
+        $this->assertSame('container_missing', $s['disabled_reason']);
+
+        $this->db->update('schedules', ['consecutive_failures' => 2], 'id = ?', [$id]);
+        $manager->toggleSchedule($id, false);
+        $s = $this->row($id);
+        $this->assertSame(0, (int) $s['consecutive_failures']);
+        $this->assertSame('container_missing', $s['disabled_reason']);
+
+        $this->db->update('schedules', ['consecutive_failures' => 2], 'id = ?', [$id]);
+        $manager->bulkSetEnabled([['id' => $id, 'enabled' => false]]);
+        $this->assertSame(0, (int) $this->row($id)['consecutive_failures']);
+
+        $manager->updateSchedule($id, ['target_id' => 'other']);
+        $this->assertNull($this->row($id)['disabled_reason']);
     }
 }
