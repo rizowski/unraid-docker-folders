@@ -78,6 +78,9 @@
     <testsuite name="ScheduleClaim">
       <file>ScheduleClaimTest.php</file>
     </testsuite>
+    <testsuite name="ContainerRemoveSchedules">
+      <file>ContainerRemoveSchedulesTest.php</file>
+    </testsuite>
     <testsuite name="ScheduleMigration">
       <file>ScheduleMigrationTest.php</file>
     </testsuite>

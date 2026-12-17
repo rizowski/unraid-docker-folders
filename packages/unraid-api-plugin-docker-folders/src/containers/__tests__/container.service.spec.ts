@@ -1,4 +1,8 @@
+import { DatabaseSync } from 'node:sqlite';
 import { NotFoundException } from '@nestjs/common';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DatabaseService } from '../../db/database.service.js';
@@ -286,6 +290,88 @@ describe('ContainerService', () => {
             await service.remove('abc');
 
             expect(publish).toHaveBeenCalledWith('folder', 'forget_container');
+        });
+    });
+
+    describe('remove and schedules (#62)', () => {
+        function seed(targetType: string, targetId: string, action = 'restart'): number {
+            const handle = new DatabaseSync(temp.path);
+            try {
+                handle.exec('PRAGMA foreign_keys = ON');
+                const result = handle
+                    .prepare(
+                        `INSERT INTO schedules (name, target_type, target_id, action, cron_expression,
+                            enabled, next_run_at, created_at, updated_at)
+                         VALUES (?, ?, ?, ?, '0 3 * * *', 1, 1000, 0, 0)`
+                    )
+                    .run(`${targetType}:${targetId}:${action}`, targetType, targetId, action);
+                return Number(result.lastInsertRowid);
+            } finally {
+                handle.close();
+            }
+        }
+
+        const targets = () =>
+            temp
+                .rows('SELECT target_type, target_id FROM schedules ORDER BY id')
+                .map((r) => `${r.target_type}:${r.target_id}`);
+
+        it('removes every schedule that targets the removed container', async () => {
+            seed('container', 'test-app', 'restart');
+            seed('container', 'test-app', 'backup');
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            const left = temp.rows(
+                "SELECT id FROM schedules WHERE target_type = 'container' AND target_id = 'test-app'"
+            ).length;
+            expect(left, `expected 0 schedules, got ${left}`).toBe(0);
+        });
+
+        it('keeps a stack schedule that has the same name', async () => {
+            seed('stack', 'test-app');
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            expect(targets()).toEqual(['stack:test-app']);
+        });
+
+        it('keeps the schedules of other containers', async () => {
+            seed('container', 'nginx');
+            seed('container', 'test-app');
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            expect(targets()).toContain('container:nginx');
+        });
+
+        it('drops history with the schedule and never touches backup archives', async () => {
+            const dir = mkdtempSync(join(tmpdir(), 'dfm-remove-'));
+            const archive = join(dir, 'test-app.2026.tar.gz');
+            writeFileSync(archive, 'x');
+            const keep = seed('container', 'nginx');
+            const gone = seed('container', 'test-app', 'backup');
+            const handle = new DatabaseSync(temp.path);
+            handle.exec('PRAGMA foreign_keys = ON');
+            for (const id of [keep, gone]) {
+                handle
+                    .prepare(
+                        "INSERT INTO schedule_history (schedule_id, started_at, status, backup_file) VALUES (?, 1, 'success', ?)"
+                    )
+                    .run(id, archive);
+            }
+            handle.close();
+            const { service } = build({ Name: '/test-app' });
+
+            await service.remove('abc');
+
+            const history = temp.rows('SELECT schedule_id FROM schedule_history').map((r) => r.schedule_id);
+            expect(history).toContain(keep);
+            expect(existsSync(archive)).toBe(true);
+            rmSync(dir, { recursive: true, force: true });
         });
     });
 });
