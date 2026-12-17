@@ -114,8 +114,18 @@ class ScheduleOrphans
       "SELECT id, name, target_type, target_id, missing_since, missing_sweeps FROM schedules WHERE target_type = 'container'"
     );
     $plan = self::planSweep($now, $rows, $names);
-    foreach ($plan['updates'] as $u) {
-      $db->update('schedules', ['missing_since' => $u['missing_since'], 'missing_sweeps' => $u['missing_sweeps']], 'id = ?', [$u['id']]);
+    if (!empty($plan['updates'])) {
+      // One transaction, so a sweep with many orphans syncs to flash once.
+      $db->beginTransaction();
+      try {
+        foreach ($plan['updates'] as $u) {
+          $db->update('schedules', ['missing_since' => $u['missing_since'], 'missing_sweeps' => $u['missing_sweeps']], 'id = ?', [$u['id']]);
+        }
+        $db->commit();
+      } catch (Throwable $e) {
+        $db->rollback();
+        throw $e;
+      }
     }
     if (empty($plan['delete'])) {
       return [];
@@ -154,17 +164,10 @@ class ScheduleOrphans
     return $deleted;
   }
 
-  /** The runner entry: ownership, lock, interval, sweep, notify, cron. */
+  /** The runner entry, under the shared runner-job guard (as ContainerWatch). */
   public static function run()
   {
-    if (!file_exists(DOCKER_SOCKET) || dfmPluginRunnerOwns(self::JOB)) {
-      return;
-    }
-    $fp = @fopen(self::LOCK_PATH, 'w');
-    if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
-      return;
-    }
-    try {
+    dfmRunRunnerJob(self::JOB, self::LOCK_PATH, static function () {
       $now = time();
       clearstatcache(true, self::STATE_PATH);
       $last = @filemtime(self::STATE_PATH);
@@ -173,21 +176,14 @@ class ScheduleOrphans
       }
       @touch(self::STATE_PATH);
       $deleted = self::sweep($now);
-      if (!empty($deleted)) {
-        require_once __DIR__ . '/CronManager.php';
-        require_once __DIR__ . '/WebSocketPublisher.php';
-        CronManager::ensureSchedulerCron();
-        WebSocketPublisher::publish('schedules', 'deleted', ['count' => count($deleted)]);
-        foreach ($deleted as $row) {
-          $n = self::removalNotice($row);
-          sendUnraidNotification($n['subject'], $n['description'], 'normal');
-        }
+      ScheduleManager::announceDeleted(count($deleted));
+      foreach ($deleted as $row) {
+        $n = self::removalNotice($row);
+        sendUnraidNotification($n['subject'], $n['description'], 'normal');
       }
-    } finally {
-      flock($fp, LOCK_UN);
-      fclose($fp);
-    }
+    });
   }
+
   /**
    * Container names from a raw Docker list, or null when the list failed.
    *
@@ -281,14 +277,10 @@ class ScheduleOrphans
     if ($names === null || empty($ids)) {
       return ['deleted' => 0, 'skipped' => count($ids)];
     }
-    $manager = new ScheduleManager();
-    $rows = [];
-    foreach ($ids as $id) {
-      $row = $manager->getSchedule($id);
-      if ($row) {
-        $rows[] = $row;
-      }
-    }
+    $rows = Database::getInstance()->fetchAll(
+      'SELECT id, target_type, target_id FROM schedules WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')',
+      $ids
+    );
     // Database only: the caller rebuilds the scheduler cron.
     $deleted = count(self::deleteStillOrphaned($rows, $names));
     return ['deleted' => $deleted, 'skipped' => count($ids) - $deleted];

@@ -84,7 +84,9 @@ describe('SchedulerService', () => {
         schedules = { runDue } as unknown as ScheduleService;
         runScheduledCheck = vi.fn().mockResolvedValue(undefined);
         watchRun = vi.fn().mockResolvedValue(undefined);
-        service = new SchedulerService(schedules, db, events, { runScheduledCheck } as never, { run: watchRun } as never);
+        service = new SchedulerService(schedules, db, events, { runScheduledCheck } as never, { run: watchRun } as never, {
+            sweep: vi.fn().mockResolvedValue([]),
+        } as never);
 
         // Defaults: PHP has not defined the gate (so ownsBackgroundWork() is
         // false out of the box), and the Docker socket is present. Each test

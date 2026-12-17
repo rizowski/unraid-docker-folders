@@ -345,11 +345,7 @@ function handlePost($dockerClient)
         $folderManager = new FolderManager();
         $schedulesDeleted = $folderManager->removeContainerByName($containerName);
         WebSocketPublisher::publish('folder', 'updated');
-        if ($schedulesDeleted > 0) {
-          require_once dirname(__DIR__) . '/classes/CronManager.php';
-          CronManager::ensureSchedulerCron();
-          WebSocketPublisher::publish('schedules', 'deleted', ['count' => $schedulesDeleted]);
-        }
+        ScheduleManager::announceDeleted($schedulesDeleted);
 
         // Optionally remove the image
         $data = getRequestData();

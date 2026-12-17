@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 
 import { ContainerWatchService } from '../containers/container-watch.service.js';
@@ -95,8 +95,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         private readonly events: EventBusService,
         private readonly updates: UpdatesService,
         private readonly watch: ContainerWatchService,
-        // Last and optional so a runner built without it still works.
-        @Optional() private readonly orphans?: ScheduleOrphanService
+        private readonly orphans: ScheduleOrphanService
     ) {}
 
     onModuleInit(): void {
@@ -154,7 +153,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
         // Removes schedules whose container has been gone for good (#62).
         // Its own guard and interval, and apart from the schedule pass.
-        void this.orphans?.sweep(now).catch((error: unknown) =>
+        void this.orphans.sweep(now).catch((error: unknown) =>
             this.logger.error(`Orphan sweep failed: ${String(error)}`)
         );
 

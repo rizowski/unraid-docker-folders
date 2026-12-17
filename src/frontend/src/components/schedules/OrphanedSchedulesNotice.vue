@@ -37,8 +37,8 @@
         >
           <span class="text-text truncate">{{ o.name }}</span>
           <span class="text-text-secondary shrink-0">{{ SCHEDULE_ACTION_LABELS[o.action] }}</span>
-          <span v-if="o.remove_at" class="text-text-secondary shrink-0 ml-auto" :title="'Removed automatically after ' + removeTime(o.remove_at)">
-            removed {{ removeTime(o.remove_at) }}
+          <span v-if="o.remove_at" class="text-text-secondary shrink-0 ml-auto" :title="'Removed automatically after ' + formatTimestamp(o.remove_at)">
+            removed {{ formatTimestamp(o.remove_at) }}
           </span>
           <span class="text-warning shrink-0" :class="{ 'ml-auto': !o.remove_at }">{{ o.target_id }}</span>
         </li>
@@ -56,20 +56,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import { useScheduleStore } from '@/stores/schedules';
 import { SCHEDULE_ACTION_LABELS } from '@/types/schedule';
+import { formatTimestamp } from '@/utils/format';
 
 const scheduleStore = useScheduleStore();
 const open = ref(false);
 const busy = ref(false);
 const failure = ref<string | null>(null);
 const count = computed(() => scheduleStore.orphans.length);
-
-function removeTime(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString();
-}
 
 function close() {
   open.value = false;
@@ -87,6 +84,5 @@ async function confirm() {
 
 // A schedule list refetch (live update, create, delete) is the cue that the
 // answer may have changed.
-watch(() => scheduleStore.schedules, () => void scheduleStore.fetchOrphans());
-onMounted(() => void scheduleStore.fetchOrphans());
+watch(() => scheduleStore.schedules, () => void scheduleStore.fetchOrphans(), { immediate: true });
 </script>

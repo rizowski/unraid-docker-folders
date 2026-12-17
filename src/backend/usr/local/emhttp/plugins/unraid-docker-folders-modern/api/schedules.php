@@ -199,10 +199,7 @@ function handlePost()
       errorResponse('Missing ids array', 400);
     }
     $result = ScheduleOrphans::removeOrphans($ids);
-    if ($result['deleted'] > 0) {
-      CronManager::ensureSchedulerCron();
-      WebSocketPublisher::publish('schedules', 'deleted', ['count' => $result['deleted']]);
-    }
+    ScheduleManager::announceDeleted($result['deleted']);
     jsonResponse(['success' => true] + $result);
     return;
   }

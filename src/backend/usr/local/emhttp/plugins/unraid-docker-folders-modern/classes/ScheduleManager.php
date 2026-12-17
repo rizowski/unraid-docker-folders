@@ -227,19 +227,25 @@ class ScheduleManager
    * schedules keep the name in target_id; stack schedules with the same name,
    * and backup archives on disk, are left alone. History cascades.
    *
-   * Database only. The caller rebuilds the scheduler cron when this returns
-   * more than zero.
+   * Database only. The caller passes the count to announceDeleted().
    */
   public function deleteForContainer($containerName)
   {
-    $count = (int) $this->db->fetchValue(
-      "SELECT COUNT(*) FROM schedules WHERE target_type = 'container' AND target_id = ?",
-      [$containerName]
-    );
-    if ($count > 0) {
-      $this->db->delete('schedules', "target_type = 'container' AND target_id = ?", [$containerName]);
+    return (int) $this->db->delete('schedules', "target_type = 'container' AND target_id = ?", [$containerName]);
+  }
+
+  /**
+   * After a database-only delete of $count schedules: rebuild the scheduler
+   * cron and tell the UI. Does nothing for zero.
+   */
+  public static function announceDeleted($count)
+  {
+    if ($count <= 0) {
+      return;
     }
-    return $count;
+    require_once __DIR__ . '/CronManager.php';
+    CronManager::ensureSchedulerCron();
+    WebSocketPublisher::publish('schedules', 'deleted', ['count' => $count]);
   }
 
   public function toggleSchedule($id, $enabled)

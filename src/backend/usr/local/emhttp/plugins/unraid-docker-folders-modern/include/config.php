@@ -1803,6 +1803,29 @@ function dfmPluginRunnerOwns($job)
   return $mode === null || $mode === 'graphql';
 }
 
+/**
+ * The guard every background job run from run-schedules.php shares: skip when
+ * Docker's socket is missing or the plugin runner owns $job, then run $fn
+ * holding $lockPath. A lock another process holds skips this minute, so two
+ * runners never overlap. The job keeps its own interval check inside $fn.
+ */
+function dfmRunRunnerJob($job, $lockPath, callable $fn)
+{
+  if (!file_exists(DOCKER_SOCKET) || dfmPluginRunnerOwns($job)) {
+    return;
+  }
+  $fp = @fopen($lockPath, 'w');
+  if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
+    return;
+  }
+  try {
+    $fn();
+  } finally {
+    flock($fp, LOCK_UN);
+    fclose($fp);
+  }
+}
+
 // JSON response helper
 function jsonResponse($data, $statusCode = 200)
 {
