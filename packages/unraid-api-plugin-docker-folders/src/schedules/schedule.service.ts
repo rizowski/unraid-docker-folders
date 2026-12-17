@@ -306,8 +306,10 @@ export class ScheduleService {
                 update.missing_sweeps = 0;
             }
             // The user took charge: what the plugin switched off no longer
-            // applies, and the failure streak starts again.
-            if ((data.enabled !== undefined && data.enabled !== null) || retargeted) {
+            // applies, and the failure streak starts again. Only a real
+            // change counts, as in PHP: the edit form always sends `enabled`.
+            const toggled = update.enabled !== undefined && update.enabled !== Number(schedule.enabled);
+            if (toggled || retargeted) {
                 update.disabled_reason = null;
                 update.consecutive_failures = 0;
             }
@@ -467,7 +469,11 @@ export class ScheduleService {
         // the action every slot, until the sweep switches the schedule off.
         // Record a quiet skip instead (#62). A failed list runs the action,
         // which reports its own error.
-        if (await this.targetIsMissing(schedule)) {
+        // When Docker did not answer, a failure is Docker's, not the
+        // schedule's, and does not count toward the streak, as in PHP.
+        const names = await this.liveNames();
+        const dockerAnswered = names !== null;
+        if (schedule.target_type === 'container' && names != null && !names.has(schedule.target_id)) {
             return this.finishMissingSkip(schedule, id, historyId, startedAt, about);
         }
 
@@ -501,8 +507,10 @@ export class ScheduleService {
             const row = db.prepare('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?').get(id) as
                 | { enabled: number; consecutive_failures: number }
                 | undefined;
-            const streak = status === 'error' ? Number(row?.consecutive_failures ?? 0) + 1 : 0;
-            const switchOff = status === 'error' && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
+            const counted = status !== 'error' || dockerAnswered;
+            const previous = Number(row?.consecutive_failures ?? 0);
+            const streak = !counted ? previous : status === 'error' ? previous + 1 : 0;
+            const switchOff = counted && status === 'error' && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
             db.prepare(
                 `UPDATE schedules SET last_run_at = ?, last_run_status = ?, last_run_message = ?,
                     next_run_at = ?, updated_at = ?, consecutive_failures = ?,
@@ -618,14 +626,17 @@ export class ScheduleService {
         return { success: true, schedule_id: schedule.id, status: 'skipped', message, late_by: lateBy, ...aboutOf(schedule) };
     }
 
-    /** True only when a successful Docker list shows a container schedule's target gone. */
-    private async targetIsMissing(schedule: ScheduleRow): Promise<boolean> {
-        if (schedule.target_type !== 'container' || !this.executors.containerNames) return false;
+    /**
+     * The names Docker lists, or null when it did not answer. Without the
+     * executor's `containerNames` (tests), Docker counts as answered with
+     * nothing to compare, so no run is skipped and every failure counts.
+     */
+    private async liveNames(): Promise<Set<string> | null | undefined> {
+        if (!this.executors.containerNames) return undefined;
         try {
-            const names = await this.executors.containerNames();
-            return names !== null && !names.has(schedule.target_id);
+            return await this.executors.containerNames();
         } catch {
-            return false;
+            return null;
         }
     }
 
@@ -689,24 +700,25 @@ function readRow(db: DatabaseSync, id: number): ScheduleRow | null {
 
 /** Answers whether the row existed. Enabling moves next_run_at forward. */
 function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number): boolean {
-    const row = db.prepare('SELECT cron_expression FROM schedules WHERE id = ?').get(id) as
-        | { cron_expression: string }
+    const row = db.prepare('SELECT enabled, cron_expression FROM schedules WHERE id = ?').get(id) as
+        | { enabled: number; cron_expression: string }
         | undefined;
     if (row === undefined) return false;
 
-    if (enabled) {
-        db.prepare(
-            'UPDATE schedules SET enabled = 1, disabled_reason = NULL, consecutive_failures = 0, updated_at = ?, next_run_at = ? WHERE id = ?'
-        ).run(
-            now,
-            computeNextRun(row.cron_expression, now),
-            id
-        );
-    } else {
-        db.prepare(
-            'UPDATE schedules SET enabled = 0, disabled_reason = NULL, consecutive_failures = 0, updated_at = ? WHERE id = ?'
-        ).run(now, id);
+    // A real change also clears what the plugin switched off (#62) and the
+    // failure streak. Setting the value a schedule already has keeps them,
+    // as `ScheduleManager::enabledUpdate` does.
+    const update: Record<string, number | null> = { enabled: enabled ? 1 : 0, updated_at: now };
+    if (enabled) update.next_run_at = computeNextRun(row.cron_expression, now);
+    if (Number(row.enabled) !== update.enabled) {
+        update.disabled_reason = null;
+        update.consecutive_failures = 0;
     }
+    const columns = Object.keys(update);
+    db.prepare(`UPDATE schedules SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(
+        ...columns.map((c) => update[c]),
+        id
+    );
     return true;
 }
 

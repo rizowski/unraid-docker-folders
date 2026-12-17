@@ -106,7 +106,7 @@
         {
           "id": 1,
           "missing_since": 1000000,
-          "missing_sweeps": 6
+          "missing_sweeps": 2
         }
       ],
       "disable": [
@@ -162,7 +162,7 @@
         {
           "id": 1,
           "missing_since": 1000000,
-          "missing_sweeps": 6
+          "missing_sweeps": 2
         }
       ],
       "disable": [],
@@ -189,7 +189,7 @@
         {
           "id": 1,
           "missing_since": 1000000,
-          "missing_sweeps": 6
+          "missing_sweeps": 2
         }
       ],
       "disable": [],
@@ -216,7 +216,7 @@
         {
           "id": 1,
           "missing_since": 1000000,
-          "missing_sweeps": 6
+          "missing_sweeps": 2
         }
       ],
       "disable": [],
@@ -390,6 +390,27 @@
           "disabled_reason": null,
           "missing_since": 1000000,
           "missing_sweeps": 11
+        }
+      ],
+      "updates": [],
+      "disable": [],
+      "enable": []
+    },
+    {
+      "name": "a container that stays gone stops writing once the count is full",
+      "now": 1007200,
+      "names": [
+        "nginx"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "target_type": "container",
+          "target_id": "test-app",
+          "enabled": 0,
+          "disabled_reason": "container_missing",
+          "missing_since": 1000000,
+          "missing_sweeps": 2
         }
       ],
       "updates": [],

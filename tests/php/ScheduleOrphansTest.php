@@ -376,25 +376,46 @@ final class ScheduleOrphansTest extends TestCase
     }
 
     #[Test]
-    public function aUserEditThatSetsEnabledClearsTheReasonSoTheScheduleStaysAsTheUserLeftIt(): void
+    public function anEditThatKeepsEnabledOffKeepsTheReasonSoTheScheduleStillComesBack(): void
     {
         $id = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
 
-        (new ScheduleManager())->updateSchedule($id, ['enabled' => false]);
+        // The edit form always sends enabled, here unchanged.
+        (new ScheduleManager())->updateSchedule($id, ['name' => 'renamed', 'enabled' => false]);
 
-        $s = $this->row($id);
-        $this->assertNull($s['disabled_reason']);
-        $this->assertSame(0, (int) $s['enabled']);
-        $this->assertSame([], $this->sweepAt(1000000, self::listed('test-app'))['enabled'], 'never turned on again by the sweep');
+        $this->assertSame('container_missing', $this->row($id)['disabled_reason']);
+        $this->assertSame([$id], array_map(
+            static fn($r) => (int) $r['id'],
+            $this->sweepAt(1000000, self::listed('test-app'))['enabled']
+        ), 'turned back on when the container returns');
     }
 
     #[Test]
-    public function toggleAndBulkClearTheReason(): void
+    public function aUserEditThatSwitchesItOnClearsTheReason(): void
+    {
+        $id = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing', 'consecutive_failures' => 2]);
+
+        (new ScheduleManager())->updateSchedule($id, ['enabled' => true]);
+
+        $s = $this->row($id);
+        $this->assertNull($s['disabled_reason']);
+        $this->assertSame(0, (int) $s['consecutive_failures']);
+        $this->assertSame(1, (int) $s['enabled']);
+    }
+
+    #[Test]
+    public function toggleAndBulkClearTheReasonOnlyOnARealChange(): void
     {
         $a = $this->schedule('container', 'test-app', 0, ['disabled_reason' => 'container_missing']);
         $b = $this->schedule('container', 'nginx', 0, ['disabled_reason' => 'repeated_failures', 'consecutive_failures' => 3]);
         (new ScheduleManager())->toggleSchedule($a, false);
         (new ScheduleManager())->bulkSetEnabled([['id' => $b, 'enabled' => false]]);
+        $this->assertSame('container_missing', $this->row($a)['disabled_reason']);
+        $this->assertSame('repeated_failures', $this->row($b)['disabled_reason']);
+        $this->assertSame(3, (int) $this->row($b)['consecutive_failures']);
+
+        (new ScheduleManager())->toggleSchedule($a, true);
+        (new ScheduleManager())->bulkSetEnabled([['id' => $b, 'enabled' => true]]);
         $this->assertNull($this->row($a)['disabled_reason']);
         $this->assertNull($this->row($b)['disabled_reason']);
         $this->assertSame(0, (int) $this->row($b)['consecutive_failures']);

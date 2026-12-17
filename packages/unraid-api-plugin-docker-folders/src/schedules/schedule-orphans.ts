@@ -85,11 +85,13 @@ export function planOrphanSweep(now: number, rows: SweepRow[], names: Set<string
             continue;
         }
         const first = since ?? now;
-        const count = sweeps + 1;
+        // The count stops at MIN_SWEEPS, past which it changes nothing, so a
+        // container that stays gone stops costing a flash write every sweep.
+        const count = Math.min(sweeps + 1, MIN_SWEEPS);
         if (Number(row.enabled) === 1 && now - first >= DISABLE_AFTER_SECONDS && count >= MIN_SWEEPS) {
             plan.disable.push(id);
         }
-        plan.updates.push({ id, missing_since: first, missing_sweeps: count });
+        if (first !== since || count !== sweeps) plan.updates.push({ id, missing_since: first, missing_sweeps: count });
     }
     return plan;
 }

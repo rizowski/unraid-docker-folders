@@ -77,12 +77,16 @@ class ScheduleOrphans
         }
         continue;
       }
-      $since = $since ?? (int) $now;
-      $sweeps += 1;
-      if ((int) $row['enabled'] === 1 && $now - $since >= self::DISABLE_AFTER_SECONDS && $sweeps >= self::MIN_SWEEPS) {
+      $first = $since ?? (int) $now;
+      // The count stops at MIN_SWEEPS, past which it changes nothing, so a
+      // container that stays gone stops costing a flash write every sweep.
+      $count = min($sweeps + 1, self::MIN_SWEEPS);
+      if ((int) $row['enabled'] === 1 && $now - $first >= self::DISABLE_AFTER_SECONDS && $count >= self::MIN_SWEEPS) {
         $plan['disable'][] = $id;
       }
-      $plan['updates'][] = ['id' => $id, 'missing_since' => $since, 'missing_sweeps' => $sweeps];
+      if ($first !== $since || $count !== $sweeps) {
+        $plan['updates'][] = ['id' => $id, 'missing_since' => $first, 'missing_sweeps' => $count];
+      }
     }
     return $plan;
   }

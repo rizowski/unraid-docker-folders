@@ -919,8 +919,11 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   after the live list is read once more. A listed name resets the window and
   turns a `container_missing` schedule back on from now (no catch-up run,
   one notification). A schedule the user switched off is never touched or
-  turned on. A failed list changes nothing. Any user edit that sets `enabled`,
-  a toggle, or a retarget clears `disabled_reason` and `consecutive_failures`.
+  turned on. A failed list changes nothing. A user edit, toggle or bulk
+  toggle that changes `enabled`, or a retarget, clears `disabled_reason` and
+  `consecutive_failures`. Setting the value a schedule already has keeps them,
+  because the edit form always sends `enabled`. `missing_sweeps` stops at
+  `MIN_SWEEPS`, so a container that stays gone stops writing to the flash.
   The cron line stays while a `container_missing` schedule exists, because the
   sweep that turns it back on runs from the runner. A container left as
   `<name>-recreating-<ts>` counts as `<name>`. The backends share
@@ -929,7 +932,9 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `skipped` ("Container '<x>' is missing"), with no notification.
 - Failed-run safety net: `consecutive_failures` counts runs that ended in
   `error` (scheduled, manual, and the separate-process `update` run) and resets
-  on success; `skipped` neither counts nor resets. The third failure in a row
+  on success; `skipped` neither counts nor resets. A failure while Docker did
+  not answer the pre-run list does not count either, so a Docker outage does
+  not switch schedules off. The third failure in a row
   (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
   `disabled_reason = 'repeated_failures'` and sends one notification. It is
   never turned back on automatically, and a manual run never turns it on.

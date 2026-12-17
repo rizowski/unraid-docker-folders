@@ -114,12 +114,19 @@ final class ScheduleRunSafetyTest extends TestCase
     }
 
     #[Test]
-    public function aFailedDockerListStillRunsTheAction(): void
+    public function aFailedDockerListStillRunsTheActionButItsFailureDoesNotCount(): void
     {
         $id = $this->schedule();
-        $result = $this->manager([false], null)->executeSchedule($id);
-        $this->assertSame('error', $result['status']);
-        $this->assertSame(1, (int) $this->row($id)['consecutive_failures']);
+        $this->manager([false])->executeSchedule($id);
+        // Docker down for three slots must not switch the schedule off.
+        $manager = $this->manager([false, false, false], null);
+        for ($i = 0; $i < 3; $i++) {
+            $this->assertSame('error', $manager->executeSchedule($id)['status']);
+        }
+        $s = $this->row($id);
+        $this->assertSame(1, (int) $s['consecutive_failures']);
+        $this->assertSame(1, (int) $s['enabled']);
+        $this->assertNull($s['disabled_reason']);
     }
 
     #[Test]

@@ -92,13 +92,17 @@ describe('schedule run safety', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
-    it('counts a failed Docker list as an ordinary run', async () => {
+    it('runs the action on a failed Docker list, but its failure does not count', async () => {
         const id = create();
-        names = null;
         outcomes = [false];
-        const result = await service.execute(id);
-        expect(result.status).toBe('error');
-        expect(row(id).consecutive_failures).toBe(1);
+        await service.execute(id);
+        names = null;
+        outcomes = [false, false, false];
+        for (let i = 0; i < 3; i++) {
+            const result = await service.execute(id);
+            expect(result.status).toBe('error');
+        }
+        expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 1 });
     });
 
     it('skips quietly when the container is missing, without touching the streak', async () => {
@@ -158,25 +162,33 @@ describe('schedule run safety', () => {
         expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
     });
 
-    it('clears the reason on an edit that sets enabled and on a retarget', () => {
+    it('clears the reason on an edit that changes enabled and on a retarget', () => {
         const id = create();
         patch("UPDATE schedules SET enabled = 0, disabled_reason = 'container_missing', consecutive_failures = 2 WHERE id = ?", id);
 
         service.update(id, { name: 'renamed' });
         expect(row(id)).toMatchObject({ disabled_reason: 'container_missing', consecutive_failures: 2 });
 
-        service.update(id, { enabled: false });
-        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: null, consecutive_failures: 0 });
+        // The edit form always sends enabled. Unchanged, it keeps the reason.
+        service.update(id, { name: 'renamed again', enabled: false });
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: 'container_missing', consecutive_failures: 2 });
+
+        service.update(id, { enabled: true });
+        expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
 
         patch("UPDATE schedules SET disabled_reason = 'container_missing' WHERE id = ?", id);
         service.update(id, { target_id: 'other' });
         expect(row(id).disabled_reason).toBeNull();
     });
 
-    it('clears them through bulkSetEnabled too', () => {
+    it('clears them through bulkSetEnabled only on a real change', () => {
         const id = create();
-        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'repeated_failures', consecutive_failures = 3 WHERE id = ?", id);
+        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'container_missing', consecutive_failures = 3 WHERE id = ?", id);
         service.bulkSetEnabled([{ id, enabled: false }]);
-        expect(row(id)).toMatchObject({ disabled_reason: null, consecutive_failures: 0 });
+        expect(row(id)).toMatchObject({ disabled_reason: 'container_missing', consecutive_failures: 3 });
+        service.toggle(id, false);
+        expect(row(id)).toMatchObject({ disabled_reason: 'container_missing', consecutive_failures: 3 });
+        service.bulkSetEnabled([{ id, enabled: true }]);
+        expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
     });
 });
