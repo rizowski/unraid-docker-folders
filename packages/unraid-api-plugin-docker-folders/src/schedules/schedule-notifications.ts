@@ -7,6 +7,17 @@ import { execFile } from 'node:child_process';
  * sees in Unraid's notification panel and the PHP tests assert on it.
  */
 
+/**
+ * A schedule is switched off after this many failed runs in a row. A
+ * 'skipped' run neither counts nor resets the streak. PHP's twin is
+ * `ScheduleManager::MAX_CONSECUTIVE_FAILURES`. Lives here so the switch-off
+ * notice can name it.
+ */
+export const MAX_CONSECUTIVE_FAILURES = 3;
+
+/** A tick notice that lists several schedules cuts each error to this many characters. */
+export const TICK_ERROR_LENGTH = 100;
+
 export interface ScheduleAbout {
     name?: string | null;
     target_type?: string | null;
@@ -71,22 +82,105 @@ export interface ScheduleRunOutcome extends ScheduleAbout {
  * paths report the same way — `notifyScheduleResult()` in `config.php`.
  */
 export function notifyScheduleResult(result: ScheduleRunOutcome): void {
+    const kind = scheduleResultKind(result);
+    if (kind === 'skipped') {
+        sendUnraidNotification(buildScheduleSkipNotification(result, result.late_by ?? 0), 'normal');
+    } else if (kind === 'failed') {
+        sendUnraidNotification(buildScheduleFailureNotification(result, result.message), 'warning');
+    }
+    // 'switched_off' sent its own notice from the run, so a second one in
+    // the same second would overwrite it.
+}
+
+export type ScheduleResultKind = 'skipped' | 'failed' | 'switched_off';
+
+/** What a run result needs told to the user, or null for nothing. `scheduleResultKind()` in `config.php`. */
+export function scheduleResultKind(result: ScheduleRunOutcome): ScheduleResultKind | null {
     // A manual "Run now" that found the schedule already running reports its
     // own result in the UI, and so does the 'started' placeholder a detached
     // update run leaves behind while it is still going — never notify on it.
-    if (result.status === 'busy' || result.status === 'started') return;
+    if (result.status === 'busy' || result.status === 'started') return null;
     // A skip the runner marked quiet: nobody needs a notice for every slot.
-    if (result.silent) return;
+    if (result.silent) return null;
     // A skip succeeded at doing nothing, so it has to be tested before the
     // success check below or it would never be reported at all.
-    if (result.status === 'skipped') {
-        sendUnraidNotification(buildScheduleSkipNotification(result, result.late_by ?? 0), 'normal');
-        return;
+    if (result.status === 'skipped') return 'skipped';
+    if (result.switched_off) return 'switched_off';
+    return result.success ? null : 'failed';
+}
+
+export function buildSwitchOffNotification(name: string, message: string): NotificationText {
+    return {
+        subject: 'Schedule disabled',
+        description: `Schedule '${name}' was disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row. Last error: ${message}`,
+    };
+}
+
+export interface TickNotice extends NotificationText {
+    importance: 'normal' | 'warning';
+}
+
+/**
+ * The notices for one runner tick, one per kind. Unraid names a notice file
+ * from the second and the event, so notices sent in the same second
+ * overwrite each other and only one survives. A kind with one schedule keeps
+ * its own text. `ScheduleManager::tickNotices()` is the PHP twin.
+ */
+export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
+    const groups: Record<ScheduleResultKind, ScheduleRunOutcome[]> = { failed: [], switched_off: [], skipped: [] };
+    for (const r of results) {
+        const kind = scheduleResultKind(r);
+        if (kind !== null) groups[kind].push(r);
     }
-    // A second notice in the same second would overwrite the switch-off one:
-    // Unraid names a notice file from the second and the event.
-    if (result.success || result.switched_off) return;
-    sendUnraidNotification(buildScheduleFailureNotification(result, result.message), 'warning');
+    const label = (r: ScheduleAbout) => ((r.name ?? '').trim() !== '' ? (r.name ?? '').trim() : 'unnamed schedule');
+    const short = (text: string) => {
+        const t = text.trim();
+        if (t === '') return 'Unknown error';
+        return t.length > TICK_ERROR_LENGTH ? `${t.slice(0, TICK_ERROR_LENGTH)}...` : t;
+    };
+    const notices: TickNotice[] = [];
+
+    const { failed, switched_off: off, skipped } = groups;
+    if (failed.length === 1) {
+        notices.push({ ...buildScheduleFailureNotification(failed[0], failed[0].message), importance: 'warning' });
+    } else if (failed.length > 1) {
+        notices.push({
+            subject: `${failed.length} schedules failed`,
+            description: failed.map((r) => `${label(r)}: ${short(r.message)}`).join('; '),
+            importance: 'warning',
+        });
+    }
+    if (off.length === 1) {
+        notices.push({ ...buildSwitchOffNotification(off[0].name ?? '', off[0].message), importance: 'warning' });
+    } else if (off.length > 1) {
+        notices.push({
+            subject: 'Schedules disabled',
+            description:
+                `${off.length} schedules were disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row: ` +
+                off.map((r) => `${label(r)} (last error: ${short(r.message)})`).join('; '),
+            importance: 'warning',
+        });
+    }
+    if (skipped.length === 1) {
+        notices.push({ ...buildScheduleSkipNotification(skipped[0], skipped[0].late_by ?? 0), importance: 'normal' });
+    } else if (skipped.length > 1) {
+        notices.push({
+            subject: `${skipped.length} schedules skipped`,
+            description:
+                'The schedule runner was not active when these came due: ' +
+                skipped.map((r) => `${label(r)} (${formatRunLateness(r.late_by ?? 0)} past its time)`).join(', '),
+            importance: 'normal',
+        });
+    }
+    return notices;
+}
+
+/**
+ * Send one tick's notices. A manual "Run now" shows its result in the UI,
+ * and a detached `update` run sends its own notice, so neither comes here.
+ */
+export function notifyTick(results: ScheduleRunOutcome[], send: typeof sendUnraidNotification = sendUnraidNotification): void {
+    for (const { importance, ...text } of buildTickNotices(results)) send(text, importance);
 }
 
 export function buildScheduleSkipNotification(

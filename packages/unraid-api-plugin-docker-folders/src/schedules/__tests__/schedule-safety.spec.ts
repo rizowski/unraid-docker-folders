@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseService } from '../../db/database.service.js';
 import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
-import { notifyScheduleResult } from '../schedule-notifications.js';
+import { buildTickNotices, notifyScheduleResult } from '../schedule-notifications.js';
 import {
     MAX_CONSECUTIVE_FAILURES,
     ScheduleService,
@@ -202,5 +202,59 @@ describe('schedule run safety', () => {
         expect(row(id)).toMatchObject({ disabled_reason: 'container_missing', consecutive_failures: 0 });
         service.bulkSetEnabled([{ id, enabled: true }]);
         expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
+    });
+
+    describe('one notice per kind per runner tick', () => {
+        const createNamed = (name: string, failures = 0) => {
+            const id = service.create({
+                name,
+                target_type: 'container',
+                target_id: 'test-app',
+                action: 'restart',
+                cron_expression: '0 3 * * *',
+            });
+            db.write((h) =>
+                h
+                    .prepare('UPDATE schedules SET next_run_at = ?, consecutive_failures = ? WHERE id = ?')
+                    .run(Math.floor(Date.now() / 1000) - 5, failures, id)
+            );
+            return id;
+        };
+
+        it('sends one notice naming both schedules when two fail in one tick', async () => {
+            createNamed('alpha');
+            createNamed('beta');
+            outcomes = [false, false];
+
+            const results = await service.runDue();
+
+            expect(notify).not.toHaveBeenCalled();
+            const notices = buildTickNotices(results);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]!.subject).toBe('2 schedules failed');
+            expect(notices[0]!.description).toContain('alpha: boom');
+            expect(notices[0]!.description).toContain('beta: boom');
+        });
+
+        it('leaves the switch-off notice to the tick, and the failure notice out of it', async () => {
+            createNamed('alpha', MAX_CONSECUTIVE_FAILURES - 1);
+            createNamed('beta', MAX_CONSECUTIVE_FAILURES - 1);
+            createNamed('gamma');
+            outcomes = [false, false, false];
+
+            const results = await service.runDue();
+
+            expect(notify).not.toHaveBeenCalled();
+            expect(results.filter((r) => r.switched_off)).toHaveLength(2);
+            const notices = buildTickNotices(results);
+            expect(notices.map((n) => n.subject)).toEqual(['Schedule failed: gamma', 'Schedules disabled']);
+        });
+
+        it('still sends its own switch-off notice for a manual run', async () => {
+            const id = createNamed('alpha', MAX_CONSECUTIVE_FAILURES - 1);
+            outcomes = [false];
+            await service.execute(id);
+            expect(notify).toHaveBeenCalledTimes(1);
+        });
     });
 });

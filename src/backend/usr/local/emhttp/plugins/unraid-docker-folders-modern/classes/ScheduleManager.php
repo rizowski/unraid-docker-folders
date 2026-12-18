@@ -21,6 +21,8 @@ class ScheduleManager
   // 'skipped' run neither counts nor resets the streak. The plugin's twin is
   // MAX_CONSECUTIVE_FAILURES in schedule.service.ts.
   const MAX_CONSECUTIVE_FAILURES = 3;
+  /** A tick notice that lists several schedules cuts each error to this many characters. */
+  const TICK_ERROR_LENGTH = 100;
 
   // disabled_reason values. Only 'container_missing' turns back on by itself,
   // and only with the schedules_reenable_on_return setting on.
@@ -31,6 +33,13 @@ class ScheduleManager
   public static $notifier = null;
 
   private $db;
+  /**
+   * True while the runner's tick runs a schedule. recordRun() then leaves the
+   * switch-off notice to the tick's batch (notifyTick()), because Unraid
+   * names a notice file from the second and the event, and two sent in the
+   * same second overwrite each other.
+   */
+  private $deferSwitchOffNotice = false;
   /** @var callable|null returns the raw Docker list or null; tests inject it */
   private $lister;
 
@@ -558,7 +567,12 @@ class ScheduleManager
         continue;
       }
 
-      $results[] = $this->executeSchedule($schedule['id']);
+      $this->deferSwitchOffNotice = true;
+      try {
+        $results[] = $this->executeSchedule($schedule['id']);
+      } finally {
+        $this->deferSwitchOffNotice = false;
+      }
     }
 
     return $results;
@@ -814,16 +828,114 @@ class ScheduleManager
 
     if ($disabled) {
       CronManager::ensureSchedulerCron($this->db);
-      (self::$notifier ?? 'sendUnraidNotification')(
-        'Schedule disabled',
-        "Schedule '{$schedule['name']}' was disabled after " . self::MAX_CONSECUTIVE_FAILURES
-          . " failed runs in a row. Last error: {$message}",
-        'warning'
-      );
+      if (!$this->deferSwitchOffNotice) {
+        $n = self::switchOffNotice($schedule['name'], $message);
+        (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], 'warning');
+      }
     }
     return $disabled;
   }
 
+
+  public static function switchOffNotice($name, $message)
+  {
+    return [
+      'subject' => 'Schedule disabled',
+      'description' => "Schedule '{$name}' was disabled after " . self::MAX_CONSECUTIVE_FAILURES
+        . " failed runs in a row. Last error: {$message}",
+    ];
+  }
+
+  /**
+   * The notices for one runner tick, one per kind. Unraid names a notice file
+   * from the second and the event, so notices sent in the same second
+   * overwrite each other and only one survives. A kind with one schedule
+   * keeps its own text. The plugin's twin is buildTickNotices() in
+   * schedule-notifications.ts.
+   *
+   * Kinds, by scheduleResultKind(): 'failed' and 'switched_off' (importance
+   * warning), 'skipped' (normal). A silent, busy, started or successful
+   * result adds nothing.
+   *
+   * @param array[] $results runDueSchedules() results
+   * @return array[] subject, description and importance, in kind order
+   */
+  public static function tickNotices(array $results)
+  {
+    $groups = ['failed' => [], 'switched_off' => [], 'skipped' => []];
+    foreach ($results as $r) {
+      $kind = scheduleResultKind($r);
+      if ($kind !== null) {
+        $groups[$kind][] = $r;
+      }
+    }
+    $label = static function (array $r) {
+      $name = trim((string) ($r['name'] ?? ''));
+      return $name !== '' ? $name : 'unnamed schedule';
+    };
+    $short = static function ($text) {
+      $text = trim((string) $text);
+      if ($text === '') {
+        return 'Unknown error';
+      }
+      return mb_strlen($text) > self::TICK_ERROR_LENGTH ? mb_substr($text, 0, self::TICK_ERROR_LENGTH) . '...' : $text;
+    };
+    $notices = [];
+    if (count($groups['failed']) === 1) {
+      $n = buildScheduleFailureNotification($groups['failed'][0], $groups['failed'][0]['message'] ?? '');
+      $notices[] = $n + ['importance' => 'warning'];
+    } elseif (count($groups['failed']) > 1) {
+      $notices[] = [
+        'subject' => count($groups['failed']) . ' schedules failed',
+        'description' => implode('; ', array_map(static function ($r) use ($label, $short) {
+          return $label($r) . ': ' . $short($r['message'] ?? '');
+        }, $groups['failed'])),
+        'importance' => 'warning',
+      ];
+    }
+    if (count($groups['switched_off']) === 1) {
+      $r = $groups['switched_off'][0];
+      $notices[] = self::switchOffNotice($r['name'] ?? '', $r['message'] ?? '') + ['importance' => 'warning'];
+    } elseif (count($groups['switched_off']) > 1) {
+      $notices[] = [
+        'subject' => 'Schedules disabled',
+        'description' => count($groups['switched_off']) . ' schedules were disabled after ' . self::MAX_CONSECUTIVE_FAILURES
+          . ' failed runs in a row: ' . implode('; ', array_map(static function ($r) use ($label, $short) {
+            return $label($r) . ' (last error: ' . $short($r['message'] ?? '') . ')';
+          }, $groups['switched_off'])),
+        'importance' => 'warning',
+      ];
+    }
+    if (count($groups['skipped']) === 1) {
+      $r = $groups['skipped'][0];
+      $notices[] = buildScheduleSkipNotification($r, $r['late_by'] ?? 0) + ['importance' => 'normal'];
+    } elseif (count($groups['skipped']) > 1) {
+      $notices[] = [
+        'subject' => count($groups['skipped']) . ' schedules skipped',
+        'description' => 'The schedule runner was not active when these came due: '
+          . implode(', ', array_map(static function ($r) use ($label) {
+            return $label($r) . ' (' . formatRunLateness($r['late_by'] ?? 0) . ' past its time)';
+          }, $groups['skipped'])),
+        'importance' => 'normal',
+      ];
+    }
+    return $notices;
+  }
+
+  /**
+   * Send one tick's notices. Automatic runs happen with nobody watching.
+   * A manual "Run now" shows its result in the UI, and a detached update
+   * run sends its own notice, so neither comes here.
+   *
+   * @param array[] $results runDueSchedules() results
+   */
+  public static function notifyTick(array $results)
+  {
+    foreach (self::tickNotices($results) as $n) {
+      (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], $n['importance']);
+      error_log('Schedule notice: ' . $n['subject'] . ' (' . $n['description'] . ')');
+    }
+  }
 
   /** True only when a successful Docker list shows a container schedule's target gone. */
   private function targetIsMissing(array $schedule)

@@ -260,4 +260,104 @@ final class ScheduleRunSafetyTest extends TestCase
         $manager->updateSchedule($id, ['target_id' => 'other']);
         $this->assertNull($this->row($id)['disabled_reason']);
     }
+
+    // ---- one notice per kind per runner tick ----
+
+    /** A due schedule: next_run_at just passed, so the runner runs it rather than skipping it as late. */
+    private function dueSchedule(string $name, array $extra = []): int
+    {
+        return $this->schedule('test-app', $extra + ['name' => $name, 'next_run_at' => time() - 5]);
+    }
+
+    #[Test]
+    public function twoFailuresInOneTickSendOneNoticeNamingBoth(): void
+    {
+        $this->dueSchedule('alpha');
+        $this->dueSchedule('beta');
+        $m = $this->manager([false, false]);
+
+        $results = $m->runDueSchedules();
+        $this->assertSame([], $this->notices, 'the run itself sends nothing');
+        ScheduleManager::notifyTick($results);
+
+        $this->assertCount(1, $this->notices);
+        $this->assertSame('2 schedules failed', $this->notices[0][0]);
+        $this->assertStringContainsString('alpha: boom', $this->notices[0][1]);
+        $this->assertStringContainsString('beta: boom', $this->notices[0][1]);
+    }
+
+    #[Test]
+    public function aSingleFailureKeepsItsOwnNotice(): void
+    {
+        $this->dueSchedule('alpha');
+        ScheduleManager::notifyTick($this->manager([false])->runDueSchedules());
+        $this->assertCount(1, $this->notices);
+        $this->assertSame('Schedule failed: alpha', $this->notices[0][0]);
+    }
+
+    #[Test]
+    public function schedulesSwitchedOffInOneTickJoinTheTickBatchAndAreNotAlsoReportedAsFailures(): void
+    {
+        $this->dueSchedule('alpha', ['consecutive_failures' => 2]);
+        $this->dueSchedule('beta', ['consecutive_failures' => 2]);
+        $this->dueSchedule('gamma');
+        $results = $this->manager([false, false, false])->runDueSchedules();
+
+        $this->assertSame([], $this->notices, 'a switch-off in the tick is not sent from the run');
+        ScheduleManager::notifyTick($results);
+
+        $subjects = array_column($this->notices, 0);
+        $this->assertSame(['Schedule failed: gamma', 'Schedules disabled'], $subjects);
+        $this->assertStringContainsString('2 schedules were disabled after 3 failed runs in a row', $this->notices[1][1]);
+        $this->assertStringContainsString('alpha (last error: boom)', $this->notices[1][1]);
+        $this->assertStringContainsString('beta (last error: boom)', $this->notices[1][1]);
+    }
+
+    #[Test]
+    public function aSingleSwitchOffInATickReadsAsItDidBefore(): void
+    {
+        $this->dueSchedule('alpha', ['consecutive_failures' => 2]);
+        ScheduleManager::notifyTick($this->manager([false])->runDueSchedules());
+        $this->assertSame([['Schedule disabled', "Schedule 'alpha' was disabled after 3 failed runs in a row. Last error: boom"]], $this->notices);
+    }
+
+    #[Test]
+    public function aManualRunStillSendsItsOwnSwitchOffNotice(): void
+    {
+        $id = $this->schedule('test-app', ['consecutive_failures' => 2]);
+        $this->manager([false])->executeSchedule($id);
+        $this->assertCount(1, $this->notices);
+        $this->assertSame('Schedule disabled', $this->notices[0][0]);
+    }
+
+    #[Test]
+    public function silentBusyStartedAndSuccessfulResultsAddNothingToATick(): void
+    {
+        $about = ['name' => 'x', 'target_type' => 'container', 'target_id' => 'c', 'action' => 'restart'];
+        $results = [
+            ['success' => true, 'status' => 'skipped', 'silent' => true] + $about,
+            ['success' => false, 'status' => 'busy'] + $about,
+            ['success' => true, 'status' => 'started'] + $about,
+            ['success' => true, 'status' => 'success'] + $about,
+        ];
+        $this->assertSame([], ScheduleManager::tickNotices($results));
+    }
+
+    #[Test]
+    public function severalSkipsInOneTickSendOneNoticeAndLongErrorsAreCut(): void
+    {
+        $about = ['target_type' => 'container', 'target_id' => 'c', 'action' => 'restart'];
+        $results = [
+            ['success' => true, 'status' => 'skipped', 'late_by' => 400, 'name' => 'one'] + $about,
+            ['success' => true, 'status' => 'skipped', 'late_by' => 4000, 'name' => 'two'] + $about,
+            ['success' => false, 'status' => 'error', 'message' => str_repeat('e', 300), 'name' => 'three'] + $about,
+            ['success' => false, 'status' => 'error', 'message' => 'bad', 'name' => 'four'] + $about,
+        ];
+        $notices = ScheduleManager::tickNotices($results);
+        $this->assertSame(['2 schedules failed', '2 schedules skipped'], array_column($notices, 'subject'));
+        $this->assertSame(['warning', 'normal'], array_column($notices, 'importance'));
+        $this->assertStringContainsString('one (6m past its time), two (1h 6m past its time)', $notices[1]['description']);
+        $this->assertStringContainsString(str_repeat('e', ScheduleManager::TICK_ERROR_LENGTH) . '...;', $notices[0]['description']);
+        $this->assertStringNotContainsString(str_repeat('e', ScheduleManager::TICK_ERROR_LENGTH + 1), $notices[0]['description']);
+    }
 }

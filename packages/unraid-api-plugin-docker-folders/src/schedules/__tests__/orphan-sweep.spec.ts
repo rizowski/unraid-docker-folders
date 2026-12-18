@@ -232,6 +232,40 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(notify).toHaveBeenCalledTimes(1);
     });
 
+    it('turns on a schedule whose container is already back when the setting is switched on later', async () => {
+        const gone = seed('container', 'test-app', { enabled: 0, reason: 'container_missing' });
+        const stopped = seed('container', 'stopped-app', { enabled: 0, reason: 'container_missing' });
+        const swapped = seed('container', 'swapped', { enabled: 0, reason: 'container_missing' });
+        const user = seed('container', 'user-off', { enabled: 0, reason: null });
+        const failing = seed('container', 'flaky', { enabled: 0, reason: 'repeated_failures' });
+        const stack = seed('stack', 'some-stack');
+        const list = [
+            { Names: ['/test-app'] },
+            { Names: ['/stopped-app'] },
+            { Names: ['/swapped-recreating-1700000000'] },
+            { Names: ['/user-off'] },
+            { Names: ['/flaky'] },
+        ];
+        lists = [list];
+        const svc = service();
+
+        reenableOnReturn(false);
+        await sweep(svc, 1_700_000_000);
+        expect(row(gone).enabled).toBe(0);
+        expect(notify).not.toHaveBeenCalled();
+
+        reenableOnReturn(true);
+        await sweep(svc, 1_700_000_300);
+        for (const id of [gone, stopped, swapped]) {
+            expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null });
+        }
+        expect(row(user)).toMatchObject({ enabled: 0, disabled_reason: null });
+        expect(row(failing)).toMatchObject({ enabled: 0, disabled_reason: 'repeated_failures' });
+        expect(row(stack).enabled).toBe(1);
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0]![0].description).toContain('3 schedules were turned back on');
+    });
+
     it('never re-enables a schedule disabled for repeated failures', async () => {
         const id = seed('container', 'test-app', { enabled: 0, reason: 'repeated_failures' });
         lists = [[{ Names: ['/test-app'] }]];

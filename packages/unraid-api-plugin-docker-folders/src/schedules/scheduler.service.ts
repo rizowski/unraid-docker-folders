@@ -6,7 +6,7 @@ import { DOCKER_SOCKET_PATH } from '../containers/docker-client.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
 import { nowSeconds } from '../util/time.js';
-import { notifyScheduleResult, sendUnraidNotification } from './schedule-notifications.js';
+import { notifyTick, sendUnraidNotification } from './schedule-notifications.js';
 import { UPDATE_CHECK_SCHEDULES, UpdatesService } from '../updates/updates.service.js';
 import { computeNextRun } from './cron.js';
 import { ORPHAN_SWEEP_JOB, ScheduleOrphanService } from './schedule-orphans.js';
@@ -169,9 +169,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             // UI, and a detached `update` run's 'started' placeholder is
             // covered again when it finishes, from inside ScheduleService
             // itself — see `notifyScheduleResult`.
-            for (const result of results) {
-                notifyScheduleResult(result);
-            }
+            // One notice per kind for the whole tick: Unraid keeps one notice
+            // file per second and event, so one per schedule would lose all
+            // but one.
+            notifyTick(results);
         } catch (error) {
             this.logger.error(`Schedule runner failed: ${String(error)}`);
             sendUnraidNotification(

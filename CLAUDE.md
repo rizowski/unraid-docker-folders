@@ -921,7 +921,10 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   checkbox on the settings page; PHP allowlist and plugin allowlist both
   require `0` or `1`) decides what else happens: off, a `container_missing`
   schedule stays disabled with its reason, so the UI still says why; on, the
-  sweep turns it back on from now (no catch-up run). A schedule the user
+  sweep turns it back on from now (no catch-up run). It does so for any
+  `container_missing` schedule whose container is listed, so turning the
+  setting on later also turns on schedules whose container is already back
+  (on the next sweep). A schedule the user
   switched off is never touched or turned on. A failed list changes nothing.
   A sweep sends one notification per kind (disabled, turned on) that names
   every schedule, because Unraid names a notice file from the second and the
@@ -946,10 +949,19 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   tell "missing" from "Docker down"; a failed list runs the action). The third failure in a row
   (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
   `disabled_reason = 'repeated_failures'` and sends one notification that
-  carries the last error. That run's result has `switched_off`, and
-  `notifyScheduleResult()` sends no failure notice for it, which would land in
-  the same second and overwrite it. It is
+  carries the last error. That run's result has `switched_off`, so it never
+  also gets a failure notice. It is
   never turned back on automatically, and a manual run never turns it on.
+- Runner notices are batched per tick, because Unraid names a notice file from
+  the second and the event, so several sent in one second overwrite each other.
+  The once-a-minute runner (`run-schedules.php` calls
+  `ScheduleManager::notifyTick()`; plugin `notifyTick()` in
+  `schedule-notifications.ts`, called from `SchedulerService.tick`) sends one
+  notice per kind: failed, switched off after 3 failures, skipped. A kind with
+  one schedule keeps its single text; with several it names each schedule, and
+  an error is cut to 100 characters. A run from the runner leaves its
+  switch-off notice to the batch. "Run now" and the separate-process `update`
+  run send their own notice for their one schedule.
 - `POST /api/containers.php?action=remove&id=<id>` also takes
   `delete_schedules`. Without it the container's enabled schedules are
   disabled at once with `container_missing` (they return with the container

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     buildScheduleFailureNotification,
     buildScheduleSkipNotification,
+    buildTickNotices,
+    notifyTick,
+    TICK_ERROR_LENGTH,
     formatRunLateness,
     notifyScheduleResult,
     sendUnraidNotification,
@@ -219,5 +222,80 @@ describe('sendUnraidNotification', () => {
             expect.arrayContaining(['-i', 'normal']),
             expect.any(Function)
         );
+    });
+});
+
+describe('buildTickNotices', () => {
+    const about = { target_type: 'container', target_id: 'c', action: 'restart' };
+    const fail = (name: string, message = 'boom') => ({ ...about, name, success: false, status: 'error', message });
+
+    it('sends one notice naming both schedules when two fail in one tick', () => {
+        const notices = buildTickNotices([fail('alpha'), fail('beta', 'no such container')]);
+        expect(notices).toEqual([
+            { subject: '2 schedules failed', description: 'alpha: boom; beta: no such container', importance: 'warning' },
+        ]);
+    });
+
+    it('keeps the single-schedule text for one failure, one switch-off and one skip', () => {
+        const notices = buildTickNotices([
+            fail('alpha'),
+            { ...fail('beta', 'bad'), switched_off: true },
+            { ...about, name: 'gamma', success: true, status: 'skipped', message: '', late_by: 600 },
+        ]);
+        expect(notices.map((n) => n.subject)).toEqual([
+            'Schedule failed: alpha',
+            'Schedule disabled',
+            'Schedule skipped: gamma',
+        ]);
+        expect(notices[1]!.description).toBe("Schedule 'beta' was disabled after 3 failed runs in a row. Last error: bad");
+        expect(notices.map((n) => n.importance)).toEqual(['warning', 'warning', 'normal']);
+    });
+
+    it('lists several switched-off schedules once and does not also report them as failures', () => {
+        const notices = buildTickNotices([
+            { ...fail('alpha'), switched_off: true },
+            { ...fail('beta'), switched_off: true },
+        ]);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]!.subject).toBe('Schedules disabled');
+        expect(notices[0]!.description).toContain('2 schedules were disabled after 3 failed runs in a row');
+        expect(notices[0]!.description).toContain('alpha (last error: boom); beta (last error: boom)');
+    });
+
+    it('sends one notice for several skips', () => {
+        const skip = (name: string, late_by: number) => ({ ...about, name, success: true, status: 'skipped', message: '', late_by });
+        const [notice] = buildTickNotices([skip('one', 400), skip('two', 4000)]);
+        expect(notice!.subject).toBe('2 schedules skipped');
+        expect(notice!.description).toContain('one (6m past its time), two (1h 6m past its time)');
+    });
+
+    it('adds nothing for silent, busy, started and successful results', () => {
+        expect(
+            buildTickNotices([
+                { ...about, success: true, status: 'skipped', message: '', silent: true },
+                { ...about, success: false, status: 'busy', message: '' },
+                { ...about, success: true, status: 'started', message: '' },
+                { ...about, success: true, status: 'success', message: '' },
+            ])
+        ).toEqual([]);
+    });
+
+    it('cuts a long error in a list but not in a single notice', () => {
+        const long = 'e'.repeat(300);
+        const [list] = buildTickNotices([fail('a', long), fail('b')]);
+        expect(list!.description).toContain('e'.repeat(TICK_ERROR_LENGTH) + '...;');
+        expect(list!.description).not.toContain('e'.repeat(TICK_ERROR_LENGTH + 1));
+        const [single] = buildTickNotices([fail('a', long)]);
+        expect(single!.description).toContain(long);
+    });
+});
+
+describe('notifyTick', () => {
+    it('sends one notification per kind through the sender', () => {
+        const send = vi.fn();
+        const about = { target_type: 'container', target_id: 'c', action: 'restart', success: false, status: 'error', message: 'boom' };
+        notifyTick([{ ...about, name: 'a' }, { ...about, name: 'b' }], send);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ subject: '2 schedules failed' }), 'warning');
     });
 });

@@ -81,10 +81,10 @@ try {
   }
 
   // Automatic runs happen with nobody watching, so tell the user about a
-  // failure. A manual "Run now" shows its result in the UI instead.
-  foreach ($results as $result) {
-    notifyScheduleResult($result);
-  }
+  // failure. A manual "Run now" shows its result in the UI instead. One
+  // notice per kind for the whole tick: Unraid keeps only one notice file
+  // per second and event, so one per schedule would lose all but one.
+  ScheduleManager::notifyTick($results);
 } catch (Exception $e) {
   error_log('Schedule runner error: ' . $e->getMessage());
   sendUnraidNotification('Schedule runner failed', $e->getMessage(), 'warning');

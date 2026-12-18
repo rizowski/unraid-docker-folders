@@ -1554,33 +1554,47 @@ function dfmLaunchScheduleRun($id)
  */
 function notifyScheduleResult(array $result)
 {
+  $kind = scheduleResultKind($result);
+  if ($kind === 'skipped') {
+    $notification = buildScheduleSkipNotification($result, $result['late_by'] ?? 0);
+    sendUnraidNotification($notification['subject'], $notification['description'], 'normal');
+    error_log('Schedule skipped: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  } elseif ($kind === 'failed') {
+    $notification = buildScheduleFailureNotification($result, $result['message'] ?? '');
+    sendUnraidNotification($notification['subject'], $notification['description'], 'warning');
+    error_log('Schedule failed: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  }
+  // 'switched_off' sent its own notice from recordRun(), so a second one in
+  // the same second would overwrite it.
+}
+
+/**
+ * What a run result needs told to the user.
+ *
+ * @return string|null 'skipped', 'failed', 'switched_off', or null for none
+ */
+function scheduleResultKind(array $result)
+{
   $status = $result['status'] ?? '';
   // A manual "Run now" of this schedule was already running, and it
   // reports its own result in the UI.
   if ($status === 'busy' || $status === 'started') {
-    return;
+    return null;
   }
   // A skip the runner marked quiet, such as a run that found its container
   // gone. Nobody needs a notification for every slot.
   if (!empty($result['silent'])) {
-    return;
+    return null;
   }
   // A skip succeeded at doing nothing, so it has to be tested before the
   // success check below or it would never be reported at all.
   if ($status === 'skipped') {
-    $notification = buildScheduleSkipNotification($result, $result['late_by'] ?? 0);
-    sendUnraidNotification($notification['subject'], $notification['description'], 'normal');
-    error_log('Schedule skipped: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
-    return;
+    return 'skipped';
   }
-  // The run switched the schedule off and already sent a notice with the
-  // error. A second one in the same second would overwrite it.
-  if (!empty($result['success']) || !empty($result['switched_off'])) {
-    return;
+  if (!empty($result['switched_off'])) {
+    return 'switched_off';
   }
-  $notification = buildScheduleFailureNotification($result, $result['message'] ?? '');
-  sendUnraidNotification($notification['subject'], $notification['description'], 'warning');
-  error_log('Schedule failed: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  return empty($result['success']) ? 'failed' : null;
 }
 
 /** Decode a small JSON file this plugin wrote, or null. */

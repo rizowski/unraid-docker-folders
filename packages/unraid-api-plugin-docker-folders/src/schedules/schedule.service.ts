@@ -6,7 +6,13 @@ import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
 import { nowSeconds } from '../util/time.js';
 import { computeNextRun, validateCronExpression } from './cron.js';
-import { formatRunLateness, notifyScheduleResult, sendUnraidNotification } from './schedule-notifications.js';
+import {
+    buildSwitchOffNotification,
+    formatRunLateness,
+    MAX_CONSECUTIVE_FAILURES,
+    notifyScheduleResult,
+    sendUnraidNotification,
+} from './schedule-notifications.js';
 
 /**
  * Schedules, ported from `ScheduleManager.php` and the validation that
@@ -29,12 +35,8 @@ export const TARGET_TYPES = ['container', 'stack'] as const;
 /** A run that is this late is skipped rather than fired, unless it is safe. */
 export const MISFIRE_GRACE_SECONDS = 300;
 
-/**
- * A schedule is switched off after this many failed runs in a row. A
- * 'skipped' run neither counts nor resets the streak. PHP's twin is
- * `ScheduleManager::MAX_CONSECUTIVE_FAILURES`.
- */
-export const MAX_CONSECUTIVE_FAILURES = 3;
+/** Defined in schedule-notifications.ts, which names it in the switch-off notice. */
+export { MAX_CONSECUTIVE_FAILURES };
 /**
  * `disabled_reason` values. Only 'container_missing' turns back on by itself,
  * and only with the `schedules_reenable_on_return` setting on.
@@ -406,7 +408,7 @@ export class ScheduleService {
     }
 
     /** "Run now", and the second half of every automatic run. */
-    async execute(id: number): Promise<RunResult> {
+    async execute(id: number, deferNotice = false): Promise<RunResult> {
         const schedule = this.get(id);
         if (schedule === null) {
             return { success: false, schedule_id: id, status: 'error', message: 'Schedule not found' };
@@ -453,13 +455,18 @@ export class ScheduleService {
         }
 
         try {
-            return await this.runSchedule(schedule, id, about);
+            return await this.runSchedule(schedule, id, about, deferNotice);
         } finally {
             this.runningIds.delete(id);
         }
     }
 
-    private async runSchedule(schedule: ScheduleRow, id: number, about: ReturnType<typeof aboutOf>): Promise<RunResult> {
+    private async runSchedule(
+        schedule: ScheduleRow,
+        id: number,
+        about: ReturnType<typeof aboutOf>,
+        deferNotice = false
+    ): Promise<RunResult> {
         const startedAt = nowSeconds();
         const historyId = this.db.write((db) =>
             Number(
@@ -532,13 +539,8 @@ export class ScheduleService {
         });
         if (switchedOff) {
             this.events.publish('schedules', 'updated');
-            this.notify(
-                {
-                    subject: 'Schedule disabled',
-                    description: `Schedule '${schedule.name}' was disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row. Last error: ${outcome.message}`,
-                },
-                'warning'
-            );
+            // The runner's tick sends it with the rest of the tick's notices.
+            if (!deferNotice) this.notify(buildSwitchOffNotification(schedule.name, outcome.message), 'warning');
         }
 
         return {
@@ -577,7 +579,7 @@ export class ScheduleService {
             // `execute()` itself starts an `update` schedule detached and
             // answers 'started' at once, so this loop never blocks on one —
             // a pull behind it in the list still runs in its own minute.
-            results.push(await this.execute(schedule.id));
+            results.push(await this.execute(schedule.id, true));
         }
         return results;
     }

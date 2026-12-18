@@ -502,4 +502,46 @@ final class ScheduleOrphansTest extends TestCase
         $this->assertStringContainsString("(\$settings['schedules_reenable_on_return'] ?? '0') === '1'", $page);
         $this->assertStringContainsString("saveSetting('schedules_reenable_on_return'", $page);
     }
+
+    #[Test]
+    public function turningTheSettingOnLaterTurnsBackOnSchedulesWhoseContainerIsAlreadyBack(): void
+    {
+        $gone = $this->schedule('container', 'test-app');
+        $stopped = $this->schedule('container', 'stopped-app');
+        $recreating = $this->schedule('container', 'swapped');
+        $user = $this->schedule('container', 'user-off');
+        $failing = $this->schedule('container', 'flaky');
+        $stack = $this->schedule('stack', 'some-stack');
+        $this->db->update('schedules', ['enabled' => 0, 'disabled_reason' => 'container_missing'], 'id IN (?, ?, ?)', [$gone, $stopped, $recreating]);
+        $this->db->update('schedules', ['enabled' => 0, 'disabled_reason' => null], 'id = ?', [$user]);
+        $this->db->update('schedules', ['enabled' => 0, 'disabled_reason' => 'repeated_failures'], 'id = ?', [$failing]);
+        // Every container is already back, with the setting still off.
+        $list = [
+            ['Names' => ['/test-app'], 'State' => 'running'],
+            ['Names' => ['/stopped-app'], 'State' => 'exited'],
+            ['Names' => ['/swapped-recreating-1700000000'], 'State' => 'running'],
+            ['Names' => ['/user-off'], 'State' => 'running'],
+            ['Names' => ['/flaky'], 'State' => 'running'],
+        ];
+
+        $this->setReenable(false);
+        $off = $this->sweepAt(1_700_000_000, $list);
+        $this->assertSame([], $off['enabled']);
+        $this->assertSame(0, (int) $this->row($gone)['enabled']);
+
+        // The user turns the setting on later. The next sweep turns them on.
+        $this->setReenable(true);
+        $on = $this->sweepAt(1_700_000_300, $list);
+        $this->assertEqualsCanonicalizing([$gone, $stopped, $recreating], $this->idList($on['enabled']));
+        foreach ([$gone, $stopped, $recreating] as $id) {
+            $r = $this->row($id);
+            $this->assertSame(1, (int) $r['enabled']);
+            $this->assertNull($r['disabled_reason']);
+        }
+        $this->assertSame(0, (int) $this->row($user)['enabled']);
+        $this->assertNull($this->row($user)['disabled_reason']);
+        $this->assertSame('repeated_failures', $this->row($failing)['disabled_reason']);
+        $this->assertSame(0, (int) $this->row($failing)['enabled']);
+        $this->assertSame(1, (int) $this->row($stack)['enabled']);
+    }
 }
