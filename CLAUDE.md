@@ -961,7 +961,10 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   one schedule keeps its single text; with several it names each schedule, and
   an error is cut to 100 characters. A run from the runner leaves its
   switch-off notice to the batch. "Run now" and the separate-process `update`
-  run send their own notice for their one schedule.
+  run send their own notice for their one schedule. Each kind has its own
+  notify event ("Docker Folders schedule failed", "... disabled", "... skipped";
+  the sweep uses "... container missing" and "... enabled"), so kinds sent in
+  the same second keep separate files.
 - `POST /api/containers.php?action=remove&id=<id>` also takes
   `delete_schedules`. Without it the container's enabled schedules are
   disabled at once with `container_missing` (they return with the container

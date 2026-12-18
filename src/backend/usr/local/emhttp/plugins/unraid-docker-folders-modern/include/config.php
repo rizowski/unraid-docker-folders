@@ -1198,10 +1198,10 @@ function buildScheduleSkipNotification(array $schedule, $lateBySeconds)
  *
  * @param string $importance normal, warning, or alert
  */
-function sendUnraidNotification($subject, $description, $importance = 'normal')
+function sendUnraidNotification($subject, $description, $importance = 'normal', $event = 'Docker Folders')
 {
   $cmd = '/usr/local/emhttp/webGui/scripts/notify'
-    . ' -e ' . escapeshellarg('Docker Folders')
+    . ' -e ' . escapeshellarg($event)
     . ' -s ' . escapeshellarg($subject)
     . ' -d ' . escapeshellarg($description)
     . ' -i ' . escapeshellarg($importance)

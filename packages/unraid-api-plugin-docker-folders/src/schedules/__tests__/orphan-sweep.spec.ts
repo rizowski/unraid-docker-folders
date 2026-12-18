@@ -266,6 +266,13 @@ describe('ScheduleOrphanService.sweep', () => {
         expect(notify.mock.calls[0]![0].description).toContain('3 schedules were turned back on');
     });
 
+    it('gives the disabled and enabled sweep notices different events', async () => {
+        const { sweepNotices } = await import('../schedule-orphans.js');
+        const rows = [{ name: 'a', target_id: 'a' }];
+        const events = sweepNotices(rows, rows, true).map((n) => n.event);
+        expect(events).toEqual(['Docker Folders schedule container missing', 'Docker Folders schedule enabled']);
+    });
+
     it('never re-enables a schedule disabled for repeated failures', async () => {
         const id = seed('container', 'test-app', { enabled: 0, reason: 'repeated_failures' });
         lists = [[{ Names: ['/test-app'] }]];

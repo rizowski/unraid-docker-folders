@@ -232,7 +232,12 @@ describe('buildTickNotices', () => {
     it('sends one notice naming both schedules when two fail in one tick', () => {
         const notices = buildTickNotices([fail('alpha'), fail('beta', 'no such container')]);
         expect(notices).toEqual([
-            { subject: '2 schedules failed', description: 'alpha: boom; beta: no such container', importance: 'warning' },
+            {
+                subject: '2 schedules failed',
+                description: 'alpha: boom; beta: no such container',
+                importance: 'warning',
+                event: 'Docker Folders schedule failed',
+            },
         ]);
     });
 
@@ -260,6 +265,20 @@ describe('buildTickNotices', () => {
         expect(notices[0]!.subject).toBe('Schedules disabled');
         expect(notices[0]!.description).toContain('2 schedules were disabled after 3 failed runs in a row');
         expect(notices[0]!.description).toContain('alpha (last error: boom); beta (last error: boom)');
+    });
+
+    it('gives each kind its own event, so same-second notices keep separate files', () => {
+        const notices = buildTickNotices([
+            fail('alpha'),
+            { ...fail('beta'), switched_off: true },
+            { ...about, name: 'gamma', success: true, status: 'skipped', message: '', late_by: 600 },
+        ]);
+        expect(notices.map((n) => n.event)).toEqual([
+            'Docker Folders schedule failed',
+            'Docker Folders schedule disabled',
+            'Docker Folders schedule skipped',
+        ]);
+        expect(new Set(notices.map((n) => n.event)).size).toBe(3);
     });
 
     it('sends one notice for several skips', () => {
@@ -297,5 +316,16 @@ describe('notifyTick', () => {
         notifyTick([{ ...about, name: 'a' }, { ...about, name: 'b' }], send);
         expect(send).toHaveBeenCalledTimes(1);
         expect(send).toHaveBeenCalledWith(expect.objectContaining({ subject: '2 schedules failed' }), 'warning');
+    });
+});
+
+describe('the event reaches the notify script', () => {
+    it('passes -e from the notice, and defaults to Docker Folders', async () => {
+        const { execFile } = await import('node:child_process');
+        vi.mocked(execFile).mockClear();
+        sendUnraidNotification({ subject: 's', description: 'd', event: 'Docker Folders schedule failed' }, 'warning');
+        sendUnraidNotification({ subject: 's', description: 'd' }, 'normal');
+        expect(vi.mocked(execFile).mock.calls[0]![1]).toEqual(expect.arrayContaining(['-e', 'Docker Folders schedule failed']));
+        expect(vi.mocked(execFile).mock.calls[1]![1]).toEqual(expect.arrayContaining(['-e', 'Docker Folders']));
     });
 });

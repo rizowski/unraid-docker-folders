@@ -101,9 +101,14 @@ class ScheduleOrphans
     return Database::getInstance()->fetchValue('SELECT value FROM settings WHERE key = ?', ['schedules_reenable_on_return']) === '1';
   }
 
+  /** Own events, so a disabled and an enabled notice in one second keep separate files. */
+  const EVENT_DISABLED = 'Docker Folders schedule container missing';
+  const EVENT_ENABLED = 'Docker Folders schedule enabled';
+
   public static function disabledNotice($row, $reenable = false)
   {
     return [
+      'event' => self::EVENT_DISABLED,
       'subject' => 'Schedule disabled',
       'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. "
         . self::disabledTail($reenable, false),
@@ -140,6 +145,7 @@ class ScheduleOrphans
       $notices[] = self::disabledNotice($disabled[0], $reenable);
     } elseif (count($disabled) > 1) {
       $notices[] = [
+        'event' => self::EVENT_DISABLED,
         'subject' => 'Schedules disabled',
         'description' => count($disabled) . ' schedules were disabled because their container no longer exists: ' . $list($disabled) . '. '
           . self::disabledTail($reenable, true),
@@ -149,6 +155,7 @@ class ScheduleOrphans
       $notices[] = self::enabledNotice($enabled[0]);
     } elseif (count($enabled) > 1) {
       $notices[] = [
+        'event' => self::EVENT_ENABLED,
         'subject' => 'Schedules enabled',
         'description' => count($enabled) . ' schedules were turned back on because their container is back: ' . $list($enabled) . '.',
       ];
@@ -159,6 +166,7 @@ class ScheduleOrphans
   public static function enabledNotice($row)
   {
     return [
+      'event' => self::EVENT_ENABLED,
       'subject' => 'Schedule enabled',
       'description' => "Schedule '{$row['name']}' was turned back on because container '{$row['target_id']}' is back.",
     ];
@@ -288,7 +296,7 @@ class ScheduleOrphans
       $result = self::sweep($now);
       ScheduleManager::announceUpdated(count($result['disabled']) + count($result['enabled']));
       foreach (self::sweepNotices($result['disabled'], $result['enabled'], $result['reenable']) as $n) {
-        sendUnraidNotification($n['subject'], $n['description'], 'normal');
+        sendUnraidNotification($n['subject'], $n['description'], 'normal', $n['event']);
       }
     });
   }

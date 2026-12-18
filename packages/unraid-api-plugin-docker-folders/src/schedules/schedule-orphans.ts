@@ -109,6 +109,10 @@ export function planOrphanSweep(
     return plan;
 }
 
+/** Own events, so a disabled and an enabled notice in one second keep separate files. */
+export const EVENT_ORPHAN_DISABLED = 'Docker Folders schedule container missing';
+export const EVENT_ORPHAN_ENABLED = 'Docker Folders schedule enabled';
+
 /** The last sentence of a disable notice, which follows the setting. */
 function disabledTail(reenable: boolean, plural: boolean): string {
     if (reenable) {
@@ -126,28 +130,32 @@ export function sweepNotices(
     disabled: { name: string; target_id: string }[],
     enabled: { name: string; target_id: string }[],
     reenable: boolean
-): { subject: string; description: string }[] {
+): { subject: string; description: string; event: string }[] {
     const list = (rows: { name: string; target_id: string }[]) =>
         rows.map((r) => `${r.name} (${r.target_id})`).join(', ');
-    const notices: { subject: string; description: string }[] = [];
+    const notices: { subject: string; description: string; event: string }[] = [];
     if (disabled.length === 1) {
         notices.push({
+            event: EVENT_ORPHAN_DISABLED,
             subject: 'Schedule disabled',
             description: `Schedule '${disabled[0]!.name}' was disabled because container '${disabled[0]!.target_id}' no longer exists. ${disabledTail(reenable, false)}`,
         });
     } else if (disabled.length > 1) {
         notices.push({
+            event: EVENT_ORPHAN_DISABLED,
             subject: 'Schedules disabled',
             description: `${disabled.length} schedules were disabled because their container no longer exists: ${list(disabled)}. ${disabledTail(reenable, true)}`,
         });
     }
     if (enabled.length === 1) {
         notices.push({
+            event: EVENT_ORPHAN_ENABLED,
             subject: 'Schedule enabled',
             description: `Schedule '${enabled[0]!.name}' was turned back on because container '${enabled[0]!.target_id}' is back.`,
         });
     } else if (enabled.length > 1) {
         notices.push({
+            event: EVENT_ORPHAN_ENABLED,
             subject: 'Schedules enabled',
             description: `${enabled.length} schedules were turned back on because their container is back: ${list(enabled)}.`,
         });

@@ -21,6 +21,16 @@ class ScheduleManager
   // 'skipped' run neither counts nor resets the streak. The plugin's twin is
   // MAX_CONSECUTIVE_FAILURES in schedule.service.ts.
   const MAX_CONSECUTIVE_FAILURES = 3;
+  /**
+   * Unraid names a notice file from the second and the event, so each kind of
+   * runner notice has its own event: notices of different kinds sent in the
+   * same second then keep separate files. The plugin's twins are in
+   * schedule-notifications.ts.
+   */
+  const EVENT_FAILED = 'Docker Folders schedule failed';
+  const EVENT_DISABLED = 'Docker Folders schedule disabled';
+  const EVENT_SKIPPED = 'Docker Folders schedule skipped';
+
   /** A tick notice that lists several schedules cuts each error to this many characters. */
   const TICK_ERROR_LENGTH = 100;
 
@@ -830,7 +840,7 @@ class ScheduleManager
       CronManager::ensureSchedulerCron($this->db);
       if (!$this->deferSwitchOffNotice) {
         $n = self::switchOffNotice($schedule['name'], $message);
-        (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], 'warning');
+        (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], 'warning', self::EVENT_DISABLED);
       }
     }
     return $disabled;
@@ -883,7 +893,7 @@ class ScheduleManager
     $notices = [];
     if (count($groups['failed']) === 1) {
       $n = buildScheduleFailureNotification($groups['failed'][0], $groups['failed'][0]['message'] ?? '');
-      $notices[] = $n + ['importance' => 'warning'];
+      $notices[] = $n + ['importance' => 'warning', 'event' => self::EVENT_FAILED];
     } elseif (count($groups['failed']) > 1) {
       $notices[] = [
         'subject' => count($groups['failed']) . ' schedules failed',
@@ -891,11 +901,12 @@ class ScheduleManager
           return $label($r) . ': ' . $short($r['message'] ?? '');
         }, $groups['failed'])),
         'importance' => 'warning',
+        'event' => self::EVENT_FAILED,
       ];
     }
     if (count($groups['switched_off']) === 1) {
       $r = $groups['switched_off'][0];
-      $notices[] = self::switchOffNotice($r['name'] ?? '', $r['message'] ?? '') + ['importance' => 'warning'];
+      $notices[] = self::switchOffNotice($r['name'] ?? '', $r['message'] ?? '') + ['importance' => 'warning', 'event' => self::EVENT_DISABLED];
     } elseif (count($groups['switched_off']) > 1) {
       $notices[] = [
         'subject' => 'Schedules disabled',
@@ -904,11 +915,12 @@ class ScheduleManager
             return $label($r) . ' (last error: ' . $short($r['message'] ?? '') . ')';
           }, $groups['switched_off'])),
         'importance' => 'warning',
+        'event' => self::EVENT_DISABLED,
       ];
     }
     if (count($groups['skipped']) === 1) {
       $r = $groups['skipped'][0];
-      $notices[] = buildScheduleSkipNotification($r, $r['late_by'] ?? 0) + ['importance' => 'normal'];
+      $notices[] = buildScheduleSkipNotification($r, $r['late_by'] ?? 0) + ['importance' => 'normal', 'event' => self::EVENT_SKIPPED];
     } elseif (count($groups['skipped']) > 1) {
       $notices[] = [
         'subject' => count($groups['skipped']) . ' schedules skipped',
@@ -917,6 +929,7 @@ class ScheduleManager
             return $label($r) . ' (' . formatRunLateness($r['late_by'] ?? 0) . ' past its time)';
           }, $groups['skipped'])),
         'importance' => 'normal',
+        'event' => self::EVENT_SKIPPED,
       ];
     }
     return $notices;
@@ -932,7 +945,7 @@ class ScheduleManager
   public static function notifyTick(array $results)
   {
     foreach (self::tickNotices($results) as $n) {
-      (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], $n['importance']);
+      (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], $n['importance'], $n['event']);
       error_log('Schedule notice: ' . $n['subject'] . ' (' . $n['description'] . ')');
     }
   }

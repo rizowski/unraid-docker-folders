@@ -360,4 +360,20 @@ final class ScheduleRunSafetyTest extends TestCase
         $this->assertStringContainsString(str_repeat('e', ScheduleManager::TICK_ERROR_LENGTH) . '...;', $notices[0]['description']);
         $this->assertStringNotContainsString(str_repeat('e', ScheduleManager::TICK_ERROR_LENGTH + 1), $notices[0]['description']);
     }
+
+    #[Test]
+    public function aFailedAndASwitchedOffResultSendTwoNoticesWithDifferentEvents(): void
+    {
+        $about = ['target_type' => 'container', 'target_id' => 'c', 'action' => 'restart'];
+        $notices = ScheduleManager::tickNotices([
+            ['success' => false, 'status' => 'error', 'message' => 'boom', 'name' => 'a'] + $about,
+            ['success' => false, 'status' => 'error', 'message' => 'boom', 'name' => 'b', 'switched_off' => true] + $about,
+            ['success' => true, 'status' => 'skipped', 'late_by' => 400, 'name' => 'c'] + $about,
+        ]);
+        $this->assertSame(
+            ['Docker Folders schedule failed', 'Docker Folders schedule disabled', 'Docker Folders schedule skipped'],
+            array_column($notices, 'event')
+        );
+        $this->assertCount(3, array_unique(array_column($notices, 'event')));
+    }
 }

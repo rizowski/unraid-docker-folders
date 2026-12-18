@@ -28,7 +28,17 @@ export interface ScheduleAbout {
 export interface NotificationText {
     subject: string;
     description: string;
+    /**
+     * The notify script's event. Unraid names a notice file from the second
+     * and the event, so notices of different kinds use different events.
+     * Defaults to 'Docker Folders'.
+     */
+    event?: string;
 }
+
+export const EVENT_FAILED = 'Docker Folders schedule failed';
+export const EVENT_DISABLED = 'Docker Folders schedule disabled';
+export const EVENT_SKIPPED = 'Docker Folders schedule skipped';
 
 /** A lateness in whole minutes and hours, such as "6h 40m". */
 export function formatRunLateness(seconds: number): string {
@@ -112,6 +122,7 @@ export function scheduleResultKind(result: ScheduleRunOutcome): ScheduleResultKi
 export function buildSwitchOffNotification(name: string, message: string): NotificationText {
     return {
         subject: 'Schedule disabled',
+        event: EVENT_DISABLED,
         description: `Schedule '${name}' was disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row. Last error: ${message}`,
     };
 }
@@ -142,16 +153,17 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
 
     const { failed, switched_off: off, skipped } = groups;
     if (failed.length === 1) {
-        notices.push({ ...buildScheduleFailureNotification(failed[0], failed[0].message), importance: 'warning' });
+        notices.push({ ...buildScheduleFailureNotification(failed[0], failed[0].message), importance: 'warning', event: EVENT_FAILED });
     } else if (failed.length > 1) {
         notices.push({
             subject: `${failed.length} schedules failed`,
             description: failed.map((r) => `${label(r)}: ${short(r.message)}`).join('; '),
             importance: 'warning',
+            event: EVENT_FAILED,
         });
     }
     if (off.length === 1) {
-        notices.push({ ...buildSwitchOffNotification(off[0].name ?? '', off[0].message), importance: 'warning' });
+        notices.push({ ...buildSwitchOffNotification(off[0].name ?? '', off[0].message), importance: 'warning', event: EVENT_DISABLED });
     } else if (off.length > 1) {
         notices.push({
             subject: 'Schedules disabled',
@@ -159,10 +171,11 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
                 `${off.length} schedules were disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row: ` +
                 off.map((r) => `${label(r)} (last error: ${short(r.message)})`).join('; '),
             importance: 'warning',
+            event: EVENT_DISABLED,
         });
     }
     if (skipped.length === 1) {
-        notices.push({ ...buildScheduleSkipNotification(skipped[0], skipped[0].late_by ?? 0), importance: 'normal' });
+        notices.push({ ...buildScheduleSkipNotification(skipped[0], skipped[0].late_by ?? 0), importance: 'normal', event: EVENT_SKIPPED });
     } else if (skipped.length > 1) {
         notices.push({
             subject: `${skipped.length} schedules skipped`,
@@ -170,6 +183,7 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
                 'The schedule runner was not active when these came due: ' +
                 skipped.map((r) => `${label(r)} (${formatRunLateness(r.late_by ?? 0)} past its time)`).join(', '),
             importance: 'normal',
+            event: EVENT_SKIPPED,
         });
     }
     return notices;
@@ -216,7 +230,7 @@ export function sendUnraidNotification(
 ): void {
     execFile(
         NOTIFY_SCRIPT,
-        ['-e', 'Docker Folders', '-s', text.subject, '-d', text.description, '-i', importance, '-l', '/Docker/Folders'],
+        ['-e', text.event ?? 'Docker Folders', '-s', text.subject, '-d', text.description, '-i', importance, '-l', '/Docker/Folders'],
         () => {}
     );
 }

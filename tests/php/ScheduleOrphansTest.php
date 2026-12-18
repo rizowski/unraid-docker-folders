@@ -544,4 +544,12 @@ final class ScheduleOrphansTest extends TestCase
         $this->assertSame(0, (int) $this->row($failing)['enabled']);
         $this->assertSame(1, (int) $this->row($stack)['enabled']);
     }
+
+    #[Test]
+    public function theDisabledAndEnabledSweepNoticesHaveDifferentEvents(): void
+    {
+        $rows = [['name' => 'a', 'target_id' => 'a']];
+        $events = array_column(ScheduleOrphans::sweepNotices($rows, $rows, true), 'event');
+        $this->assertSame(['Docker Folders schedule container missing', 'Docker Folders schedule enabled'], $events);
+    }
 }
