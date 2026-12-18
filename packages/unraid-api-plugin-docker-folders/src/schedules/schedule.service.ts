@@ -36,8 +36,6 @@ export const TARGET_TYPES = ['container', 'stack'] as const;
 /** A run that is this late is skipped rather than fired, unless it is safe. */
 export const MISFIRE_GRACE_SECONDS = 300;
 
-/** Defined in schedule-notifications.ts, which names it in the switch-off notice. */
-export { MAX_CONSECUTIVE_FAILURES };
 /**
  * `disabled_reason` values. Only 'container_missing' turns back on by itself,
  * and only with the `schedules_reenable_on_return` setting on.

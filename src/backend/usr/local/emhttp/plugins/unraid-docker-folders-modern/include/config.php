@@ -1110,6 +1110,13 @@ function buildUpdateNotification(array $newImages, array $containersByImage)
   return ['subject' => $subject, 'description' => $description];
 }
 
+/** A schedule's name for a notice, or 'unnamed schedule'. */
+function scheduleLabel(array $schedule)
+{
+  $name = trim((string) ($schedule['name'] ?? ''));
+  return $name !== '' ? $name : 'unnamed schedule';
+}
+
 /**
  * Compose the Unraid notification for a failed automatic schedule run.
  *
@@ -1120,7 +1127,6 @@ function buildUpdateNotification(array $newImages, array $containersByImage)
  */
 function buildScheduleFailureNotification(array $schedule, $message)
 {
-  $name = trim((string) ($schedule['name'] ?? ''));
   $reason = trim((string) $message);
   if ($reason === '') {
     $reason = 'Unknown error';
@@ -1136,7 +1142,7 @@ function buildScheduleFailureNotification(array $schedule, $message)
   }
 
   return [
-    'subject' => 'Schedule failed: ' . ($name !== '' ? $name : 'unnamed schedule'),
+    'subject' => 'Schedule failed: ' . scheduleLabel($schedule),
     'description' => $description,
   ];
 }
@@ -1179,14 +1185,13 @@ function formatRunLateness($seconds)
  */
 function buildScheduleSkipNotification(array $schedule, $lateBySeconds)
 {
-  $name = trim((string) ($schedule['name'] ?? ''));
   $late = formatRunLateness($lateBySeconds);
   $action = (string) ($schedule['action'] ?? '');
   $kind = ($schedule['target_type'] ?? '') === 'stack' ? 'stack' : 'container';
   $target = (string) ($schedule['target_id'] ?? '');
 
   return [
-    'subject' => 'Schedule skipped: ' . ($name !== '' ? $name : 'unnamed schedule'),
+    'subject' => 'Schedule skipped: ' . scheduleLabel($schedule),
     'description' => "Did not {$action} {$kind} {$target}: the run was {$late} past its scheduled time."
       . ' The schedule runner was not active when it came due.',
   ];

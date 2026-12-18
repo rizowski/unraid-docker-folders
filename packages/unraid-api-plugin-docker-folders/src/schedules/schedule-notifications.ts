@@ -52,11 +52,16 @@ export function formatRunLateness(seconds: number): string {
     return `${total}s`;
 }
 
+/** A schedule's name for a notice, or 'unnamed schedule'. `scheduleLabel()` in `config.php`. */
+export function scheduleLabel(schedule: ScheduleAbout): string {
+    const name = (schedule.name ?? '').trim();
+    return name !== '' ? name : 'unnamed schedule';
+}
+
 export function buildScheduleFailureNotification(
     schedule: ScheduleAbout,
     message: string
 ): NotificationText {
-    const name = (schedule.name ?? '').trim();
     const reason = message.trim() === '' ? 'Unknown error' : message.trim();
     const action = schedule.action ?? '';
 
@@ -69,12 +74,12 @@ export function buildScheduleFailureNotification(
     }
 
     return {
-        subject: `Schedule failed: ${name !== '' ? name : 'unnamed schedule'}`,
+        subject: `Schedule failed: ${scheduleLabel(schedule)}`,
         description,
     };
 }
 
-/** What `notifyScheduleResult` needs off a run result — `RunResult`'s shape, structurally. */
+/** What the notices need off a run result — `RunResult`'s shape, structurally. */
 export interface ScheduleRunOutcome extends ScheduleAbout {
     success: boolean;
     status: string;
@@ -82,14 +87,14 @@ export interface ScheduleRunOutcome extends ScheduleAbout {
     late_by?: number;
     /** A skip nobody needs told about, such as a run that found its container gone. */
     silent?: boolean;
-    /** The run switched the schedule off and already sent a notice with the error. */
+    /** The run switched the schedule off. Its notice carries the error, so it gets no failure notice. */
     switched_off?: boolean;
 }
 
 /**
- * Tell the user about a run nobody watched: a skip or a failure. Shared by
- * the automatic tick loop and a detached `update` run's completion, so both
- * paths report the same way — `notifyScheduleResult()` in `config.php`.
+ * Tell the user about a detached `update` run, which nobody watched: a
+ * failure. The tick loop batches its results through `notifyTick()` instead.
+ * `notifyScheduleResult()` in `config.php`.
  */
 export function notifyScheduleResult(result: ScheduleRunOutcome): void {
     const kind = scheduleResultKind(result);
@@ -143,7 +148,6 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
         const kind = scheduleResultKind(r);
         if (kind !== null) groups[kind].push(r);
     }
-    const label = (r: ScheduleAbout) => ((r.name ?? '').trim() !== '' ? (r.name ?? '').trim() : 'unnamed schedule');
     const short = (text: string) => {
         const t = text.trim();
         if (t === '') return 'Unknown error';
@@ -159,19 +163,19 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
     } else if (failed.length > 1) {
         notices.push({
             subject: `${failed.length} schedules failed`,
-            description: failed.map((r) => `${label(r)}: ${short(r.message)}`).join('; '),
+            description: failed.map((r) => `${scheduleLabel(r)}: ${short(r.message)}`).join('; '),
             importance: 'warning',
             event: EVENT_FAILED,
         });
     }
     if (off.length === 1) {
-        notices.push({ ...buildSwitchOffNotification(off[0].name ?? '', off[0].message), importance: 'warning', event: EVENT_DISABLED });
+        notices.push({ ...buildSwitchOffNotification(off[0].name ?? '', off[0].message), importance: 'warning' });
     } else if (off.length > 1) {
         notices.push({
             subject: 'Schedules disabled',
             description:
                 `${off.length} schedules were disabled after ${MAX_CONSECUTIVE_FAILURES} failed runs in a row: ` +
-                off.map((r) => `${label(r)} (last error: ${short(r.message)})`).join('; '),
+                off.map((r) => `${scheduleLabel(r)} (last error: ${short(r.message)})`).join('; '),
             importance: 'warning',
             event: EVENT_DISABLED,
         });
@@ -183,7 +187,7 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
             subject: `${skipped.length} schedules skipped`,
             description:
                 'The schedule runner was not active when these came due: ' +
-                skipped.map((r) => `${label(r)} (${formatRunLateness(r.late_by ?? 0)} past its time)`).join(', '),
+                skipped.map((r) => `${scheduleLabel(r)} (${formatRunLateness(r.late_by ?? 0)} past its time)`).join(', '),
             importance: 'normal',
             event: EVENT_SKIPPED,
         });
@@ -203,11 +207,10 @@ export function buildScheduleSkipNotification(
     schedule: ScheduleAbout,
     lateBySeconds: number
 ): NotificationText {
-    const name = (schedule.name ?? '').trim();
     const kind = schedule.target_type === 'stack' ? 'stack' : 'container';
 
     return {
-        subject: `Schedule skipped: ${name !== '' ? name : 'unnamed schedule'}`,
+        subject: `Schedule skipped: ${scheduleLabel(schedule)}`,
         description:
             `Did not ${schedule.action ?? ''} ${kind} ${schedule.target_id ?? ''}: ` +
             `the run was ${formatRunLateness(lateBySeconds)} past its scheduled time.` +

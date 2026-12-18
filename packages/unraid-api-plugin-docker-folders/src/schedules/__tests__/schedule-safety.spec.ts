@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseService } from '../../db/database.service.js';
 import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
-import { buildTickNotices, notifyScheduleResult } from '../schedule-notifications.js';
+import { buildTickNotices, MAX_CONSECUTIVE_FAILURES, notifyScheduleResult } from '../schedule-notifications.js';
 import {
-    MAX_CONSECUTIVE_FAILURES,
     ScheduleService,
     type ActionOutcome,
     type ScheduleExecutors,

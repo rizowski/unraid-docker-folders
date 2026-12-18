@@ -165,13 +165,11 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             if (results.length > 0) this.events.publish('schedules', 'executed');
 
             // Automatic runs happen with nobody watching, so a failure or a
-            // skip is reported. A manual "Run now" shows its result in the
-            // UI, and a detached `update` run's 'started' placeholder is
-            // covered again when it finishes, from inside ScheduleService
-            // itself — see `notifyScheduleResult`.
-            // One notice per kind for the whole tick: Unraid keeps one notice
-            // file per second and event, so one per schedule would lose all
-            // but one.
+            // skip is reported, one notice per kind for the whole tick:
+            // Unraid keeps one notice file per second and event, so one per
+            // schedule would lose all but one. A detached `update` run's
+            // 'started' placeholder is reported when it finishes, from
+            // ScheduleService itself.
             notifyTick(results);
         } catch (error) {
             this.logger.error(`Schedule runner failed: ${String(error)}`);

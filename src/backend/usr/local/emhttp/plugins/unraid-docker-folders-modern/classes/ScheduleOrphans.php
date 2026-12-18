@@ -102,13 +102,13 @@ class ScheduleOrphans
   }
 
   /** Own events, so a disabled and an enabled notice in one second keep separate files. */
-  const EVENT_DISABLED = 'Docker Folders schedule container missing';
-  const EVENT_ENABLED = 'Docker Folders schedule enabled';
+  const EVENT_ORPHAN_DISABLED = 'Docker Folders schedule container missing';
+  const EVENT_ORPHAN_ENABLED = 'Docker Folders schedule enabled';
 
   public static function disabledNotice($row, $reenable = false)
   {
     return [
-      'event' => self::EVENT_DISABLED,
+      'event' => self::EVENT_ORPHAN_DISABLED,
       'subject' => 'Schedule disabled',
       'description' => "Schedule '{$row['name']}' was disabled because container '{$row['target_id']}' no longer exists. "
         . self::disabledTail($reenable, false),
@@ -145,7 +145,7 @@ class ScheduleOrphans
       $notices[] = self::disabledNotice($disabled[0], $reenable);
     } elseif (count($disabled) > 1) {
       $notices[] = [
-        'event' => self::EVENT_DISABLED,
+        'event' => self::EVENT_ORPHAN_DISABLED,
         'subject' => 'Schedules disabled',
         'description' => count($disabled) . ' schedules were disabled because their container no longer exists: ' . $list($disabled) . '. '
           . self::disabledTail($reenable, true),
@@ -155,7 +155,7 @@ class ScheduleOrphans
       $notices[] = self::enabledNotice($enabled[0]);
     } elseif (count($enabled) > 1) {
       $notices[] = [
-        'event' => self::EVENT_ENABLED,
+        'event' => self::EVENT_ORPHAN_ENABLED,
         'subject' => 'Schedules enabled',
         'description' => count($enabled) . ' schedules were turned back on because their container is back: ' . $list($enabled) . '.',
       ];
@@ -166,7 +166,7 @@ class ScheduleOrphans
   public static function enabledNotice($row)
   {
     return [
-      'event' => self::EVENT_ENABLED,
+      'event' => self::EVENT_ORPHAN_ENABLED,
       'subject' => 'Schedule enabled',
       'description' => "Schedule '{$row['name']}' was turned back on because container '{$row['target_id']}' is back.",
     ];

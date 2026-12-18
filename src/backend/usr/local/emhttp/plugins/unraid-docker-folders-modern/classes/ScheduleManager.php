@@ -19,7 +19,7 @@ class ScheduleManager
 
   // A schedule is switched off after this many failed runs in a row. A
   // 'skipped' run neither counts nor resets the streak. The plugin's twin is
-  // MAX_CONSECUTIVE_FAILURES in schedule.service.ts.
+  // MAX_CONSECUTIVE_FAILURES in schedule-notifications.ts.
   const MAX_CONSECUTIVE_FAILURES = 3;
   /**
    * Unraid names a notice file from the second and the event, so each kind of
@@ -561,6 +561,7 @@ class ScheduleManager
     );
 
     $results = [];
+    $this->deferSwitchOffNotice = true;
     try {
       foreach ($due as $schedule) {
         if (!$this->claimSlot($schedule, $now)) {
@@ -578,18 +579,15 @@ class ScheduleManager
           continue;
         }
 
-        $this->deferSwitchOffNotice = true;
-        try {
-          $results[] = $this->executeSchedule($schedule['id']);
-        } finally {
-          $this->deferSwitchOffNotice = false;
-        }
+        $results[] = $this->executeSchedule($schedule['id']);
       }
     } catch (Throwable $e) {
       // The runner never gets these results, so send their notices here. A
       // switch-off was left to the tick's batch and would otherwise be lost.
       self::notifyTick($results);
       throw $e;
+    } finally {
+      $this->deferSwitchOffNotice = false;
     }
 
     return $results;
@@ -815,9 +813,8 @@ class ScheduleManager
    *
    * @return bool True when this run switched the schedule off. Its notice
    *              says so and carries the error, so the result is marked
-   *              `switched_off` and notifyScheduleResult() sends no second
-   *              one: Unraid names a notice file from the second and the
-   *              event, and the failure notice would overwrite this one.
+   *              `switched_off` and gets no failure notice. The notice is
+   *              sent here, or by notifyTick() for a run from the runner.
    */
   private function recordRun(array $schedule, $id, $status, $message, $startedAt)
   {
@@ -847,16 +844,17 @@ class ScheduleManager
       CronManager::ensureSchedulerCron($this->db);
       if (!$this->deferSwitchOffNotice) {
         $n = self::switchOffNotice($schedule['name'], $message);
-        (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], 'warning', self::EVENT_DISABLED);
+        (self::$notifier ?? 'sendUnraidNotification')($n['subject'], $n['description'], 'warning', $n['event']);
       }
     }
     return $disabled;
   }
 
 
-  public static function switchOffNotice($name, $message)
+  private static function switchOffNotice($name, $message)
   {
     return [
+      'event' => self::EVENT_DISABLED,
       'subject' => 'Schedule disabled',
       'description' => "Schedule '{$name}' was disabled after " . self::MAX_CONSECUTIVE_FAILURES
         . " failed runs in a row. Last error: {$message}",
@@ -886,10 +884,6 @@ class ScheduleManager
         $groups[$kind][] = $r;
       }
     }
-    $label = static function (array $r) {
-      $name = trim((string) ($r['name'] ?? ''));
-      return $name !== '' ? $name : 'unnamed schedule';
-    };
     $short = static function ($text) {
       $text = trim((string) $text);
       if ($text === '') {
@@ -909,8 +903,8 @@ class ScheduleManager
     } elseif (count($groups['failed']) > 1) {
       $notices[] = [
         'subject' => count($groups['failed']) . ' schedules failed',
-        'description' => implode('; ', array_map(static function ($r) use ($label, $short) {
-          return $label($r) . ': ' . $short($r['message'] ?? '');
+        'description' => implode('; ', array_map(static function ($r) use ($short) {
+          return scheduleLabel($r) . ': ' . $short($r['message'] ?? '');
         }, $groups['failed'])),
         'importance' => 'warning',
         'event' => self::EVENT_FAILED,
@@ -918,13 +912,13 @@ class ScheduleManager
     }
     if (count($groups['switched_off']) === 1) {
       $r = $groups['switched_off'][0];
-      $notices[] = self::switchOffNotice($r['name'] ?? '', $r['message'] ?? '') + ['importance' => 'warning', 'event' => self::EVENT_DISABLED];
+      $notices[] = self::switchOffNotice($r['name'] ?? '', $r['message'] ?? '') + ['importance' => 'warning'];
     } elseif (count($groups['switched_off']) > 1) {
       $notices[] = [
         'subject' => 'Schedules disabled',
         'description' => count($groups['switched_off']) . ' schedules were disabled after ' . self::MAX_CONSECUTIVE_FAILURES
-          . ' failed runs in a row: ' . implode('; ', array_map(static function ($r) use ($label, $short) {
-            return $label($r) . ' (last error: ' . $short($r['message'] ?? '') . ')';
+          . ' failed runs in a row: ' . implode('; ', array_map(static function ($r) use ($short) {
+            return scheduleLabel($r) . ' (last error: ' . $short($r['message'] ?? '') . ')';
           }, $groups['switched_off'])),
         'importance' => 'warning',
         'event' => self::EVENT_DISABLED,
@@ -937,8 +931,8 @@ class ScheduleManager
       $notices[] = [
         'subject' => count($groups['skipped']) . ' schedules skipped',
         'description' => 'The schedule runner was not active when these came due: '
-          . implode(', ', array_map(static function ($r) use ($label) {
-            return $label($r) . ' (' . formatRunLateness($r['late_by'] ?? 0) . ' past its time)';
+          . implode(', ', array_map(static function ($r) {
+            return scheduleLabel($r) . ' (' . formatRunLateness($r['late_by'] ?? 0) . ' past its time)';
           }, $groups['skipped'])),
         'importance' => 'normal',
         'event' => self::EVENT_SKIPPED,
@@ -975,7 +969,7 @@ class ScheduleManager
 
   /**
    * Record a run that found its container gone as 'skipped'. Quiet: the
-   * result carries `silent`, which notifyScheduleResult() honors. Neither
+   * result carries `silent`, which scheduleResultKind() honors. Neither
    * counts toward nor resets the failure streak.
    */
   private function finishMissingSkip(array $schedule, $id, $historyId, $startedAt, array $about)
