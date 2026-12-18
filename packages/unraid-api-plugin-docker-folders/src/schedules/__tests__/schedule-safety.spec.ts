@@ -250,6 +250,35 @@ describe('schedule run safety', () => {
             expect(notices.map((n) => n.subject)).toEqual(['Schedule failed: gamma', 'Schedules disabled']);
         });
 
+        it('still sends the switch-off notice when a later schedule in the tick throws', async () => {
+            createNamed('alpha', MAX_CONSECUTIVE_FAILURES - 1);
+            const beta = createNamed('beta');
+            outcomes = [false];
+            const execute = service.execute.bind(service);
+            vi.spyOn(service, 'execute').mockImplementation(async (id, defer) => {
+                if (id === beta) throw new Error('database is locked');
+                return execute(id, defer);
+            });
+
+            await expect(service.runDue()).rejects.toThrow('database is locked');
+
+            expect(notify).toHaveBeenCalledTimes(1);
+            expect(notify.mock.calls[0]![0]).toMatchObject({
+                subject: 'Schedule disabled',
+                description: "Schedule 'alpha' was disabled after 3 failed runs in a row. Last error: boom",
+            });
+        });
+
+        it('cuts a long error by characters, as PHP does', () => {
+            const base = { success: false, status: 'error', target_type: 'container', target_id: 'c', action: 'restart' } as const;
+            const notices = buildTickNotices([
+                { ...base, name: 'a', message: '😀'.repeat(150) },
+                { ...base, name: 'b', message: 'bad' },
+            ]);
+            expect(notices[0]!.description).toContain(`a: ${'😀'.repeat(100)}...;`);
+            expect(notices[0]!.description).not.toContain('😀'.repeat(101));
+        });
+
         it('still sends its own switch-off notice for a manual run', async () => {
             const id = createNamed('alpha', MAX_CONSECUTIVE_FAILURES - 1);
             outcomes = [false];

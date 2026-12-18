@@ -147,7 +147,9 @@ export function buildTickNotices(results: ScheduleRunOutcome[]): TickNotice[] {
     const short = (text: string) => {
         const t = text.trim();
         if (t === '') return 'Unknown error';
-        return t.length > TICK_ERROR_LENGTH ? `${t.slice(0, TICK_ERROR_LENGTH)}...` : t;
+        // Code points, as PHP's mb_substr() counts them.
+        const chars = Array.from(t);
+        return chars.length > TICK_ERROR_LENGTH ? `${chars.slice(0, TICK_ERROR_LENGTH).join('')}...` : t;
     };
     const notices: TickNotice[] = [];
 

@@ -960,7 +960,8 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   notice per kind: failed, switched off after 3 failures, skipped. A kind with
   one schedule keeps its single text; with several it names each schedule, and
   an error is cut to 100 characters. A run from the runner leaves its
-  switch-off notice to the batch. "Run now" and the separate-process `update`
+  switch-off notice to the batch. If the loop throws, `runDueSchedules()` and
+  `runDue()` send the notices of the runs already done before they rethrow. "Run now" and the separate-process `update`
   run send their own notice for their one schedule. Each kind has its own
   notify event ("Docker Folders schedule failed", "... disabled", "... skipped";
   the sweep uses "... container missing" and "... enabled"), so kinds sent in

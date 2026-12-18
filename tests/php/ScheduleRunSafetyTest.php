@@ -86,7 +86,7 @@ final class ScheduleRunSafetyTest extends TestCase
             protected function dispatchAction($schedule)
             {
                 $next = array_shift($this->outcomes);
-                if ($next instanceof Exception) {
+                if ($next instanceof Throwable) {
                     throw $next;
                 }
                 return ['success' => $next, 'message' => $next ? 'ok' : 'boom'];
@@ -319,6 +319,34 @@ final class ScheduleRunSafetyTest extends TestCase
         $this->dueSchedule('alpha', ['consecutive_failures' => 2]);
         ScheduleManager::notifyTick($this->manager([false])->runDueSchedules());
         $this->assertSame([['Schedule disabled', "Schedule 'alpha' was disabled after 3 failed runs in a row. Last error: boom"]], $this->notices);
+    }
+
+    #[Test]
+    public function aSwitchOffIsStillSentWhenALaterScheduleInTheTickThrows(): void
+    {
+        $this->dueSchedule('alpha', ['consecutive_failures' => 2]);
+        $this->dueSchedule('beta');
+        $m = $this->manager([false, new Error('fatal')]);
+
+        try {
+            $m->runDueSchedules();
+            $this->fail('the Error should reach the runner');
+        } catch (Error $e) {
+            $this->assertSame('fatal', $e->getMessage());
+        }
+
+        $this->assertSame([['Schedule disabled', "Schedule 'alpha' was disabled after 3 failed runs in a row. Last error: boom"]], $this->notices);
+    }
+
+    #[Test]
+    public function aLongErrorIsCutByCharactersNotBytes(): void
+    {
+        $about = ['target_type' => 'container', 'target_id' => 'c', 'action' => 'restart', 'success' => false, 'status' => 'error'];
+        $notices = ScheduleManager::tickNotices([
+            ['message' => str_repeat('é', 150), 'name' => 'a'] + $about,
+            ['message' => 'bad', 'name' => 'b'] + $about,
+        ]);
+        $this->assertStringContainsString('a: ' . str_repeat('é', ScheduleManager::TICK_ERROR_LENGTH) . '...;', $notices[0]['description']);
     }
 
     #[Test]

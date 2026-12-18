@@ -561,28 +561,35 @@ class ScheduleManager
     );
 
     $results = [];
-    foreach ($due as $schedule) {
-      if (!$this->claimSlot($schedule, $now)) {
-        continue;
-      }
-      $lateBy = $now - (int) $schedule['next_run_at'];
+    try {
+      foreach ($due as $schedule) {
+        if (!$this->claimSlot($schedule, $now)) {
+          continue;
+        }
+        $lateBy = $now - (int) $schedule['next_run_at'];
 
-      if (self::shouldSkipMissedRun($schedule['action'], $lateBy, self::scheduleQuiesceMode($schedule))) {
-        $results[] = $this->skipSchedule($schedule, $lateBy);
-        continue;
-      }
+        if (self::shouldSkipMissedRun($schedule['action'], $lateBy, self::scheduleQuiesceMode($schedule))) {
+          $results[] = $this->skipSchedule($schedule, $lateBy);
+          continue;
+        }
 
-      if ($schedule['action'] === 'update') {
-        $results[] = $this->startDetached($schedule);
-        continue;
-      }
+        if ($schedule['action'] === 'update') {
+          $results[] = $this->startDetached($schedule);
+          continue;
+        }
 
-      $this->deferSwitchOffNotice = true;
-      try {
-        $results[] = $this->executeSchedule($schedule['id']);
-      } finally {
-        $this->deferSwitchOffNotice = false;
+        $this->deferSwitchOffNotice = true;
+        try {
+          $results[] = $this->executeSchedule($schedule['id']);
+        } finally {
+          $this->deferSwitchOffNotice = false;
+        }
       }
+    } catch (Throwable $e) {
+      // The runner never gets these results, so send their notices here. A
+      // switch-off was left to the tick's batch and would otherwise be lost.
+      self::notifyTick($results);
+      throw $e;
     }
 
     return $results;
@@ -888,7 +895,12 @@ class ScheduleManager
       if ($text === '') {
         return 'Unknown error';
       }
-      return mb_strlen($text) > self::TICK_ERROR_LENGTH ? mb_substr($text, 0, self::TICK_ERROR_LENGTH) . '...' : $text;
+      // mbstring is optional, as in ReleaseNotes::truncate().
+      $mb = function_exists('mb_strlen');
+      if (($mb ? mb_strlen($text, 'UTF-8') : strlen($text)) <= self::TICK_ERROR_LENGTH) {
+        return $text;
+      }
+      return ($mb ? mb_substr($text, 0, self::TICK_ERROR_LENGTH, 'UTF-8') : substr($text, 0, self::TICK_ERROR_LENGTH)) . '...';
     };
     $notices = [];
     if (count($groups['failed']) === 1) {

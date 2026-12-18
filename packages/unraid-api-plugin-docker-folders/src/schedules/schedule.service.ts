@@ -11,6 +11,7 @@ import {
     formatRunLateness,
     MAX_CONSECUTIVE_FAILURES,
     notifyScheduleResult,
+    notifyTick,
     sendUnraidNotification,
 } from './schedule-notifications.js';
 
@@ -569,17 +570,24 @@ export class ScheduleService {
         );
 
         const results: RunResult[] = [];
-        for (const schedule of due) {
-            if (!this.claim(schedule, now)) continue;
-            const lateBy = now - Number(schedule.next_run_at);
-            if (shouldSkipMissedRun(schedule.action, lateBy, scheduleQuiesceMode(schedule))) {
-                results.push(this.skip(schedule, lateBy));
-                continue;
+        try {
+            for (const schedule of due) {
+                if (!this.claim(schedule, now)) continue;
+                const lateBy = now - Number(schedule.next_run_at);
+                if (shouldSkipMissedRun(schedule.action, lateBy, scheduleQuiesceMode(schedule))) {
+                    results.push(this.skip(schedule, lateBy));
+                    continue;
+                }
+                // `execute()` itself starts an `update` schedule detached and
+                // answers 'started' at once, so this loop never blocks on one —
+                // a pull behind it in the list still runs in its own minute.
+                results.push(await this.execute(schedule.id, true));
             }
-            // `execute()` itself starts an `update` schedule detached and
-            // answers 'started' at once, so this loop never blocks on one —
-            // a pull behind it in the list still runs in its own minute.
-            results.push(await this.execute(schedule.id, true));
+        } catch (error) {
+            // The tick never gets these results, so send their notices here.
+            // A switch-off was left to the tick and would otherwise be lost.
+            notifyTick(results, this.notify);
+            throw error;
         }
         return results;
     }
