@@ -47,19 +47,27 @@
             <span class="ml-auto flex gap-1 shrink-0">
               <button
                 v-if="g.disableIds.length"
-                class="nav-btn"
+                class="icon-btn text-text-secondary hover:text-text"
                 :disabled="busy"
                 :class="{ 'opacity-50 cursor-not-allowed': busy }"
+                :aria-label="g.anyOn ? `Disable all schedules for ${g.target}` : `Keep all schedules for ${g.target} off`"
+                :title="g.anyOn ? 'Disable all' : 'Keep all off'"
                 data-testid="orphaned-group-disable"
                 @click="disable(g.disableIds)"
-              >{{ g.anyOn ? 'Disable all' : 'Keep all off' }}</button>
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg>
+              </button>
               <button
-                class="nav-btn warning"
+                class="icon-btn text-text-secondary hover:text-error"
                 :disabled="busy"
                 :class="{ 'opacity-50 cursor-not-allowed': busy }"
+                :aria-label="`Delete all schedules for ${g.target}`"
+                title="Delete all"
                 data-testid="orphaned-group-delete"
                 @click="askDelete(g.allIds, `all ${plural(g.items.length)} of ${g.target}`)"
-              >Delete all</button>
+              >
+                <IconTrash :size="14" />
+              </button>
             </span>
           </header>
           <ul class="m-0 p-0 list-none">
@@ -75,19 +83,27 @@
               <span class="ml-auto flex gap-1 shrink-0">
                 <button
                   v-if="canDisable(o)"
-                  class="nav-btn"
+                  class="icon-btn text-text-secondary hover:text-text"
                   :disabled="busy"
                   :class="{ 'opacity-50 cursor-not-allowed': busy }"
+                  :aria-label="o.enabled ? 'Disable' : 'Keep off'"
+                  :title="o.enabled ? 'Disable' : 'Keep off'"
                   data-testid="orphaned-row-disable"
                   @click="disable([o.id])"
-                >{{ o.enabled ? 'Disable' : 'Keep off' }}</button>
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg>
+                </button>
                 <button
-                  class="nav-btn warning"
+                  class="icon-btn text-text-secondary hover:text-error"
                   :disabled="busy"
                   :class="{ 'opacity-50 cursor-not-allowed': busy }"
+                  aria-label="Delete"
+                  title="Delete"
                   data-testid="orphaned-row-delete"
                   @click="askDelete([o.id], `the schedule \u201c${o.name}\u201d`)"
-                >Delete</button>
+                >
+                  <IconTrash :size="14" />
+                </button>
               </span>
             </li>
           </ul>
@@ -125,6 +141,7 @@
 import { computed, ref, watch } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import ConfirmModal from '@/components/ConfirmModal.vue';
+import IconTrash from '@/components/icons/IconTrash.vue';
 import { useScheduleStore } from '@/stores/schedules';
 import { useSettingsStore } from '@/stores/settings';
 import { DISABLED_REASON_TEXT, SCHEDULE_ACTION_LABELS } from '@/types/schedule';

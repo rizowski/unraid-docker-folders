@@ -98,7 +98,7 @@ describe('OrphanedSchedulesNotice', () => {
     await openDetails(wrapper);
 
     const rowButtons = q('[data-testid="orphaned-row-disable"]');
-    expect(rowButtons.map((b) => b.textContent?.trim())).toEqual(['Disable', 'Keep off']);
+    expect(rowButtons.map((b) => b.getAttribute('aria-label'))).toEqual(['Disable', 'Keep off']);
     rowButtons[1].click();
     await flushPromises();
     expect(bulk).toHaveBeenLastCalledWith([{ id: 2, enabled: false, pin: true }]);
@@ -115,7 +115,7 @@ describe('OrphanedSchedulesNotice', () => {
   it('labels the container action Keep all off when none of its schedules is on', async () => {
     const { wrapper } = mountNotice([{ ...orphan(5, 'cache'), enabled: false, disabled_reason: 'container_missing' }]);
     await openDetails(wrapper);
-    expect(q('[data-testid="orphaned-group-disable"]').map((b) => b.textContent?.trim())).toEqual(['Keep all off']);
+    expect(q('[data-testid="orphaned-group-disable"]').map((b) => b.getAttribute('title'))).toEqual(['Keep all off']);
   });
 
   it('disables a schedule without asking', async () => {
