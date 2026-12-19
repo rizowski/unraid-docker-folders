@@ -578,6 +578,7 @@ async function handleContainers(req: any, res: any, params: Record<string, strin
     const container = containers.find((c) => c.id === id);
     if (!container) return json(res, { error: true, message: 'Container not found' }, 404);
 
+    const removeBody: any = action === 'remove' ? await parseBody(req) : {};
     switch (action) {
       case 'start':
       case 'resume':
@@ -597,6 +598,13 @@ async function handleContainers(req: any, res: any, params: Record<string, strin
         // Also remove from any folder
         for (const f of folders) {
           f.containers = f.containers.filter((c: any) => c.container_id !== id);
+        }
+        // Its schedules are switched off, or deleted when asked (#62).
+        for (let i = mockSchedules.length - 1; i >= 0; i--) {
+          const s = mockSchedules[i] as any;
+          if (s.target_type !== 'container' || s.target_id !== container.name) continue;
+          if (removeBody.delete_schedules) mockSchedules.splice(i, 1);
+          else if (s.enabled) { s.enabled = false; s.disabled_reason = 'container_missing'; }
         }
         return json(res, { success: true, message: 'Container removed', container: null });
     }
@@ -1279,6 +1287,9 @@ async function handleSchedules(req: any, res: any, params: Record<string, string
     if (action === 'backups') {
       return json(res, { backups: [] });
     }
+    if (action === 'orphans') {
+      return json(res, { docker_available: true, orphans: [] });
+    }
     if (id) {
       const s = mockSchedules.find(s => s.id === id);
       return s ? json(res, { schedule: s }) : json(res, { error: true, message: 'Not found' }, 404);
@@ -1298,8 +1309,8 @@ async function handleSchedules(req: any, res: any, params: Record<string, string
 
   if (req.method === 'POST') {
     if (action === 'toggle' && id) {
-      const s = mockSchedules.find(s => s.id === id);
-      if (s) s.enabled = !s.enabled;
+      const s = mockSchedules.find(s => s.id === id) as any;
+      if (s) { s.enabled = !s.enabled; s.disabled_reason = null; }
       return json(res, { success: true });
     }
     if (action === 'bulk_toggle') {

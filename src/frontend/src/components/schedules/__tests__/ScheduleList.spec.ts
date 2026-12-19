@@ -161,3 +161,35 @@ describe('ScheduleList Run now', () => {
     wrapper.unmount();
   });
 });
+
+describe('ScheduleList disabled marker (#62)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    document.body.innerHTML = '';
+    const root = document.createElement('div');
+    root.id = APP_ROOT;
+    document.body.appendChild(root);
+  });
+
+  it('marks a schedule switched off because its container is missing', () => {
+    const { wrapper } = mountList(freshRunner(), [makeSchedule({ enabled: false, disabled_reason: 'container_missing' })]);
+    expect(rootQuery('[data-testid="schedule-disabled-reason"]')?.textContent).toContain('Disabled: container missing');
+    wrapper.unmount();
+  });
+
+  it('marks repeated failures and shows the last error', () => {
+    const { wrapper } = mountList(freshRunner(), [
+      makeSchedule({ enabled: false, disabled_reason: 'repeated_failures', last_run_status: 'error', last_run_message: 'boom' }),
+    ]);
+    const text = rootQuery('[data-testid="schedule-disabled-reason"]')?.textContent ?? '';
+    expect(text).toContain('Disabled: failed 3 times');
+    expect(text).toContain('boom');
+    wrapper.unmount();
+  });
+
+  it('shows no marker for a schedule the user switched off', () => {
+    const { wrapper } = mountList(freshRunner(), [makeSchedule({ enabled: false, disabled_reason: null })]);
+    expect(rootQuery('[data-testid="schedule-disabled-reason"]')).toBeNull();
+    wrapper.unmount();
+  });
+});

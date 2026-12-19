@@ -29,6 +29,7 @@ $enableAdopt = ($settings['enable_adopt'] ?? '1') === '1';
 $composeAutoInstall = ($settings['compose_auto_install'] ?? '0') === '1';
 $confirmStackDown = ($settings['confirm_stack_down'] ?? '1') === '1';
 $confirmRecompose = ($settings['confirm_recompose'] ?? '1') === '1';
+$schedulesReenable = ($settings['schedules_reenable_on_return'] ?? '0') === '1';
 $enableSecurityAdvisor = ($settings['enable_security_advisor'] ?? '1') === '1';
 $logRefreshInterval = $settings['log_refresh_interval'] ?? '10';
 $statsRefreshInterval = $settings['stats_refresh_interval'] ?? '2';
@@ -937,6 +938,22 @@ if (file_exists($changelogPath)) {
       <div class="setting-control">
         <input type="checkbox" id="confirm-recompose" <?= $confirmRecompose ? 'checked' : '' ?> onchange="saveSetting('confirm_recompose', this.checked ? '1' : '0')" />
         <span id="save-status-confirm-recompose" class="save-status">Saved</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Schedules -->
+  <div class="settings-section">
+    <h3>Schedules</h3>
+
+    <div class="setting-row">
+      <div class="setting-info">
+        <label for="schedules-reenable-on-return">Turn schedules back on when a container returns</label>
+        <div class="description">Turn a schedule back on when its missing container returns. Off: it stays disabled until you turn it on. <strong>Default: Off</strong></div>
+      </div>
+      <div class="setting-control">
+        <input type="checkbox" id="schedules-reenable-on-return" <?= $schedulesReenable ? 'checked' : '' ?> onchange="saveSetting('schedules_reenable_on_return', this.checked ? '1' : '0')" />
+        <span id="save-status-schedules-reenable-on-return" class="save-status">Saved</span>
       </div>
     </div>
   </div>

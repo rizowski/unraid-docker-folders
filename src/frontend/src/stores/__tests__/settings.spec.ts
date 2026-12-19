@@ -365,3 +365,24 @@ describe('settings store – confirmStackActions', () => {
     expect(store.confirmStackActions.down).toBe(true);
   });
 });
+
+describe('settings store – schedulesReenableOnReturn', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mockApiFetch.mockReset();
+  });
+
+  it('is off by default', () => {
+    expect(useSettingsStore().schedulesReenableOnReturn).toBe(false);
+  });
+
+  it('fetchSettings reads schedules_reenable_on_return', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ settings: { schedules_reenable_on_return: '1' } }),
+    } as Response);
+    const store = useSettingsStore();
+    await store.fetchSettings();
+    expect(store.schedulesReenableOnReturn).toBe(true);
+  });
+});

@@ -6,9 +6,10 @@ import { DOCKER_SOCKET_PATH } from '../containers/docker-client.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
 import { nowSeconds } from '../util/time.js';
-import { notifyScheduleResult, sendUnraidNotification } from './schedule-notifications.js';
+import { notifyTick, sendUnraidNotification } from './schedule-notifications.js';
 import { UPDATE_CHECK_SCHEDULES, UpdatesService } from '../updates/updates.service.js';
 import { computeNextRun } from './cron.js';
+import { ORPHAN_SWEEP_JOB, ScheduleOrphanService } from './schedule-orphans.js';
 import { ScheduleService } from './schedule.service.js';
 
 /**
@@ -16,7 +17,7 @@ import { ScheduleService } from './schedule.service.js';
  * down for a job only when it is named here, so a job added later never makes
  * an older PHP stop, and a job removed here is picked back up by PHP.
  */
-export const RUNNER_JOBS = ['schedules', 'update-checks', 'container-watch'] as const;
+export const RUNNER_JOBS = ['schedules', 'update-checks', 'container-watch', ORPHAN_SWEEP_JOB] as const;
 
 /**
  * The once-a-minute schedule runner, for GraphQL mode. Ported from
@@ -93,7 +94,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         private readonly db: DatabaseService,
         private readonly events: EventBusService,
         private readonly updates: UpdatesService,
-        private readonly watch: ContainerWatchService
+        private readonly watch: ContainerWatchService,
+        private readonly orphans: ScheduleOrphanService
     ) {}
 
     onModuleInit(): void {
@@ -149,6 +151,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         // minutes: the watch has its own guard.
         void this.watch.run(now);
 
+        // Removes schedules whose container has been gone for good (#62).
+        // Its own guard and interval, and apart from the schedule pass.
+        void this.orphans.sweep(now).catch((error: unknown) =>
+            this.logger.error(`Orphan sweep failed: ${String(error)}`)
+        );
+
         if (this.running) return;
 
         this.running = true;
@@ -157,13 +165,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             if (results.length > 0) this.events.publish('schedules', 'executed');
 
             // Automatic runs happen with nobody watching, so a failure or a
-            // skip is reported. A manual "Run now" shows its result in the
-            // UI, and a detached `update` run's 'started' placeholder is
-            // covered again when it finishes, from inside ScheduleService
-            // itself — see `notifyScheduleResult`.
-            for (const result of results) {
-                notifyScheduleResult(result);
-            }
+            // skip is reported, one notice per kind for the whole tick:
+            // Unraid keeps one notice file per second and event, so one per
+            // schedule would lose all but one. A detached `update` run's
+            // 'started' placeholder is reported when it finishes, from
+            // ScheduleService itself.
+            notifyTick(results);
         } catch (error) {
             this.logger.error(`Schedule runner failed: ${String(error)}`);
             sendUnraidNotification(
