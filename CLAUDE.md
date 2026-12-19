@@ -648,7 +648,8 @@ Rules that are easy to break:
   runs with variables such as `PORT=/var/run/unraid-api.sock`, and compose lets
   the shell environment beat `.env` files and `${VAR:-default}`. The plugin's
   compose runner passes an allowlist (`src/compose/child-env.ts`), as php-fpm's
-  cleared environment does for PHP.
+  cleared environment does for PHP. It sets `PWD` to the stack folder, because
+  stacks use `${PWD}` in bind mounts and PHP's `cd <dir> &&` shell sets it.
 - **Every plugin GraphQL type name starts with `DockerFolders`.** A name the
   Unraid API already uses fails the whole schema, and GraphQL goes offline for
   the entire server. A new root field must carry `DockerFolders` in its name

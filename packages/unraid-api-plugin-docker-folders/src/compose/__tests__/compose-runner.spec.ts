@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { composeChildEnv } from '../child-env.js';
 import { createComposeRunner, type ComposeStreamEvent } from '../compose-runner.js';
 
 /**
@@ -155,6 +156,16 @@ describe('child environment', () => {
         expect(env.PATH).toBe(process.env.PATH);
     });
 
+    // Stacks write `${PWD}/data:/data`. PHP's `cd <dir> && docker compose`
+    // shell sets PWD; Node's cwd option does not, and compose then reads
+    // `${PWD}` as empty and mounts `/data`.
+    it('sets PWD to the stack directory, as the PHP shell does', async () => {
+        const dir = realpathSync(tmpdir());
+        const result = await nodeRunner().exec(printEnv, { cwd: dir });
+        const env = JSON.parse(result.stdout) as Record<string, string>;
+        expect(env.PWD).toBe(dir);
+    });
+
     it('execStreaming does not pass the API environment (PORT) but keeps PATH', async () => {
         process.env.PORT = '/var/run/unraid-api.sock';
         const events = await new Promise<ComposeStreamEvent[]>((resolve, reject) => {
@@ -169,5 +180,32 @@ describe('child environment', () => {
         const env = JSON.parse((line as { line: string }).line) as Record<string, string>;
         expect(env.PORT).toBeUndefined();
         expect(env.PATH).toBe(process.env.PATH);
+    });
+});
+
+describe('composeChildEnv', () => {
+    it('keeps only the allowlisted variables', () => {
+        const env = composeChildEnv('/stack', {
+            PATH: '/bin',
+            HOME: '/root',
+            DOCKER_HOST: 'tcp://h:2376',
+            DOCKER_TLS_VERIFY: '1',
+            DOCKER_CERT_PATH: '/certs',
+            PORT: '/var/run/unraid-api.sock',
+            name: 'unraid-api',
+            COMPOSE_PROJECT_NAME: 'other',
+        });
+        expect(env).toEqual({
+            PWD: '/stack',
+            PATH: '/bin',
+            HOME: '/root',
+            DOCKER_HOST: 'tcp://h:2376',
+            DOCKER_TLS_VERIFY: '1',
+            DOCKER_CERT_PATH: '/certs',
+        });
+    });
+
+    it('ignores an inherited PWD and uses the process directory when no cwd is given', () => {
+        expect(composeChildEnv(undefined, { PWD: '/somewhere/else' }).PWD).toBe(process.cwd());
     });
 });

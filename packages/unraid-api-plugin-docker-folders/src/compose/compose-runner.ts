@@ -136,7 +136,7 @@ class RealComposeRunner implements ComposeRunner {
                 args,
                 {
                     cwd: options.cwd,
-                    env: composeChildEnv(),
+                    env: composeChildEnv(options.cwd),
                     timeout: timeoutMs,
                     maxBuffer: MAX_BUFFER_BYTES,
                     killSignal: 'SIGTERM',
@@ -177,7 +177,7 @@ class RealComposeRunner implements ComposeRunner {
         const binary = this.binary;
 
         return new Observable<ComposeStreamEvent>((subscriber) => {
-            const child = spawn(binary, args, { cwd: options.cwd, env: composeChildEnv(), shell: false });
+            const child = spawn(binary, args, { cwd: options.cwd, env: composeChildEnv(options.cwd), shell: false });
 
             let settled = false;
             let timedOut = false;
