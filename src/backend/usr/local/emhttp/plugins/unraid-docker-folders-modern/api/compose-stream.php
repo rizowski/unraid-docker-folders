@@ -109,11 +109,7 @@ try {
       'project' => $project,
     ]);
   } else {
-    // A failed preflight already wrote compose's whole text to the log. The
-    // message carries its first line too, for a view with no log (batch update).
-    $err = !empty($result['preflight'])
-      ? 'the compose file did not pass its check: ' . trim(strtok(trim($result['output']), "\n"))
-      : ($result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?')));
+    $err = $result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?'));
     $payload = [
       'message' => $isPull
         ? "Failed to pull images for {$project}: {$err}"

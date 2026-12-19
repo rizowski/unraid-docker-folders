@@ -118,9 +118,8 @@ final class ComposePreflightTest extends TestCase
             $result = $this->manager->$method('web');
 
             $this->assertFalse($result['success'], $method);
-            $this->assertTrue($result['preflight']);
-            $this->assertSame('invalid_port', $result['explanation']['code']);
-            $this->assertStringContainsString('no port specified', $result['error']);
+            $this->assertStringStartsWith('the compose file did not pass its check: no port specified', $result['error'], $method);
+            $this->assertStringContainsString('no port specified', $result['output']);
         }
         foreach ($this->calls() as $call) {
             $this->assertStringEndsWith('config --quiet', $call, 'only the check may run');
@@ -152,7 +151,7 @@ final class ComposePreflightTest extends TestCase
     }
 
     #[Test]
-    public function aFailedPullIsExplainedFromItsOutput(): void
+    public function aFailedStreamedPullIsExplainedFromItsOutput(): void
     {
         // The check passes, then the real command fails.
         file_put_contents(
@@ -161,7 +160,7 @@ final class ComposePreflightTest extends TestCase
             . "echo 'pull access denied for acme/app, repository does not exist'; exit 1\n"
         );
 
-        $result = $this->manager->stackPull('web');
+        $result = $this->manager->stackPullStreaming('web', function () {}, function () {});
 
         $this->assertFalse($result['success']);
         $this->assertSame('image_access_denied', $result['explanation']['code']);
@@ -176,7 +175,7 @@ final class ComposePreflightTest extends TestCase
         file_put_contents($this->root . '/stack/compose.yaml', "services:\n  a:\n    ports: ['\${PATH}']\n");
         touch($this->root . '/FAIL_CONFIG');
 
-        $result = $this->manager->stackPull('web');
+        $result = $this->manager->stackPullStreaming('web', function () {}, function () {});
 
         $this->assertSame('invalid_port', $result['explanation']['code']);
         $this->assertSame(['PATH'], $result['explanation']['env_vars']);

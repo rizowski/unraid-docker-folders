@@ -921,7 +921,7 @@ describe('ComposeService', () => {
             await service.stackPull('demo');
 
             expect(fake.calls).toHaveLength(2);
-            expect(fake.calls[0].args).toEqual([...prefix(workingDir), 'config', '--quiet'].map((a, i) => (i === 0 ? 'compose' : a)));
+            expect(fake.calls[0].args).toEqual([...prefix(workingDir), 'config', '--quiet']);
             expect(fake.calls[1].args).toEqual([...prefix(workingDir), 'pull']);
             expect(fake.calls[0].options?.cwd).toBe(workingDir);
             expect(fake.calls[1].options?.cwd).toBe(workingDir);

@@ -739,54 +739,30 @@ export class ComposeService {
     }
 
     /**
-     * The file compose reads for a stack, for listing the variables it uses. A
-     * relative path or none at all resolves in working_dir, as compose does.
-     */
-    private composeFileOf(projectName: string): string | null {
-        const { stack } = this.stackArgs(projectName);
-        return stack ? composeFiles.resolveComposeFilePath(stack) : null;
-    }
-
-    private explainFailure(projectName: string, text: string): ComposeErrorExplanation | null {
-        return explainComposeError(text, this.composeFileOf(projectName));
-    }
-
-    /**
      * Check the stack's compose file with `docker compose config --quiet`
      * before an action that changes things. Same argv prefix, cwd and
      * environment as the real command, so the check matches it.
      *
-     * @returns null when the file resolves, else the failure text and its explanation.
+     * @returns null when the file resolves, else a failed result: `output`
+     * holds compose's whole text, `error` its first line.
      */
-    private async preflight(
-        projectName: string
-    ): Promise<{ text: string; exitCode: number | null; timedOut: boolean; explanation: ComposeErrorExplanation | null } | null> {
+    private async preflight(projectName: string): Promise<DockerFoldersComposeActionResult | null> {
         const { args, stack } = this.stackArgs(projectName);
+        const timeoutMs = 30_000;
         const result = await this.runner.exec(['compose', ...args, 'config', '--quiet'], {
             cwd: this.cwdFor(stack),
-            timeoutMs: 30_000,
+            timeoutMs,
         });
         if (result.success) return null;
 
-        const text = result.timedOut
-            ? 'Command timed out after 30 seconds. It may still be running.'
-            : mergeOutput(result).trim() || 'The compose file could not be resolved.';
-        return {
-            text,
-            exitCode: result.timedOut ? -1 : result.exitCode,
-            timedOut: result.timedOut,
-            explanation: this.explainFailure(projectName, text),
-        };
-    }
-
-    private async preflightResult(projectName: string): Promise<DockerFoldersComposeActionResult | null> {
-        const blocked = await this.preflight(projectName);
-        if (blocked === null) return null;
-        return { success: false, output: blocked.text, error: blocked.text, exitCode: blocked.exitCode };
+        const failed = this.toActionResult(result, timeoutMs);
+        const text = (result.timedOut ? failed.error : failed.output?.trim()) || 'The compose file could not be resolved.';
+        // The batch update view shows only `error`, with no log.
+        return { ...failed, output: text, error: `the compose file did not pass its check: ${firstLine(text)}` };
     }
 
     async stackUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
-        const blocked = await this.preflightResult(projectName);
+        const blocked = await this.preflight(projectName);
         if (blocked) return blocked;
         return this.runUp(projectName, forceRecreate);
     }
@@ -821,7 +797,7 @@ export class ComposeService {
     /** `ComposeManager::stackRestart`: down, then (only if down succeeded) up, outputs joined with "\n". */
     async stackRestart(projectName: string): Promise<DockerFoldersComposeActionResult> {
         // Check before down, so a broken file never leaves the stack torn down.
-        const blocked = await this.preflightResult(projectName);
+        const blocked = await this.preflight(projectName);
         if (blocked) return blocked;
 
         const downResult = await this.stackDown(projectName);
@@ -833,7 +809,7 @@ export class ComposeService {
     }
 
     async stackPull(projectName: string): Promise<DockerFoldersComposeActionResult> {
-        const blocked = await this.preflightResult(projectName);
+        const blocked = await this.preflight(projectName);
         if (blocked) return blocked;
 
         const { args, stack } = this.stackArgs(projectName);
@@ -1167,7 +1143,7 @@ export class ComposeService {
                 subscriber.next({
                     type: 'error',
                     message: `Failed to start ${projectName}: ${describeFailure(upResult)}`,
-                    ...this.explanationOf(projectName, upResult.tail),
+                    ...this.explanationOf(projectName, upResult.tail.join('\n')),
                 });
             }
         } catch (error) {
@@ -1207,7 +1183,7 @@ export class ComposeService {
                 subscriber.next({
                     type: 'error',
                     message: `Failed to pull images for ${projectName}: ${describeFailure(pullResult)}`,
-                    ...this.explanationOf(projectName, pullResult.tail),
+                    ...this.explanationOf(projectName, pullResult.tail.join('\n')),
                 });
             }
         } catch (error) {
@@ -1235,19 +1211,26 @@ export class ComposeService {
         const blocked = await this.preflight(projectName);
         if (blocked === null) return false;
 
-        for (const line of blocked.text.split('\n')) {
+        const text = blocked.output ?? '';
+        for (const line of text.split('\n')) {
             if (line.trim() !== '') subscriber.next({ type: 'log', stream: 'err', line: line.replace(/\r$/, '') });
         }
         subscriber.next({
             type: 'error',
-            message: `${failurePrefix} ${projectName}: the compose file did not pass its check: ${firstLine(blocked.text)}`,
-            ...(blocked.explanation ? { explanation: blocked.explanation } : {}),
+            message: `${failurePrefix} ${projectName}: ${blocked.error}`,
+            ...this.explanationOf(projectName, text),
         });
         return true;
     }
 
-    private explanationOf(projectName: string, tail: string[]): { explanation?: ComposeErrorExplanation } {
-        const explanation = this.explainFailure(projectName, tail.join('\n'));
+    /**
+     * `{explanation}` when `text` names a known compose failure, else `{}`.
+     * The variable list reads the file compose reads: a relative path or none
+     * at all resolves in working_dir.
+     */
+    private explanationOf(projectName: string, text: string): { explanation?: ComposeErrorExplanation } {
+        const { stack } = this.stackArgs(projectName);
+        const explanation = explainComposeError(text, stack ? composeFiles.resolveComposeFilePath(stack) : null);
         return explanation ? { explanation } : {};
     }
 

@@ -50,7 +50,7 @@
               </p>
               <p class="m-0 text-xs text-text-secondary">{{ explanation.hint }}</p>
               <p v-if="explanation.env_vars.length" class="m-0 text-xs text-text-secondary">
-                Variables this file uses that are already set in the environment compose runs in:
+                {{ ENV_VARS_LABEL }}:
                 <span class="font-mono text-text">{{ explanation.env_vars.join(', ') }}</span>
               </p>
               <p class="m-0 text-xs text-text-secondary">The original message is in the log above.</p>
@@ -76,7 +76,7 @@ import { useBackend } from '@/backends';
 import { useParentModal } from '@/composables/useParentModal';
 import BaseModal from '@/components/BaseModal.vue';
 import type { ComposeErrorExplanation } from '@/types/compose';
-import { explanationLines } from '@/utils/composeExplanation';
+import { ENV_VARS_LABEL, explanationLines } from '@/utils/composeExplanation';
 
 type ComposeProgressMode = 'up' | 'pull';
 
@@ -240,13 +240,14 @@ function handleSSEEvent(event: string, data: any) {
     case 'error':
       errorMessage.value = data.message || 'Failed';
       if (data.explanation && typeof data.explanation.summary === 'string') {
-        explanation.value = {
+        const e: ComposeErrorExplanation = {
           ...data.explanation,
           env_vars: Array.isArray(data.explanation.env_vars) ? data.explanation.env_vars : [],
         };
+        explanation.value = e;
         // The Unraid-side modal shows only a status and a log, so the
         // explanation goes into the log there.
-        if (inIframe) for (const line of explanationLines(explanation.value!)) appendLine(line);
+        if (inIframe) for (const line of explanationLines(e)) appendLine(line);
       }
       statusMessage.value = 'Error';
       patchStatus();

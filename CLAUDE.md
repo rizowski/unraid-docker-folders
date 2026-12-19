@@ -866,10 +866,14 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
 - Compose preflight and error help: `up`, `pull` and `restart` (REST and
   stream, both backends) first run `docker compose config --quiet` with the
   same files, project name, env file, cwd and environment as the real command
-  (`ComposeManager::preflight()`, `ComposeService.preflight()`). A failure stops
-  the action, writes compose's text to the log, and the stream's `error` event
+  (`ComposeManager::preflight()`, `ComposeService.preflight()`). Restart runs
+  it once, before `down`. A failure stops the action. Its result has
+  compose's whole text in `output` and its first line in `error`, which the
+  stream's `error` message repeats for the batch update view, which has no
+  log. The stream also writes the text to the log, and its `error` event
   carries `explanation` (`{code, summary, hint, subject, service, env_vars}`)
-  from a table of known failures; the REST result carries it in PHP only.
+  from a table of known failures, for a failed check or a failed real
+  command. REST results carry no explanation in either backend.
   `env_vars` lists names, never values, of the `${VAR}`s the file uses that the
   environment already sets. The tables live in
   `classes/ComposeErrorExplainer.php` and `compose/compose-errors.ts` and must
