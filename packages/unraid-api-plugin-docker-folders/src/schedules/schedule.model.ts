@@ -149,6 +149,14 @@ export class DockerFoldersScheduleToggle {
     @Field(() => Boolean)
     @IsBoolean()
     enabled!: boolean;
+
+    @Field(() => Boolean, {
+        nullable: true,
+        description: 'Clears what the plugin switched off even when enabled does not change.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    pin?: boolean;
 }
 
 /** What the backup form needs to offer Postgres mode. Never carries a password. */

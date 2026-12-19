@@ -92,6 +92,34 @@ describe('OrphanedSchedulesNotice', () => {
     expect(q('[data-testid="orphaned-group-disable"]')).toHaveLength(1);
   });
 
+  it('offers Keep off for a schedule the plugin switched off when the container may return', async () => {
+    useSettingsStore().schedulesReenableOnReturn = true;
+    const { wrapper, store } = mountNotice(sample());
+    const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
+    await openDetails(wrapper);
+
+    const rowButtons = q('[data-testid="orphaned-row-disable"]');
+    expect(rowButtons.map((b) => b.textContent?.trim())).toEqual(['Disable', 'Keep off']);
+    rowButtons[1].click();
+    await flushPromises();
+    expect(bulk).toHaveBeenLastCalledWith([{ id: 2, enabled: false, pin: true }]);
+
+    // db's Disable all covers the schedule that is on and the one off until return.
+    q('[data-testid="orphaned-group-disable"]')[0].click();
+    await flushPromises();
+    expect(bulk).toHaveBeenLastCalledWith([
+      { id: 1, enabled: false, pin: true },
+      { id: 2, enabled: false, pin: true },
+    ]);
+  });
+
+  it('labels the container action Keep all off when none of its schedules is on', async () => {
+    useSettingsStore().schedulesReenableOnReturn = true;
+    const { wrapper } = mountNotice([{ ...orphan(5, 'cache'), enabled: false, disabled_reason: 'container_missing' }]);
+    await openDetails(wrapper);
+    expect(q('[data-testid="orphaned-group-disable"]').map((b) => b.textContent?.trim())).toEqual(['Keep all off']);
+  });
+
   it('disables one schedule and a whole container without asking', async () => {
     const { wrapper, store } = mountNotice(sample());
     const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
@@ -99,11 +127,11 @@ describe('OrphanedSchedulesNotice', () => {
 
     q('[data-testid="orphaned-row-disable"]')[0].click();
     await flushPromises();
-    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false }]);
+    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false, pin: true }]);
 
     q('[data-testid="orphaned-group-disable"]')[0].click();
     await flushPromises();
-    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false }]);
+    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false, pin: true }]);
   });
 
   it('asks before deleting a row, then deletes only that id', async () => {

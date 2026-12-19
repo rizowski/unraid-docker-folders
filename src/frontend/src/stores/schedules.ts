@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { OrphanedSchedule, Schedule, ScheduleHistoryEntry, BackupEntry, ScheduleRunnerState } from '@/types/schedule';
+import type { OrphanedSchedule, Schedule, ScheduleHistoryEntry, BackupEntry, ScheduleRunnerState, ScheduleToggle } from '@/types/schedule';
 import { useBackend } from '@/backends';
 
 const FETCH_DEBOUNCE_MS = 500;
@@ -133,7 +133,7 @@ export const useScheduleStore = defineStore('schedules', () => {
    * locally and refetches on success, so there is nothing to roll back.
    */
   async function bulkSetEnabled(
-    updates: { id: number; enabled: boolean }[],
+    updates: ScheduleToggle[],
   ): Promise<{ success: boolean; error?: string }> {
     if (updates.length === 0) return { success: true };
 

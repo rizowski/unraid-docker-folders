@@ -31,6 +31,7 @@ import type {
   Schedule,
   ScheduleHistoryEntry,
   ScheduleRunnerState,
+  ScheduleToggle,
   OrphanedSchedule,
 } from '@/types/schedule';
 import type {
@@ -202,7 +203,8 @@ export interface Backend {
     update(id: number, body: Partial<Schedule>): Promise<BackendResult<ErrorBody>>;
     remove(id: number): Promise<BackendResult<ErrorBody>>;
     toggle(id: number, body: { enabled: boolean }): Promise<BackendResult<ErrorBody>>;
-    bulkToggle(body: { updates: { id: number; enabled: boolean }[] }): Promise<BackendResult<ErrorBody>>;
+    /** `pin` clears what the plugin switched off even when `enabled` does not change. */
+    bulkToggle(body: { updates: ScheduleToggle[] }): Promise<BackendResult<ErrorBody>>;
     bulkDelete(body: { ids: number[] }): Promise<BackendResult<ErrorBody>>;
     /** `docker_available` false means Docker did not answer, and no schedule is reported. */
     orphans(): Promise<BackendResult<{ docker_available?: boolean; orphans?: OrphanedSchedule[] }>>;

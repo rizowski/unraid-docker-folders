@@ -261,6 +261,20 @@ final class ScheduleRunSafetyTest extends TestCase
         $this->assertNull($this->row($id)['disabled_reason']);
     }
 
+    #[Test]
+    public function aPinnedBulkDisableClearsTheMissingMarkOfAScheduleAlreadyOff(): void
+    {
+        $id = $this->schedule('test-app', ['enabled' => 0, 'disabled_reason' => 'container_missing']);
+        $other = $this->schedule('test-app', ['enabled' => 0, 'disabled_reason' => 'container_missing']);
+        (new ScheduleManager())->bulkSetEnabled([
+            ['id' => $id, 'enabled' => false, 'pin' => true],
+            ['id' => $other, 'enabled' => false],
+        ]);
+        $this->assertSame(0, (int) $this->row($id)['enabled']);
+        $this->assertNull($this->row($id)['disabled_reason']);
+        $this->assertSame('container_missing', $this->row($other)['disabled_reason']);
+    }
+
     // ---- one notice per kind per runner tick ----
 
     /** A due schedule: next_run_at just passed, so the runner runs it rather than skipping it as late. */

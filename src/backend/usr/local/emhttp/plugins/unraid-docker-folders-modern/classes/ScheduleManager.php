@@ -352,11 +352,13 @@ class ScheduleManager
    * schedule to its next slot. Every switch starts the failure streak again.
    * A real change also clears what the plugin switched off (#62). Setting the
    * value a schedule already has keeps that, so a bulk "disable" over a
-   * schedule off for a missing container keeps the mark.
+   * schedule off for a missing container keeps the mark. $pin clears it
+   * anyway: the orphaned schedules popup sends it when the user keeps a
+   * schedule off, so a returning container does not turn it back on.
    *
    * @param array|false $schedule enabled and cron_expression, or false
    */
-  private static function enabledUpdate($schedule, $enabled, $now)
+  private static function enabledUpdate($schedule, $enabled, $now, $pin = false)
   {
     $update = ['enabled' => $enabled ? 1 : 0, 'updated_at' => $now];
     if (!$schedule) {
@@ -366,7 +368,7 @@ class ScheduleManager
       $update['next_run_at'] = self::computeNextRun($schedule['cron_expression'], $now);
     }
     $update['consecutive_failures'] = 0;
-    if ((int) $schedule['enabled'] !== $update['enabled']) {
+    if ($pin || (int) $schedule['enabled'] !== $update['enabled']) {
       $update['disabled_reason'] = null;
     }
     return $update;
@@ -375,7 +377,9 @@ class ScheduleManager
   /**
    * Apply enabled/disabled to many schedules in one transaction.
    *
-   * $updates is a list of ['id' => int, 'enabled' => bool]. Rows may move in
+   * $updates is a list of ['id' => int, 'enabled' => bool, 'pin' => bool?].
+   * `pin` clears what the plugin switched off even when `enabled` does not
+   * change (see enabledUpdate). Rows may move in
    * either direction in the same call, which is why this takes a per-row value
    * rather than one flag for the whole set.
    *
@@ -407,7 +411,8 @@ class ScheduleManager
           continue;
         }
 
-        $this->db->update('schedules', self::enabledUpdate($schedule, $enabled, $now), 'id = ?', [$id]);
+        $pin = !empty($entry['pin']);
+        $this->db->update('schedules', self::enabledUpdate($schedule, $enabled, $now, $pin), 'id = ?', [$id]);
         $changed++;
       }
       $this->db->commit();

@@ -203,6 +203,19 @@ describe('schedule run safety', () => {
         expect(row(id)).toMatchObject({ enabled: 1, disabled_reason: null, consecutive_failures: 0 });
     });
 
+    it('clears the missing mark of a schedule already off when the bulk entry is pinned', () => {
+        const id = create();
+        const other = create();
+        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'container_missing' WHERE id = ?", id);
+        patch("UPDATE schedules SET enabled = 0, disabled_reason = 'container_missing' WHERE id = ?", other);
+        service.bulkSetEnabled([
+            { id, enabled: false, pin: true },
+            { id: other, enabled: false },
+        ]);
+        expect(row(id)).toMatchObject({ enabled: 0, disabled_reason: null });
+        expect(row(other)).toMatchObject({ enabled: 0, disabled_reason: 'container_missing' });
+    });
+
     describe('one notice per kind per runner tick', () => {
         const createNamed = (name: string, failures = 0) => {
             const id = service.create({

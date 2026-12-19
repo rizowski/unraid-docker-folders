@@ -17,7 +17,7 @@
           : ' and stays off until you turn it back on.'
       }}
     </span>
-    <button class="nav-btn shrink-0" data-testid="orphaned-schedules-details" @click="open = true">Details</button>
+    <button class="nav-btn shrink-0" data-testid="orphaned-schedules-details" @click="openDetails">Details</button>
   </div>
 
   <BaseModal :is-open="open" max-width="560px" @close="close">
@@ -46,12 +46,12 @@
             <span class="text-xs text-text-secondary shrink-0">{{ g.items.length }} {{ g.items.length === 1 ? 'schedule' : 'schedules' }}</span>
             <span class="ml-auto flex gap-1 shrink-0">
               <button
-                v-if="g.items.some((o) => o.enabled)"
+                v-if="g.items.some(canDisable)"
                 class="nav-btn"
                 :disabled="busy"
                 data-testid="orphaned-group-disable"
-                @click="disable(g.items.filter((o) => o.enabled).map((o) => o.id))"
-              >Disable all</button>
+                @click="disable(g.items.filter(canDisable).map((o) => o.id))"
+              >{{ g.items.some((o) => o.enabled) ? 'Disable all' : 'Keep all off' }}</button>
               <button
                 class="nav-btn warning"
                 :disabled="busy"
@@ -72,12 +72,12 @@
               <span class="shrink-0" :class="o.enabled ? 'text-success' : 'text-text-secondary'" data-testid="orphaned-row-state">{{ stateLabel(o) }}</span>
               <span class="ml-auto flex gap-1 shrink-0">
                 <button
-                  v-if="o.enabled"
+                  v-if="canDisable(o)"
                   class="nav-btn"
                   :disabled="busy"
                   data-testid="orphaned-row-disable"
                   @click="disable([o.id])"
-                >Disable</button>
+                >{{ o.enabled ? 'Disable' : 'Keep off' }}</button>
                 <button
                   class="nav-btn warning"
                   :disabled="busy"
@@ -151,6 +151,19 @@ function stateLabel(o: OrphanedSchedule): string {
   return 'Off';
 }
 
+/**
+ * On, or off only until its container returns (the re-enable setting is on
+ * and the plugin switched it off). Disabling the second kind pins it off.
+ */
+function canDisable(o: OrphanedSchedule): boolean {
+  return o.enabled || (settingsStore.schedulesReenableOnReturn && o.disabled_reason === 'container_missing');
+}
+
+function openDetails() {
+  failure.value = null;
+  open.value = true;
+}
+
 function close() {
   open.value = false;
   failure.value = null;
@@ -167,7 +180,12 @@ async function run(action: () => Promise<{ success: boolean; error?: string }>, 
 }
 
 function disable(ids: number[]) {
-  return run(() => scheduleStore.bulkSetEnabled(ids.map((id) => ({ id, enabled: false }))), 'Could not disable the schedules');
+  // `pin` clears the plugin's own mark, so the schedule stays off when its
+  // container returns.
+  return run(
+    () => scheduleStore.bulkSetEnabled(ids.map((id) => ({ id, enabled: false, pin: true }))),
+    'Could not disable the schedules',
+  );
 }
 
 function askDelete(ids: number[], what: string) {

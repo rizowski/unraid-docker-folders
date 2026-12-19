@@ -162,7 +162,7 @@ function handlePost()
     return;
   }
 
-  // Apply many enable/disable changes at once. Body: { updates: [{ id, enabled }] }.
+  // Apply many enable/disable changes at once. Body: { updates: [{ id, enabled, pin? }] }.
   // Takes a per-row value because the UI stages changes in both directions and
   // commits them together.
   if ($action === 'bulk_toggle') {

@@ -190,6 +190,17 @@ export const CRON_PRESETS: Record<CronPreset, { label: string; expression: strin
 };
 
 /**
+ * One row of a bulk enable/disable. `pin` clears what the plugin switched
+ * off (`disabled_reason`) even when `enabled` does not change, so a schedule
+ * the user keeps off stays off when its container returns (#62).
+ */
+export interface ScheduleToggle {
+  id: number;
+  enabled: boolean;
+  pin?: boolean;
+}
+
+/**
  * A container schedule whose container Docker no longer lists. Stopped
  * containers are listed, so they never appear here, and neither do stack
  * schedules.

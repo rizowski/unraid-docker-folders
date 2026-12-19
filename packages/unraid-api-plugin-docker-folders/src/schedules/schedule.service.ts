@@ -359,15 +359,19 @@ export class ScheduleService {
         return true;
     }
 
-    /** Rows may move in either direction in one call. Unknown ids are skipped. */
-    bulkSetEnabled(updates: { id: number; enabled: boolean }[]): number {
+    /**
+     * Rows may move in either direction in one call. Unknown ids are skipped.
+     * `pin` clears what the plugin switched off even when `enabled` does not
+     * change, as `ScheduleManager::bulkSetEnabled` does.
+     */
+    bulkSetEnabled(updates: { id: number; enabled: boolean; pin?: boolean | null }[]): number {
         const changed = this.db.write((db) => {
             const now = nowSeconds();
             let count = 0;
             for (const entry of updates) {
                 const id = Math.trunc(Number(entry.id));
                 if (!id) continue;
-                if (setEnabled(db, id, Boolean(entry.enabled), now)) count += 1;
+                if (setEnabled(db, id, Boolean(entry.enabled), now, Boolean(entry.pin))) count += 1;
             }
             return count;
         });
@@ -699,7 +703,7 @@ function readRow(db: DatabaseSync, id: number): ScheduleRow | null {
 }
 
 /** Answers whether the row existed. Enabling moves next_run_at forward. */
-function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number): boolean {
+function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number, pin = false): boolean {
     const row = db.prepare('SELECT cron_expression FROM schedules WHERE id = ?').get(id) as
         | { cron_expression: string }
         | undefined;
@@ -707,16 +711,17 @@ function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number)
 
     // Every switch starts the failure streak again. A real change also
     // clears what the plugin switched off (#62); setting the value a schedule
-    // already has keeps that, as `ScheduleManager::enabledUpdate` does.
+    // already has keeps that, as `ScheduleManager::enabledUpdate` does,
+    // unless `pin` asks to clear it anyway.
     // Switching on moves the schedule to its next slot.
     const value = enabled ? 1 : 0;
     db.prepare(
         `UPDATE schedules SET
-            disabled_reason = CASE WHEN enabled != ? THEN NULL ELSE disabled_reason END,
+            disabled_reason = CASE WHEN ? OR enabled != ? THEN NULL ELSE disabled_reason END,
             consecutive_failures = 0,
             enabled = ?, updated_at = ?, next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
          WHERE id = ?`
-    ).run(value, value, now, value, computeNextRun(row.cron_expression, now), id);
+    ).run(pin ? 1 : 0, value, value, now, value, computeNextRun(row.cron_expression, now), id);
     return true;
 }
 
