@@ -339,7 +339,9 @@ describe('ComposeService', () => {
 
         it('stackRestart uses a 600s timeout on both its down and up calls', async () => {
             await service.stackRestart('demo');
-            const [downCall, upCall] = fake.calls.slice(-2);
+            // The compose file check runs before each of them.
+            const downCall = fake.calls.find((c) => c.args.includes('down'))!;
+            const upCall = fake.calls.find((c) => c.args.includes('up'))!;
             expect(downCall.options?.timeoutMs).toBe(600_000);
             expect(upCall.options?.timeoutMs).toBe(600_000);
         });
@@ -829,6 +831,7 @@ describe('ComposeService', () => {
             const events = await collect(service.streamStackUp('demo', false));
             expect(events).toEqual([
                 { type: 'status', message: 'Starting demo...' },
+                { type: 'phase', phase: 'checking', message: 'Checking the compose file...' },
                 { type: 'phase', phase: 'pulling', message: 'Pulling images...' },
                 { type: 'log', stream: 'out', line: 'pulling redis' },
                 { type: 'phase', phase: 'starting', message: 'Starting containers...' },
@@ -847,8 +850,8 @@ describe('ComposeService', () => {
             );
 
             const events = await collect(service.streamStackUp('demo', false));
-            expect(events.map((e) => e.type)).toEqual(['status', 'phase', 'phase', 'phase', 'complete', 'done']);
-            expect(events[2]).toEqual({
+            expect(events.map((e) => e.type)).toEqual(['status', 'phase', 'phase', 'phase', 'phase', 'complete', 'done']);
+            expect(events[3]).toEqual({
                 type: 'phase',
                 phase: 'pull_warning',
                 message: 'Pull finished with warnings, continuing...',
@@ -877,11 +880,91 @@ describe('ComposeService', () => {
             const events = await collect(service.streamStackPull('demo'));
             expect(events).toEqual([
                 { type: 'status', message: 'Pulling images for demo...' },
+                { type: 'phase', phase: 'checking', message: 'Checking the compose file...' },
                 { type: 'phase', phase: 'pulling', message: 'Pulling images...' },
                 { type: 'log', stream: 'out', line: 'pulling' },
                 { type: 'complete', message: 'Images for demo pulled successfully', project: 'demo' },
                 { type: 'done', finished: true },
             ]);
+        });
+    });
+
+    describe('compose file check before a change', () => {
+        let workingDir: string;
+        const prefix = (dir: string) => [
+            'compose',
+            '-p',
+            'demo',
+            '-f',
+            join(dir, 'docker-compose.yml'),
+            '--env-file',
+            join(dir, '.env'),
+        ];
+        const failCheck = (text: string) =>
+            fake.setExec((args) =>
+                args.includes('config') ? { ...ok(), success: false, exitCode: 1, stderr: text } : ok()
+            );
+
+        beforeEach(() => {
+            workingDir = mkdtempSync(join(tmpdir(), 'compose-preflight-'));
+            insertStack({
+                project_name: 'demo',
+                working_dir: workingDir,
+                compose_file: join(workingDir, 'docker-compose.yml'),
+                env_file: join(workingDir, '.env'),
+            });
+        });
+
+        afterEach(() => rmSync(workingDir, { recursive: true, force: true }));
+
+        it('runs `config --quiet` first with the same argv prefix and cwd as the real command', async () => {
+            await service.stackPull('demo');
+
+            expect(fake.calls).toHaveLength(2);
+            expect(fake.calls[0].args).toEqual([...prefix(workingDir), 'config', '--quiet'].map((a, i) => (i === 0 ? 'compose' : a)));
+            expect(fake.calls[1].args).toEqual([...prefix(workingDir), 'pull']);
+            expect(fake.calls[0].options?.cwd).toBe(workingDir);
+            expect(fake.calls[1].options?.cwd).toBe(workingDir);
+        });
+
+        it('stops stackUp, stackPull and stackRestart before the real command when the check fails', async () => {
+            failCheck('no port specified: 1.2.3.4:/x.sock:/x.sock<empty>');
+
+            for (const run of [() => service.stackUp('demo'), () => service.stackPull('demo'), () => service.stackRestart('demo')]) {
+                const result = await run();
+                expect(result.success).toBe(false);
+                expect(result.error).toContain('no port specified');
+            }
+            expect(fake.calls.every((c) => c.args.includes('config'))).toBe(true);
+        });
+
+        it('stops both streamed actions with the original text in the log and an explanation on the error', async () => {
+            failCheck('no port specified: 1.2.3.4:/x.sock:/x.sock<empty>');
+
+            for (const events$ of [service.streamStackUp('demo', false), service.streamStackPull('demo')]) {
+                const events = await collect(events$);
+                expect(events.map((e) => e.type)).toEqual(['status', 'phase', 'log', 'error', 'done']);
+                expect(events[2]).toEqual({
+                    type: 'log',
+                    stream: 'err',
+                    line: 'no port specified: 1.2.3.4:/x.sock:/x.sock<empty>',
+                });
+                expect(events[3].explanation?.code).toBe('invalid_port');
+                expect(events[3].explanation?.subject).toBe('1.2.3.4:/x.sock:/x.sock');
+            }
+            expect(fake.calls.every((c) => c.args.includes('config'))).toBe(true);
+        });
+
+        it('explains a failed real pull from the lines it printed', async () => {
+            fake.setStream(() => [
+                { type: 'line', stream: 'err', line: "pull access denied for acme/app, repository does not exist" },
+                { type: 'result', success: false, exitCode: 1, timedOut: false },
+            ]);
+
+            const events = await collect(service.streamStackPull('demo'));
+            const error = events.find((e) => e.type === 'error');
+            expect(error?.message).toBe('Failed to pull images for demo: Exit code 1');
+            expect(error?.explanation).toMatchObject({ code: 'image_access_denied', subject: 'acme/app' });
         });
     });
 

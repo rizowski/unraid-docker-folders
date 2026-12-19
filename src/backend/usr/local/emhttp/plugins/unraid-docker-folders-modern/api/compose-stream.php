@@ -107,12 +107,19 @@ try {
       'project' => $project,
     ]);
   } else {
-    $err = $result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?'));
-    sendSSE('error', [
+    // A failed preflight already wrote compose's own text to the log.
+    $err = !empty($result['preflight'])
+      ? 'the compose file did not pass its check (see the log)'
+      : ($result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?')));
+    $payload = [
       'message' => $isPull
         ? "Failed to pull images for {$project}: {$err}"
         : "Failed to start {$project}: {$err}",
-    ]);
+    ];
+    if (!empty($result['explanation'])) {
+      $payload['explanation'] = $result['explanation'];
+    }
+    sendSSE('error', $payload);
   }
 } catch (\Throwable $e) {
   sendSSE('error', ['message' => $e->getMessage()]);

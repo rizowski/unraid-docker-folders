@@ -1,0 +1,160 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/ComposeManager.php';
+
+error_reporting(E_ALL);
+ini_set('display_errors', '1');
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The compose preflight: `docker compose config --quiet` runs first, with the
+ * same arguments as the real command, and a failure stops the real command.
+ * A fake `docker` on PATH records every call.
+ */
+final class ComposePreflightTest extends TestCase
+{
+    private const MIGRATIONS_DIR = __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/migrations';
+
+    private string $root;
+    private string $oldPath;
+    private ComposeManager $manager;
+
+    protected function setUp(): void
+    {
+        $ref = new ReflectionClass(Database::class);
+        $db = $ref->newInstanceWithoutConstructor();
+        $prop = $ref->getProperty('db');
+        $prop->setAccessible(true);
+        $prop->setValue($db, new SQLite3(':memory:'));
+        $files = glob(self::MIGRATIONS_DIR . '/*.sql');
+        sort($files);
+        foreach ($files as $file) {
+            $db->exec((string) file_get_contents($file));
+        }
+        $instance = $ref->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, $db);
+
+        $this->root = sys_get_temp_dir() . '/dfm-preflight-' . bin2hex(random_bytes(4));
+        mkdir($this->root . '/bin', 0755, true);
+        mkdir($this->root . '/stack', 0755, true);
+        file_put_contents($this->root . '/stack/compose.yaml', "services: {}\n");
+        file_put_contents($this->root . '/stack/.env', "A=1\n");
+
+        // Records its argv; fails on `config` when the file FAIL_CONFIG exists.
+        $fake = "#!/bin/sh\n"
+            . "echo \"\$@\" >> " . escapeshellarg($this->root . '/calls.log') . "\n"
+            . "case \"\$*\" in *' config '*)\n"
+            . "  if [ -f " . escapeshellarg($this->root . '/FAIL_CONFIG') . " ]; then\n"
+            . "    echo 'no port specified: 10.0.0.1:/x.sock:/x.sock<empty>'; exit 1; fi;;\n"
+            . "esac\n"
+            . "echo ok\n";
+        file_put_contents($this->root . '/bin/docker', $fake);
+        chmod($this->root . '/bin/docker', 0755);
+
+        $this->oldPath = (string) getenv('PATH');
+        putenv('PATH=' . $this->root . '/bin:' . $this->oldPath);
+
+        $db->insert('compose_stacks', [
+            'project_name' => 'web',
+            'working_dir' => $this->root . '/stack',
+            'compose_file' => $this->root . '/stack/compose.yaml',
+            'env_file' => $this->root . '/stack/.env',
+            'created_at' => date('c'),
+            'updated_at' => date('c'),
+        ]);
+        $this->manager = new ComposeManager();
+    }
+
+    protected function tearDown(): void
+    {
+        putenv('PATH=' . $this->oldPath);
+        $instance = (new ReflectionClass(Database::class))->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, null);
+        exec('rm -rf ' . escapeshellarg($this->root));
+    }
+
+    private function calls(): array
+    {
+        $file = $this->root . '/calls.log';
+        return is_file($file) ? array_values(array_filter(explode("\n", (string) file_get_contents($file)))) : [];
+    }
+
+    #[Test]
+    public function aValidFileRunsTheCheckFirstWithTheSameArgumentsAsTheRealCommand(): void
+    {
+        $result = $this->manager->stackPull('web');
+
+        $this->assertTrue($result['success']);
+        $calls = $this->calls();
+        $this->assertCount(2, $calls);
+        $base = "compose -p web -f {$this->root}/stack/compose.yaml --env-file {$this->root}/stack/.env";
+        $this->assertSame("$base config --quiet", $calls[0]);
+        $this->assertSame("$base pull", $calls[1]);
+    }
+
+    #[Test]
+    public function aFailedCheckStopsPullUpAndRestartBeforeTheRealCommandRuns(): void
+    {
+        touch($this->root . '/FAIL_CONFIG');
+
+        foreach (['stackPull', 'stackUp', 'stackRestart'] as $method) {
+            $result = $this->manager->$method('web');
+
+            $this->assertFalse($result['success'], $method);
+            $this->assertTrue($result['preflight']);
+            $this->assertSame('invalid_port', $result['explanation']['code']);
+            $this->assertStringContainsString('no port specified', $result['error']);
+        }
+        foreach ($this->calls() as $call) {
+            $this->assertStringEndsWith('config --quiet', $call, 'only the check may run');
+        }
+    }
+
+    #[Test]
+    public function aFailedCheckStopsTheStreamedActionsAndLogsTheOriginalText(): void
+    {
+        touch($this->root . '/FAIL_CONFIG');
+
+        foreach (['stackPullStreaming' => [], 'stackUpStreaming' => [false]] as $method => $extra) {
+            $lines = [];
+            $phases = [];
+            $args = array_merge(['web'], $extra, [
+                function ($phase) use (&$phases) { $phases[] = $phase; },
+                function ($line) use (&$lines) { $lines[] = $line; },
+            ]);
+            $result = $this->manager->$method(...$args);
+
+            $this->assertFalse($result['success'], $method);
+            $this->assertSame('invalid_port', $result['explanation']['code']);
+            $this->assertSame(['checking'], $phases, 'no pulling or starting phase');
+            $this->assertStringContainsString('no port specified', implode("\n", $lines));
+        }
+        foreach ($this->calls() as $call) {
+            $this->assertStringEndsWith('config --quiet', $call);
+        }
+    }
+
+    #[Test]
+    public function aFailedPullIsExplainedFromItsOutput(): void
+    {
+        // The check passes, then the real command fails.
+        file_put_contents(
+            $this->root . '/bin/docker',
+            "#!/bin/sh\ncase \"\$*\" in *' config '*) exit 0;; esac\n"
+            . "echo 'pull access denied for acme/app, repository does not exist'; exit 1\n"
+        );
+
+        $result = $this->manager->stackPull('web');
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('image_access_denied', $result['explanation']['code']);
+        $this->assertSame('acme/app', $result['explanation']['subject']);
+    }
+}

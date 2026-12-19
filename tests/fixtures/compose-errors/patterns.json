@@ -1,0 +1,157 @@
+{
+  "_note": "Shared by tests/php/ComposeErrorExplainerTest.php and the plugin's compose-errors.spec.ts. Each backend keeps its own copy of codes, patterns and serviceRegexes in code; both tests fail when the copy differs from this file, and both run the same cases.",
+  "codes": {
+    "invalid_port": {
+      "summary": "A port in the compose file is not valid.",
+      "hint": "A ports entry resolved to something that is not a port number. If it uses a ${VAR}, that variable may hold an unexpected value: compose reads the environment it runs in before the stack's env file. Write the port out in the compose file or rename the variable.",
+      "env_vars": true
+    },
+    "invalid_interpolation": {
+      "summary": "A ${VAR} in the compose file is written in a form compose cannot read.",
+      "hint": "Check the ${...} syntax near the named setting. To write a literal dollar sign, use $$.",
+      "env_vars": true
+    },
+    "port_in_use": {
+      "summary": "A port is already in use on this server.",
+      "hint": "Another container or service uses the same host port. Choose a different host port in the ports entry, or stop the other one.",
+      "env_vars": false
+    },
+    "image_access_denied": {
+      "summary": "Docker could not pull an image: access was denied or the repository does not exist.",
+      "hint": "Check the image name for typos. For a private image, log in to its registry first. For an image you build yourself, build it instead of pulling it.",
+      "env_vars": false
+    },
+    "image_not_found": {
+      "summary": "The image tag was not found in the registry.",
+      "hint": "Check the tag in the image entry. The tag may be misspelled or may have been removed.",
+      "env_vars": false
+    },
+    "missing_file": {
+      "summary": "A file or folder that the stack needs does not exist.",
+      "hint": "Check the env_file and bind mount paths in the compose file, and that each path exists on this server.",
+      "env_vars": false
+    },
+    "network_not_found": {
+      "summary": "A network that the stack uses does not exist.",
+      "hint": "The file marks it as external. Create the network first, or remove the external setting so compose creates it.",
+      "env_vars": false
+    },
+    "yaml_syntax": {
+      "summary": "The compose file is not valid YAML.",
+      "hint": "Check the indentation and punctuation near the named line. YAML does not allow tabs for indentation.",
+      "env_vars": false
+    }
+  },
+  "patterns": [
+    { "code": "invalid_port", "regex": "no port specified:\\s*(?<subject>[^\\s<]+)" },
+    { "code": "invalid_port", "regex": "invalid (?:container|host)?port:?\\s*(?<subject>\"[^\"]*\"|\\S+)?" },
+    { "code": "yaml_syntax", "regex": "yaml: (?<subject>line \\d+)" },
+    { "code": "invalid_interpolation", "regex": "invalid interpolation format(?: for (?<subject>[^:\\s]+))?" },
+    { "code": "port_in_use", "regex": "Bind for (?<subject>\\S+) failed: port is already allocated" },
+    { "code": "port_in_use", "regex": "listen \\w+ (?<subject>\\S+): bind: address already in use" },
+    { "code": "port_in_use", "regex": "port is already allocated|address already in use" },
+    { "code": "image_access_denied", "regex": "pull access denied for (?<subject>[^,\\s]+)" },
+    { "code": "image_not_found", "regex": "manifest for (?<subject>\\S+) not found" },
+    { "code": "image_not_found", "regex": "manifest unknown" },
+    { "code": "network_not_found", "regex": "network (?<subject>\\S+) declared as external, but could not be found" },
+    { "code": "network_not_found", "regex": "network (?<subject>\\S+) not found" },
+    { "code": "missing_file", "regex": "env file (?<subject>\\S+) not found" },
+    { "code": "missing_file", "regex": "(?:stat|open|lstat) (?<subject>\\S+): no such file or directory" },
+    { "code": "missing_file", "regex": "no such file or directory" }
+  ],
+  "serviceRegexes": [
+    "services\\.(?<service>[A-Za-z0-9_-]+)",
+    "service [\"'](?<service>[A-Za-z0-9._-]+)[\"']"
+  ],
+  "cases": [
+    {
+      "name": "the reported inherited PORT failure",
+      "text": "no port specified: 192.0.2.10:/var/run/unraid-api.sock:/var/run/unraid-api.sock<empty>",
+      "expect": { "code": "invalid_port", "subject": "192.0.2.10:/var/run/unraid-api.sock:/var/run/unraid-api.sock", "service": null }
+    },
+    {
+      "name": "invalid container port",
+      "text": "validating /srv/web/compose.yaml: services.web.ports.0 invalid containerPort: abc",
+      "expect": { "code": "invalid_port", "subject": "abc", "service": "web" }
+    },
+    {
+      "name": "invalid port with no value",
+      "text": "invalid hostPort",
+      "expect": { "code": "invalid_port", "subject": null, "service": null }
+    },
+    {
+      "name": "invalid interpolation",
+      "text": "invalid interpolation format for services.db.environment.PASS: \"${BAR\". You may need to escape any $ with another $.",
+      "expect": { "code": "invalid_interpolation", "subject": "services.db.environment.PASS", "service": "db" }
+    },
+    {
+      "name": "port already allocated",
+      "text": "Error response from daemon: driver failed programming external connectivity: Bind for 0.0.0.0:8080 failed: port is already allocated",
+      "expect": { "code": "port_in_use", "subject": "0.0.0.0:8080", "service": null }
+    },
+    {
+      "name": "address already in use",
+      "text": "listen tcp4 0.0.0.0:443: bind: address already in use",
+      "expect": { "code": "port_in_use", "subject": "0.0.0.0:443", "service": null }
+    },
+    {
+      "name": "pull access denied",
+      "text": "Error response from daemon: pull access denied for acme/app, repository does not exist or may require 'docker login'",
+      "expect": { "code": "image_access_denied", "subject": "acme/app", "service": null }
+    },
+    {
+      "name": "manifest not found",
+      "text": "manifest for acme/app:9 not found: manifest unknown: manifest unknown",
+      "expect": { "code": "image_not_found", "subject": "acme/app:9", "service": null }
+    },
+    {
+      "name": "missing env file",
+      "text": "env file /mnt/user/appdata/web/.env not found: stat /mnt/user/appdata/web/.env: no such file or directory",
+      "expect": { "code": "missing_file", "subject": "/mnt/user/appdata/web/.env", "service": null }
+    },
+    {
+      "name": "missing bind path",
+      "text": "Error response from daemon: invalid mount config: no such file or directory",
+      "expect": { "code": "missing_file", "subject": null, "service": null }
+    },
+    {
+      "name": "external network missing",
+      "text": "network proxy declared as external, but could not be found",
+      "expect": { "code": "network_not_found", "subject": "proxy", "service": null }
+    },
+    {
+      "name": "daemon network not found",
+      "text": "Error response from daemon: network proxy not found",
+      "expect": { "code": "network_not_found", "subject": "proxy", "service": null }
+    },
+    {
+      "name": "yaml syntax",
+      "text": "yaml: line 4: mapping values are not allowed in this context",
+      "expect": { "code": "yaml_syntax", "subject": "line 4", "service": null }
+    },
+    {
+      "name": "case does not matter",
+      "text": "BIND FOR 0.0.0.0:80 FAILED: PORT IS ALREADY ALLOCATED",
+      "expect": { "code": "port_in_use", "subject": "0.0.0.0:80", "service": null }
+    },
+    {
+      "name": "an unknown error is left alone",
+      "text": "something nobody has seen before",
+      "expect": null
+    }
+  ],
+  "envCases": [
+    {
+      "name": "names the variables in the file that the environment already sets",
+      "composeFile": "services:\n  api:\n    ports:\n      - \"${PORT}:80\"\n      - \"${OTHER:-8080}:81\"\n    environment:\n      HOME_DIR: $HOME\n      PRICE: $$NOT_A_VAR\n",
+      "environment": ["PORT", "HOME"],
+      "expect": ["HOME", "PORT"]
+    },
+    {
+      "name": "no variable set gives an empty list",
+      "composeFile": "ports:\n  - \"${PORT}:80\"\n",
+      "environment": [],
+      "expect": []
+    }
+  ]
+}
