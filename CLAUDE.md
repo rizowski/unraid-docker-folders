@@ -211,6 +211,11 @@ and Console), and a kebab menu that lists those four first, then a divider,
 then the rest. A hand-picked set (up to four) overrides the counts and is not
 filled from them. The WebUI button is extra, outside the four. Below 360px
 the tile shows only the top two buttons, and the kebab still lists all four.
+Stop and Restart, from a button or the kebab, ask first with an inline
+confirm line under the row (same wording as the card's dialog, counted only
+once confirmed). The Folders page confirm dialog is drawn by `Folders.page` in
+the parent window, and the dashboard tile has no handler for it. Start does
+not ask.
 A cog in the tile header posts
 a message to the frame, which opens the widget settings panel. Those settings
 (`widget/widgetSettings.ts`) save in localStorage, per browser. Rules for this file:

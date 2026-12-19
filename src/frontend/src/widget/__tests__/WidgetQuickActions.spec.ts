@@ -45,6 +45,11 @@ function mountRow(overrides = {}, narrow = false, rowProps = {}) {
 const labels = (w: ReturnType<typeof mountRow>['wrapper']) =>
   w.findAll('[data-quick-action]').map((b) => b.attributes('title'));
 
+async function confirm(w: ReturnType<typeof mountRow>['wrapper'], label: string) {
+  await w.findAll('[role="alertdialog"] button').find((b) => b.text() === label)!.trigger('click');
+  await flushPromises();
+}
+
 const usage = () => JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY) ?? '{}');
 
 function reset() {
@@ -123,9 +128,40 @@ describe('widget row quick actions', () => {
   it('the Start/Stop button acts and counts as one action', async () => {
     const { wrapper, docker } = mountRow();
     await wrapper.get('[data-quick-action][title="Stop"]').trigger('click');
-    await flushPromises();
+    await confirm(wrapper, 'Stop');
     expect(docker.stopContainer).toHaveBeenCalledWith('c1');
     expect(usage()).toEqual({ 'start-stop': 1 });
+  });
+
+  it('Stop does nothing until confirmed, and Cancel drops it uncounted', async () => {
+    const { wrapper, docker } = mountRow();
+    await wrapper.get('[data-quick-action][title="Stop"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('Stop "app"?');
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    expect(usage()).toEqual({});
+    await confirm(wrapper, 'Cancel');
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    expect(usage()).toEqual({});
+  });
+
+  it('Restart does nothing until confirmed', async () => {
+    const { wrapper, docker } = mountRow();
+    await wrapper.get('[data-quick-action][title="Restart"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('Restart "app"?');
+    expect(docker.restartContainer).not.toHaveBeenCalled();
+    await confirm(wrapper, 'Restart');
+    expect(docker.restartContainer).toHaveBeenCalledWith('c1');
+  });
+
+  it('Start does not ask for confirmation', async () => {
+    const { wrapper, docker } = mountRow({ state: 'exited' });
+    await wrapper.get('[data-quick-action][title="Start"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    expect(docker.startContainer).toHaveBeenCalledWith('c1');
   });
 
   it('the Start button starts a stopped container', async () => {
@@ -138,7 +174,7 @@ describe('widget row quick actions', () => {
   it('the Restart button restarts and counts', async () => {
     const { wrapper, docker } = mountRow();
     await wrapper.get('[data-quick-action][title="Restart"]').trigger('click');
-    await flushPromises();
+    await confirm(wrapper, 'Restart');
     expect(docker.restartContainer).toHaveBeenCalledWith('c1');
     expect(usage()).toEqual({ restart: 1 });
   });
@@ -159,6 +195,9 @@ describe('widget row quick actions', () => {
     await flushPromises();
     await wrapper.findAll('.kebab-menu-item').find((i) => i.text() === 'Restart')!.trigger('click');
     await flushPromises();
+    expect(docker.restartContainer).not.toHaveBeenCalled();
+    expect(usage()).toEqual({});
+    await confirm(wrapper, 'Restart');
     expect(docker.restartContainer).toHaveBeenCalledWith('c1');
     expect(usage()).toEqual({ restart: 1 });
   });

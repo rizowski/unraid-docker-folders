@@ -244,6 +244,9 @@ describe('WidgetApp', () => {
 
     await items[1].trigger('click');
     await flushPromises();
+    expect(dockerStore.stopContainer).not.toHaveBeenCalled();
+    await wrapper.findAll('[role="alertdialog"] button').find((b) => b.text() === 'Stop')!.trigger('click');
+    await flushPromises();
     expect(dockerStore.stopContainer).toHaveBeenCalledWith('c1');
   });
 

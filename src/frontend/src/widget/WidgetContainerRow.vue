@@ -1,5 +1,5 @@
 <template>
-  <div class="widget-row flex items-center gap-2 py-1 pl-2 pr-1 min-w-0" :class="{ 'opacity-60': busy }">
+  <div class="widget-row flex flex-wrap items-center gap-x-2 py-1 pl-2 pr-1 min-w-0" :class="{ 'opacity-60': busy }">
     <ContainerIcon
       v-if="showIcon"
       :src="container.icon || FALLBACK_CONTAINER_ICON"
@@ -93,9 +93,17 @@
       button-class="icon-btn text-text-secondary hover:text-text"
       :button-title="`Actions for ${container.name}`"
       @select="onSelect"
-      @track="recordQuickAction"
+      @track="trackQuick"
       @open-change="(open, bottom) => emit('menu-open-change', open, bottom)"
     />
+    <!-- Stop and Restart ask first, with the card's wording. The Folders page
+         dialog is drawn by Folders.page in the parent, and the dashboard tile
+         has no such handler, so the confirm sits inline under the row. -->
+    <div v-if="confirmAction" class="basis-full flex items-center gap-2 py-1 pr-1 text-sm text-text" role="alertdialog" :aria-label="confirmConfig.title">
+      <span class="flex-1 min-w-0 truncate" :title="confirmConfig.message">{{ confirmConfig.message }}</span>
+      <button type="button" class="nav-btn" @click="confirmAction = null">Cancel</button>
+      <button type="button" class="nav-btn" :class="confirmConfig.variant === 'danger' ? 'warning' : 'active'" @click="handleConfirm">{{ confirmConfig.label }}</button>
+    </div>
   </div>
 </template>
 
@@ -114,7 +122,7 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
-import { WIDGET_QUICK_ACTIONS, coreQuickAvailability, coreQuickMenuItems, quickCommand, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
+import { WIDGET_QUICK_ACTIONS, coreQuickAvailability, coreQuickMenuItems, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
 import { useNarrowFrame } from './useNarrowFrame';
 import { formatPercent } from '@/utils/format';
 import { memoryPercentView } from '@/utils/memoryPercent';
@@ -216,9 +224,30 @@ const quickIds = computed(() => resolveQuickActions(availableQuickActions.value)
 const narrow = useNarrowFrame();
 const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state }));
 
+const confirmAction = ref<'stop' | 'restart' | null>(null);
+
+// Same title, message and button labels as the Folders page card.
+const confirmConfig = computed(() =>
+  confirmAction.value === 'restart'
+    ? { title: 'Restart Container', message: `Restart "${props.container.name}"?`, label: 'Restart', variant: 'default' as const }
+    : { title: 'Stop Container', message: `Stop "${props.container.name}"?`, label: 'Stop', variant: 'danger' as const },
+);
+
+// Stop and Restart count once confirmed (handleConfirm), not when picked.
+function trackQuick(id: string) {
+  if (!quickNeedsConfirm(quickCommand(id as QuickActionId, props.container.state))) recordQuickAction(id);
+}
+
+function handleConfirm() {
+  const action = confirmAction.value;
+  confirmAction.value = null;
+  if (action === 'stop') recordQuickAction('start-stop');
+  else if (action === 'restart') recordQuickAction('restart');
+  if (action) void run(action === 'stop' ? dockerStore.stopContainer : dockerStore.restartContainer);
+}
+
 function runQuickAction(id: QuickActionId) {
-  // The widget has no confirm dialog, so it counts every press here.
-  recordQuickAction(id);
+  trackQuick(id);
   // An Edit link navigates itself.
   if (id !== 'edit') onSelect(quickCommand(id, props.container.state));
 }
@@ -233,10 +262,9 @@ async function run(action: (id: string) => Promise<boolean>) {
 }
 
 function onSelect(action: string) {
-  if (action === 'start') void run(dockerStore.startContainer);
+  if (quickNeedsConfirm(action)) confirmAction.value = action;
+  else if (action === 'start') void run(dockerStore.startContainer);
   else if (action === 'resume') void run(dockerStore.resumeContainer);
-  else if (action === 'stop') void run(dockerStore.stopContainer);
-  else if (action === 'restart') void run(dockerStore.restartContainer);
   else if (action === 'logs') openContainerTerminal(props.container.name, 'logs');
   else if (action === 'console') openContainerTerminal(props.container.name, 'console');
 }
