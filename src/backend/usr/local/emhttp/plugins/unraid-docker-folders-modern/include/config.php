@@ -1110,6 +1110,13 @@ function buildUpdateNotification(array $newImages, array $containersByImage)
   return ['subject' => $subject, 'description' => $description];
 }
 
+/** A schedule's name for a notice, or 'unnamed schedule'. */
+function scheduleLabel(array $schedule)
+{
+  $name = trim((string) ($schedule['name'] ?? ''));
+  return $name !== '' ? $name : 'unnamed schedule';
+}
+
 /**
  * Compose the Unraid notification for a failed automatic schedule run.
  *
@@ -1120,7 +1127,6 @@ function buildUpdateNotification(array $newImages, array $containersByImage)
  */
 function buildScheduleFailureNotification(array $schedule, $message)
 {
-  $name = trim((string) ($schedule['name'] ?? ''));
   $reason = trim((string) $message);
   if ($reason === '') {
     $reason = 'Unknown error';
@@ -1136,7 +1142,7 @@ function buildScheduleFailureNotification(array $schedule, $message)
   }
 
   return [
-    'subject' => 'Schedule failed: ' . ($name !== '' ? $name : 'unnamed schedule'),
+    'subject' => 'Schedule failed: ' . scheduleLabel($schedule),
     'description' => $description,
   ];
 }
@@ -1179,14 +1185,13 @@ function formatRunLateness($seconds)
  */
 function buildScheduleSkipNotification(array $schedule, $lateBySeconds)
 {
-  $name = trim((string) ($schedule['name'] ?? ''));
   $late = formatRunLateness($lateBySeconds);
   $action = (string) ($schedule['action'] ?? '');
   $kind = ($schedule['target_type'] ?? '') === 'stack' ? 'stack' : 'container';
   $target = (string) ($schedule['target_id'] ?? '');
 
   return [
-    'subject' => 'Schedule skipped: ' . ($name !== '' ? $name : 'unnamed schedule'),
+    'subject' => 'Schedule skipped: ' . scheduleLabel($schedule),
     'description' => "Did not {$action} {$kind} {$target}: the run was {$late} past its scheduled time."
       . ' The schedule runner was not active when it came due.',
   ];
@@ -1198,10 +1203,10 @@ function buildScheduleSkipNotification(array $schedule, $lateBySeconds)
  *
  * @param string $importance normal, warning, or alert
  */
-function sendUnraidNotification($subject, $description, $importance = 'normal')
+function sendUnraidNotification($subject, $description, $importance = 'normal', $event = 'Docker Folders')
 {
   $cmd = '/usr/local/emhttp/webGui/scripts/notify'
-    . ' -e ' . escapeshellarg('Docker Folders')
+    . ' -e ' . escapeshellarg($event)
     . ' -s ' . escapeshellarg($subject)
     . ' -d ' . escapeshellarg($description)
     . ' -i ' . escapeshellarg($importance)
@@ -1554,26 +1559,47 @@ function dfmLaunchScheduleRun($id)
  */
 function notifyScheduleResult(array $result)
 {
+  $kind = scheduleResultKind($result);
+  if ($kind === 'skipped') {
+    $notification = buildScheduleSkipNotification($result, $result['late_by'] ?? 0);
+    sendUnraidNotification($notification['subject'], $notification['description'], 'normal');
+    error_log('Schedule skipped: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  } elseif ($kind === 'failed') {
+    $notification = buildScheduleFailureNotification($result, $result['message'] ?? '');
+    sendUnraidNotification($notification['subject'], $notification['description'], 'warning');
+    error_log('Schedule failed: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  }
+  // 'switched_off' sent its own notice from recordRun(), so a second one in
+  // the same second would overwrite it.
+}
+
+/**
+ * What a run result needs told to the user.
+ *
+ * @return string|null 'skipped', 'failed', 'switched_off', or null for none
+ */
+function scheduleResultKind(array $result)
+{
   $status = $result['status'] ?? '';
   // A manual "Run now" of this schedule was already running, and it
   // reports its own result in the UI.
   if ($status === 'busy' || $status === 'started') {
-    return;
+    return null;
+  }
+  // A skip the runner marked quiet, such as a run that found its container
+  // gone. Nobody needs a notification for every slot.
+  if (!empty($result['silent'])) {
+    return null;
   }
   // A skip succeeded at doing nothing, so it has to be tested before the
   // success check below or it would never be reported at all.
   if ($status === 'skipped') {
-    $notification = buildScheduleSkipNotification($result, $result['late_by'] ?? 0);
-    sendUnraidNotification($notification['subject'], $notification['description'], 'normal');
-    error_log('Schedule skipped: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
-    return;
+    return 'skipped';
   }
-  if (!empty($result['success'])) {
-    return;
+  if (!empty($result['switched_off'])) {
+    return 'switched_off';
   }
-  $notification = buildScheduleFailureNotification($result, $result['message'] ?? '');
-  sendUnraidNotification($notification['subject'], $notification['description'], 'warning');
-  error_log('Schedule failed: ' . $notification['subject'] . ' (' . $notification['description'] . ')');
+  return empty($result['success']) ? 'failed' : null;
 }
 
 /** Decode a small JSON file this plugin wrote, or null. */
@@ -1801,6 +1827,29 @@ function dfmPluginRunnerOwns($job)
   // down. It reads the mode itself and acts only in GraphQL mode, so the worst
   // case is one missed minute instead of the same job run twice.
   return $mode === null || $mode === 'graphql';
+}
+
+/**
+ * The guard every background job run from run-schedules.php shares: skip when
+ * Docker's socket is missing or the plugin runner owns $job, then run $fn
+ * holding $lockPath. A lock another process holds skips this minute, so two
+ * runners never overlap. The job keeps its own interval check inside $fn.
+ */
+function dfmRunRunnerJob($job, $lockPath, callable $fn)
+{
+  if (!file_exists(DOCKER_SOCKET) || dfmPluginRunnerOwns($job)) {
+    return;
+  }
+  $fp = @fopen($lockPath, 'w');
+  if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
+    return;
+  }
+  try {
+    $fn();
+  } finally {
+    flock($fp, LOCK_UN);
+    fclose($fp);
+  }
 }
 
 // JSON response helper

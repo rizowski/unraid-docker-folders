@@ -5,6 +5,8 @@ import { AuthAction, Resource } from '@unraid/shared/graphql.model.js';
 import { UsePermissions } from '@unraid/shared/use-permissions.directive.js';
 
 import {
+    DockerFoldersOrphanedSchedules,
+    DockerFoldersOrphanRemoval,
     DockerFoldersPostgresDatabases,
     DockerFoldersPostgresDatabasesInput,
     DockerFoldersPostgresInfo,
@@ -16,6 +18,7 @@ import {
     DockerFoldersScheduleRunner,
     DockerFoldersScheduleToggle,
 } from './schedule.model.js';
+import { ScheduleOrphanService } from './schedule-orphans.js';
 import { ScheduleService, type ScheduleHistoryRow, type ScheduleRow, type ScheduleWrite } from './schedule.service.js';
 import { SchedulerService } from './scheduler.service.js';
 import {
@@ -51,6 +54,7 @@ export class ScheduleResolver {
     constructor(
         private readonly schedules: ScheduleService,
         private readonly scheduler: SchedulerService,
+        private readonly orphans: ScheduleOrphanService,
         private readonly postgres: PostgresBackupService
     ) {}
 
@@ -195,6 +199,37 @@ export class ScheduleResolver {
         return this.schedules.bulkDelete(ids);
     }
 
+    @UsePermissions({ action: AuthAction.READ_ANY, resource: Resource.DOCKER })
+    @Query(() => DockerFoldersOrphanedSchedules, {
+        description:
+            'Container schedules whose container Docker no longer lists. Empty with dockerAvailable false when Docker does not answer.',
+    })
+    public async dockerFoldersOrphanedSchedules(): Promise<DockerFoldersOrphanedSchedules> {
+        const result = await this.orphans.list();
+        return {
+            dockerAvailable: result.docker_available,
+            orphans: result.orphans.map((o) => ({
+                id: o.id,
+                name: o.name,
+                targetId: o.target_id,
+                action: o.action,
+                enabled: o.enabled,
+                disabledReason: o.disabled_reason,
+            })),
+        };
+    }
+
+    @UsePermissions({ action: AuthAction.DELETE_ANY, resource: Resource.DOCKER })
+    @Mutation(() => DockerFoldersOrphanRemoval, {
+        description:
+            'Delete the given schedules that are still orphaned at this moment (the "Remove orphaned" action).',
+    })
+    public removeDockerFoldersOrphanedSchedules(
+        @Args('ids', { type: () => [Int] }) ids: number[]
+    ): Promise<DockerFoldersOrphanRemoval> {
+        return this.orphans.remove(ids);
+    }
+
     @UsePermissions({ action: AuthAction.UPDATE_ANY, resource: Resource.DOCKER })
     @Mutation(() => DockerFoldersScheduleRun, { description: 'Run a schedule now.' })
     public async runDockerFoldersSchedule(
@@ -243,6 +278,7 @@ function toSchedule(row: ScheduleRow): DockerFoldersSchedule {
         lastRunAt: row.last_run_at ?? null,
         lastRunStatus: row.last_run_status ?? null,
         lastRunMessage: row.last_run_message ?? null,
+        disabledReason: row.disabled_reason ?? null,
         nextRunAt: row.next_run_at ?? null,
         createdAt: Number(row.created_at),
         updatedAt: Number(row.updated_at),

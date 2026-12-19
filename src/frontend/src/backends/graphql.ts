@@ -37,6 +37,7 @@ import type {
   Schedule,
   ScheduleHistoryEntry,
   ScheduleRunnerState,
+  OrphanedSchedule,
 } from '@/types/schedule';
 import type {
   ComposeFileVersion,
@@ -265,8 +266,8 @@ const CONTAINER_ACTIONS: Record<Exclude<ContainerAction, 'remove'>, string> = {
 };
 
 const REMOVE_DOCKER_CONTAINER = `
-  mutation RemoveDockerContainer($id: String!, $removeImage: Boolean) {
-    removeDockerContainer(id: $id, removeImage: $removeImage)
+  mutation RemoveDockerContainer($id: String!, $removeImage: Boolean, $deleteSchedules: Boolean) {
+    removeDockerContainer(id: $id, removeImage: $removeImage, deleteSchedules: $deleteSchedules)
   }
 `;
 
@@ -661,6 +662,7 @@ interface GqlSchedule {
   action: string;
   cronExpression: string;
   enabled: boolean;
+  disabledReason: string | null;
   backupConfigJson: string | null;
   lastRunAt: number | null;
   lastRunStatus: string | null;
@@ -690,7 +692,7 @@ interface GqlScheduleHistoryEntry {
 }
 
 const SCHEDULE_FIELDS = `
-  id name targetType targetId action cronExpression enabled backupConfigJson
+  id name targetType targetId action cronExpression enabled disabledReason backupConfigJson
   lastRunAt lastRunStatus lastRunMessage nextRunAt createdAt updatedAt
 `;
 
@@ -737,6 +739,18 @@ const BULK_TOGGLE_SCHEDULES = `
 const BULK_DELETE_SCHEDULES = `
   mutation BulkDeleteDockerFoldersSchedules($ids: [Int!]!) {
     bulkDeleteDockerFoldersSchedules(ids: $ids)
+  }
+`;
+
+const ORPHANED_SCHEDULES = `
+  query DockerFoldersOrphanedSchedules {
+    dockerFoldersOrphanedSchedules { dockerAvailable orphans { id name targetId action enabled disabledReason } }
+  }
+`;
+
+const REMOVE_ORPHANED_SCHEDULES = `
+  mutation RemoveDockerFoldersOrphanedSchedules($ids: [Int!]!) {
+    removeDockerFoldersOrphanedSchedules(ids: $ids) { deleted skipped }
   }
 `;
 
@@ -793,6 +807,7 @@ function toSchedule(row: GqlSchedule): Schedule {
     action: row.action as Schedule['action'],
     cron_expression: row.cronExpression,
     enabled: row.enabled,
+    disabled_reason: row.disabledReason as Schedule['disabled_reason'],
     // The column is JSON text on both backends; only this edge parses it.
     backup_config: row.backupConfigJson ? (JSON.parse(row.backupConfigJson) as Schedule['backup_config']) : null,
     last_run_at: row.lastRunAt,
@@ -1130,6 +1145,7 @@ export const graphqlBackend: Backend = {
           await gql<{ removeDockerContainer: boolean }>(REMOVE_DOCKER_CONTAINER, {
             id,
             removeImage: body?.remove_image === true,
+            deleteSchedules: body?.delete_schedules === true,
           }),
           () => ({}),
         );
@@ -1350,6 +1366,36 @@ export const graphqlBackend: Backend = {
       mapResult(
         await gql<{ bulkDeleteDockerFoldersSchedules: number }>(BULK_DELETE_SCHEDULES, { ids: body.ids }),
         () => ({}),
+      ),
+
+    orphans: async () =>
+      mapResult(
+        await gql<{
+          dockerFoldersOrphanedSchedules: {
+            dockerAvailable: boolean;
+            orphans: { id: number; name: string; targetId: string; action: string; enabled: boolean; disabledReason: string | null }[];
+          };
+        }>(ORPHANED_SCHEDULES),
+        (data) => ({
+          docker_available: data.dockerFoldersOrphanedSchedules.dockerAvailable,
+          orphans: data.dockerFoldersOrphanedSchedules.orphans.map((o) => ({
+            id: o.id,
+            name: o.name,
+            target_id: o.targetId,
+            action: o.action as OrphanedSchedule['action'],
+            enabled: o.enabled,
+            disabled_reason: o.disabledReason as OrphanedSchedule['disabled_reason'],
+          })),
+        }),
+      ),
+
+    removeOrphans: async (body) =>
+      mapResult(
+        await gql<{ removeDockerFoldersOrphanedSchedules: { deleted: number; skipped: number } }>(
+          REMOVE_ORPHANED_SCHEDULES,
+          { ids: body.ids },
+        ),
+        (data) => data.removeDockerFoldersOrphanedSchedules,
       ),
 
     run: async (id) =>

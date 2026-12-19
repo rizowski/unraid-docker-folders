@@ -36,6 +36,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const enableSecurityAdvisor = ref(true);
   /** Whether each destructive stack action asks first. Both default on. */
   const confirmStackActions = ref<Record<DestructiveStackAction, boolean>>({ down: true, recompose: true });
+  /** Turn a schedule back on when its missing container returns. Off by default. Set on the settings page. */
+  const schedulesReenableOnReturn = ref(false);
   const logRefreshInterval = ref(10);
   /** Seconds between live stats pushes when the backend streams them (GraphQL mode). */
   const statsRefreshInterval = ref(DEFAULT_STATS_REFRESH_INTERVAL);
@@ -92,6 +94,9 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       for (const [action, key] of Object.entries(CONFIRM_SETTING_KEYS) as [DestructiveStackAction, string][]) {
         if (key in settings) confirmStackActions.value[action] = settings[key] !== '0';
+      }
+      if ('schedules_reenable_on_return' in settings) {
+        schedulesReenableOnReturn.value = settings.schedules_reenable_on_return === '1';
       }
       if ('log_refresh_interval' in settings) {
         const parsed = parseInt(settings.log_refresh_interval, 10);
@@ -352,6 +357,7 @@ export const useSettingsStore = defineStore('settings', () => {
     enableSecurityAdvisor,
     confirmStackActions,
     setConfirmStackAction,
+    schedulesReenableOnReturn,
     logRefreshInterval,
     statsRefreshInterval,
     enableUpdateChecks,

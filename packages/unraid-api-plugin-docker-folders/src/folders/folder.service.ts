@@ -1,3 +1,4 @@
+import { handleRemovedContainerSchedules } from '../schedules/container-schedules.js';
 import { Inject, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -271,13 +272,17 @@ export class FolderService implements OnModuleInit {
      * successful removal, and this is that call. It is deliberately not
      * `removeContainerFromFolder`: no exclusion row is written, because there
      * is no Compose sync left to fight once the container does not exist, and
-     * the saved unfoldered order loses the name as well.
+     * the saved unfoldered order loses the name as well. Schedules that target
+     * the container are switched off, or deleted with `deleteSchedules` (#62),
+     * since they could only fail from now on.
      */
-    forgetContainer(containerName: string): void {
-        this.mutate('forget_container', (db) => {
+    forgetContainer(containerName: string, deleteSchedules = false): void {
+        const schedulesChanged = this.mutate('forget_container', (db) => {
             db.prepare('DELETE FROM container_folders WHERE container_name = ?').run(containerName);
             db.prepare('DELETE FROM unfoldered_order WHERE container_name = ?').run(containerName);
+            return handleRemovedContainerSchedules(db, containerName, deleteSchedules);
         });
+        if (schedulesChanged > 0) this.events.publish('schedules', deleteSchedules ? 'deleted' : 'updated');
     }
 
     /** An id that is not in this folder is ignored, as it is in PHP. */

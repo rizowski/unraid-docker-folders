@@ -28,11 +28,15 @@
           <input v-model="checked" type="checkbox" class="cursor-pointer" />
           {{ checkboxLabel }}
         </label>
+        <label v-if="secondCheckboxLabel" class="flex items-center gap-2 mt-2 text-sm text-text-secondary cursor-pointer">
+          <input v-model="secondChecked" type="checkbox" class="cursor-pointer" data-testid="confirm-second-checkbox" />
+          {{ secondCheckboxLabel }}
+        </label>
       </div>
     </div>
     <div class="flex justify-end gap-2 p-4 sm:p-6 pt-4">
       <button ref="cancelBtn" type="button" @click="$emit('cancel')" class="nav-btn">Cancel</button>
-      <button ref="confirmBtn" type="button" @click="$emit('confirm', checked)" class="nav-btn" :class="variant === 'danger' ? 'warning' : 'active'">{{ confirmLabel }}</button>
+      <button ref="confirmBtn" type="button" @click="$emit('confirm', checked, secondChecked)" class="nav-btn" :class="variant === 'danger' ? 'warning' : 'active'">{{ confirmLabel }}</button>
     </div>
   </BaseModal>
 </template>
@@ -55,6 +59,8 @@ interface Props {
    * which only sees these props.
    */
   checkboxLabel?: string;
+  /** A second checkbox under the first, such as "Also delete N schedules". It comes back as the confirm event's second argument. */
+  secondCheckboxLabel?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -63,15 +69,17 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{
-  confirm: [checked: boolean];
+  confirm: [checked: boolean, secondChecked: boolean];
   cancel: [];
 }>();
 
 const confirmBtn = ref<HTMLButtonElement | null>(null);
 const checked = ref(false);
+const secondChecked = ref(false);
 
-/** The parent-page field id for the checkbox. */
+/** The parent-page field ids for the checkboxes. */
 const CHECKBOX_FIELD = 'checkbox';
+const SECOND_CHECKBOX_FIELD = 'checkbox2';
 
 const parentModal = useParentModal({
   onAction({ actionId, values }) {
@@ -79,7 +87,7 @@ const parentModal = useParentModal({
       emit('cancel');
       return;
     }
-    emit('confirm', values[CHECKBOX_FIELD] === true);
+    emit('confirm', values[CHECKBOX_FIELD] === true, values[SECOND_CHECKBOX_FIELD] === true);
   },
 });
 
@@ -95,6 +103,9 @@ function openParent() {
       ...(props.checkboxLabel
         ? [{ type: 'checkbox' as const, id: CHECKBOX_FIELD, label: props.checkboxLabel, checked: false }]
         : []),
+      ...(props.secondCheckboxLabel
+        ? [{ type: 'checkbox' as const, id: SECOND_CHECKBOX_FIELD, label: props.secondCheckboxLabel, checked: false }]
+        : []),
     ],
     actions: [
       { id: 'cancel', label: 'Cancel', variant: 'default' },
@@ -104,7 +115,10 @@ function openParent() {
 }
 
 watch(() => props.isOpen, (open) => {
-  if (open) checked.value = false;
+  if (open) {
+    checked.value = false;
+    secondChecked.value = false;
+  }
   if (inIframe) {
     if (open) openParent();
     else parentModal.close();

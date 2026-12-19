@@ -902,6 +902,78 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `formatSchedule()` (and `redactConfigJson()` in the plugin) replace it with
   `password_set`, and an update that sends it empty keeps the saved one.
   Never return it.
+- `GET /api/schedules.php?action=orphans` and `POST ...?action=remove_orphans`
+  (body `{ids}`) - Container schedules whose container Docker no longer lists
+  (#62). The list comes from `listContainersRaw()`, so a stopped container is
+  never an orphan, and a failed list reports none (`docker_available: false`).
+  Stack schedules are left out, because a stack with no containers is usually
+  `compose down`, not gone. `remove_orphans` checks each id again against a
+  fresh list. Plugin twin: `dockerFoldersOrphanedSchedules` and
+  `removeDockerFoldersOrphanedSchedules`.
+  Schedules are switched off, never deleted automatically (#62). The runner
+  sweeps (`ScheduleOrphans::run`, job `schedule-orphans`; plugin:
+  `ScheduleOrphanService.sweep`) at most every 5 minutes: it records
+  `schedules.missing_since` and `missing_sweeps` from a successful list, and a
+  schedule that is enabled and gone 10 minutes over at least 2 sweeps gets
+  `enabled = 0`, `disabled_reason = 'container_missing'` and one notification,
+  after the live list is read once more. A listed name resets the window.
+  The setting `schedules_reenable_on_return` (`'0'`/`'1'`, default off, a
+  checkbox on the settings page; PHP allowlist and plugin allowlist both
+  require `0` or `1`) decides what else happens: off, a `container_missing`
+  schedule stays disabled with its reason, so the UI still says why; on, the
+  sweep turns it back on from now (no catch-up run). It does so for any
+  `container_missing` schedule whose container is listed, so turning the
+  setting on later also turns on schedules whose container is already back
+  (on the next sweep). A schedule the user
+  switched off is never touched or turned on. A failed list changes nothing.
+  A sweep sends one notification per kind (disabled, turned on) that names
+  every schedule, because Unraid names a notice file from the second and the
+  event and several in one second overwrite each other. The disable text says
+  "It stays disabled until you turn it back on." or "It turns back on if the
+  container returns." to match the setting. Any user edit, toggle or bulk
+  toggle resets `consecutive_failures` to 0. `disabled_reason` is cleared
+  only by a real change of `enabled` or a retarget, because the edit form
+  always sends `enabled`, so a rename keeps the mark. `missing_sweeps` stops
+  at `MIN_SWEEPS`, so a container that stays gone stops writing to the flash.
+  The cron line stays while a `container_missing` schedule exists only when
+  `schedules_reenable_on_return` is on, because only then does the sweep that
+  turns it back on need the runner. Saving the setting rebuilds the cron. A container left as
+  `<name>-recreating-<ts>` counts as `<name>`. The backends share
+  `orphan-sweep.fixture.json`. "Remove orphaned" still deletes on demand.
+  A run whose container is missing from a successful list is recorded as
+  `skipped` ("Container '<x>' is missing"), with no notification.
+- Failed-run safety net: `consecutive_failures` counts runs that ended in
+  `error` (scheduled, manual, and the separate-process `update` run) and resets
+  on success; `skipped` neither counts nor resets. A Docker outage counts
+  like any failure (a container schedule lists Docker before it runs, only to
+  tell "missing" from "Docker down"; a failed list runs the action). The third failure in a row
+  (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
+  `disabled_reason = 'repeated_failures'` and sends one notification that
+  carries the last error. That run's result has `switched_off`, so it never
+  also gets a failure notice. It is
+  never turned back on automatically, and a manual run never turns it on.
+- Runner notices are batched per tick, because Unraid names a notice file from
+  the second and the event, so several sent in one second overwrite each other.
+  The once-a-minute runner (`run-schedules.php` calls
+  `ScheduleManager::notifyTick()`; plugin `notifyTick()` in
+  `schedule-notifications.ts`, called from `SchedulerService.tick`) sends one
+  notice per kind: failed, switched off after 3 failures, skipped. A kind with
+  one schedule keeps its single text; with several it names each schedule, and
+  an error is cut to 100 characters. A run from the runner leaves its
+  switch-off notice to the batch. If the loop throws, `runDueSchedules()` and
+  `runDue()` send the notices of the runs already done before they rethrow. "Run now" and the separate-process `update`
+  run send their own notice for their one schedule. Each kind has its own
+  notify event ("Docker Folders schedule failed", "... disabled", "... skipped";
+  the sweep uses "... container missing" and "... enabled"), so kinds sent in
+  the same second keep separate files.
+- `POST /api/containers.php?action=remove&id=<id>` also takes
+  `delete_schedules`. Without it the container's enabled schedules are
+  disabled at once with `container_missing` (they return with the container
+  only when `schedules_reenable_on_return` is on);
+  with it they are deleted. Plugin: `deleteSchedules` on
+  `removeDockerContainer`. The dialog shows "Also delete N schedules" only when
+  N > 0. Both go through `ScheduleManager::handleRemovedContainer` /
+  `handleRemovedContainerSchedules`.
 - `GET /api/paths.php?scope=host|container&path=<partial>&container=<name>` -
   Lists directories for the backup form's path suggestions. Read only. A host
   listing stays inside `BACKUP_ALLOWED_ROOTS`. A container listing stays inside

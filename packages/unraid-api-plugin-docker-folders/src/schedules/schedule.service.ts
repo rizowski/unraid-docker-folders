@@ -6,7 +6,14 @@ import { DatabaseService } from '../db/database.service.js';
 import { EventBusService } from '../events/event-bus.service.js';
 import { nowSeconds } from '../util/time.js';
 import { computeNextRun, validateCronExpression } from './cron.js';
-import { formatRunLateness, notifyScheduleResult } from './schedule-notifications.js';
+import {
+    buildSwitchOffNotification,
+    formatRunLateness,
+    MAX_CONSECUTIVE_FAILURES,
+    notifyScheduleResult,
+    notifyTick,
+    sendUnraidNotification,
+} from './schedule-notifications.js';
 
 /**
  * Schedules, ported from `ScheduleManager.php` and the validation that
@@ -29,6 +36,13 @@ export const TARGET_TYPES = ['container', 'stack'] as const;
 /** A run that is this late is skipped rather than fired, unless it is safe. */
 export const MISFIRE_GRACE_SECONDS = 300;
 
+/**
+ * `disabled_reason` values. Only 'container_missing' turns back on by itself,
+ * and only with the `schedules_reenable_on_return` setting on.
+ */
+export const DISABLED_CONTAINER_MISSING = 'container_missing';
+export const DISABLED_REPEATED_FAILURES = 'repeated_failures';
+
 /** How many history rows each schedule keeps. */
 const HISTORY_KEEP = 200;
 
@@ -40,6 +54,9 @@ export interface ScheduleRow {
     action: string;
     cron_expression: string;
     enabled: number;
+    /** NULL, 'container_missing' or 'repeated_failures'. */
+    disabled_reason?: string | null;
+    consecutive_failures?: number;
     backup_config: string | null;
     last_run_at: number | null;
     last_run_status: string | null;
@@ -88,6 +105,8 @@ export interface ScheduleExecutors {
     containerAction(containerName: string, action: string): Promise<ActionOutcome>;
     stackAction(projectName: string, action: string): Promise<ActionOutcome>;
     backup(schedule: ScheduleRow): Promise<ActionOutcome>;
+    /** Names Docker lists, or null when the list failed. Without it the missing-container check is skipped. */
+    containerNames?(): Promise<Set<string> | null>;
 }
 
 export const SCHEDULE_EXECUTORS_TOKEN = 'DOCKER_FOLDERS_SCHEDULE_EXECUTORS';
@@ -98,6 +117,10 @@ export interface RunResult {
     status: 'success' | 'error' | 'skipped' | 'busy' | 'started';
     message: string;
     late_by?: number;
+    /** A skip nobody needs told about, such as a run that found its container gone. */
+    silent?: boolean;
+    /** This run switched the schedule off and already sent the notice for it. */
+    switched_off?: boolean;
     name?: string;
     target_type?: string;
     target_id?: string;
@@ -148,6 +171,8 @@ function toStoredBackupConfig(json: string, targetType: string, storedJson: stri
 @Injectable()
 export class ScheduleService {
     private readonly logger = new Logger(ScheduleService.name);
+    /** Tests replace it. */
+    notify: typeof sendUnraidNotification = sendUnraidNotification;
     /** Schedules with a run in progress. See `execute`. */
     private readonly runningIds = new Set<number>();
 
@@ -278,6 +303,24 @@ export class ScheduleService {
                 );
             }
 
+            // A new target starts the orphan window over (#62), as in PHP.
+            const newType = (update.target_type as string | undefined) ?? schedule.target_type;
+            const newTarget = (update.target_id as string | undefined) ?? schedule.target_id;
+            const retargeted = newType !== schedule.target_type || newTarget !== schedule.target_id;
+            if (retargeted) {
+                update.missing_since = null;
+                update.missing_sweeps = 0;
+            }
+            // Any edit starts the failure streak again. What the plugin
+            // switched off no longer applies only on a real change of
+            // `enabled` or a retarget, as in PHP: the edit form always sends
+            // `enabled`, and a rename must keep the container-missing mark.
+            update.consecutive_failures = 0;
+            const toggled = update.enabled !== undefined && update.enabled !== Number(schedule.enabled);
+            if (toggled || retargeted) {
+                update.disabled_reason = null;
+            }
+
             if (data.backup_config !== undefined && data.backup_config !== null) {
                 const targetType = data.target_type ?? schedule.target_type;
                 const targetId = data.target_id ?? schedule.target_id;
@@ -316,15 +359,15 @@ export class ScheduleService {
         return true;
     }
 
-    /** Rows may move in either direction in one call. Unknown ids are skipped. */
-    bulkSetEnabled(updates: { id: number; enabled: boolean }[]): number {
+    /** Rows may move in either direction in one call. Unknown ids are skipped. For `pin` see `setEnabled`. */
+    bulkSetEnabled(updates: { id: number; enabled: boolean; pin?: boolean | null }[]): number {
         const changed = this.db.write((db) => {
             const now = nowSeconds();
             let count = 0;
             for (const entry of updates) {
                 const id = Math.trunc(Number(entry.id));
                 if (!id) continue;
-                if (setEnabled(db, id, Boolean(entry.enabled), now)) count += 1;
+                if (setEnabled(db, id, Boolean(entry.enabled), now, Boolean(entry.pin))) count += 1;
             }
             return count;
         });
@@ -364,7 +407,7 @@ export class ScheduleService {
     }
 
     /** "Run now", and the second half of every automatic run. */
-    async execute(id: number): Promise<RunResult> {
+    async execute(id: number, deferNotice = false): Promise<RunResult> {
         const schedule = this.get(id);
         if (schedule === null) {
             return { success: false, schedule_id: id, status: 'error', message: 'Schedule not found' };
@@ -411,13 +454,18 @@ export class ScheduleService {
         }
 
         try {
-            return await this.runSchedule(schedule, id, about);
+            return await this.runSchedule(schedule, id, about, deferNotice);
         } finally {
             this.runningIds.delete(id);
         }
     }
 
-    private async runSchedule(schedule: ScheduleRow, id: number, about: ReturnType<typeof aboutOf>): Promise<RunResult> {
+    private async runSchedule(
+        schedule: ScheduleRow,
+        id: number,
+        about: ReturnType<typeof aboutOf>,
+        deferNotice = false
+    ): Promise<RunResult> {
         const startedAt = nowSeconds();
         const historyId = this.db.write((db) =>
             Number(
@@ -429,6 +477,18 @@ export class ScheduleService {
             )
         );
 
+        // A container that is not in a successful Docker list can only fail
+        // the action every slot, until the sweep switches the schedule off,
+        // so record a quiet skip instead (#62). When Docker did not answer,
+        // the action runs and reports its own error, which counts toward the
+        // streak like any other failure.
+        if (schedule.target_type === 'container') {
+            const names = await this.liveNames();
+            if (names != null && !names.has(schedule.target_id)) {
+                return this.finishMissingSkip(schedule, id, historyId, startedAt, about);
+            }
+        }
+
         let outcome: ActionOutcome;
         let threw = false;
         try {
@@ -439,7 +499,7 @@ export class ScheduleService {
         }
 
         const status = outcome.success ? 'success' : 'error';
-        this.db.write((db) => {
+        const switchedOff = this.db.write((db) => {
             const now = nowSeconds();
             if (outcome.backup_file) {
                 db.prepare(
@@ -453,16 +513,43 @@ export class ScheduleService {
                     historyId
                 );
             }
+            // The streak: +1 on an error, back to 0 on a success. The third
+            // failure in a row switches an enabled schedule off. Never
+            // switches one on, so a manual run cannot undo a switch-off.
+            const row = db.prepare('SELECT enabled, consecutive_failures FROM schedules WHERE id = ?').get(id) as
+                | { enabled: number; consecutive_failures: number }
+                | undefined;
+            const streak = status === 'success' ? 0 : Number(row?.consecutive_failures ?? 0) + 1;
+            const switchOff = status === 'error' && streak >= MAX_CONSECUTIVE_FAILURES && row?.enabled === 1;
             db.prepare(
                 `UPDATE schedules SET last_run_at = ?, last_run_status = ?, last_run_message = ?,
-                    next_run_at = ?, updated_at = ? WHERE id = ?`
-            ).run(startedAt, status, outcome.message, computeNextRun(schedule.cron_expression, now), now, id);
+                    next_run_at = ?, updated_at = ?, consecutive_failures = ? WHERE id = ?`
+            ).run(startedAt, status, outcome.message, computeNextRun(schedule.cron_expression, now), now, streak, id);
+            if (switchOff) {
+                db.prepare('UPDATE schedules SET enabled = 0, disabled_reason = ? WHERE id = ?').run(
+                    DISABLED_REPEATED_FAILURES,
+                    id
+                );
+            }
             // PHP prunes only on the path where the action returned. When it
             // threw, the catch block records the failure and stops there.
             if (!threw) pruneHistory(db, id);
+            return switchOff;
         });
+        if (switchedOff) {
+            this.events.publish('schedules', 'updated');
+            // The runner's tick sends it with the rest of the tick's notices.
+            if (!deferNotice) this.notify(buildSwitchOffNotification(schedule.name, outcome.message), 'warning');
+        }
 
-        return { success: outcome.success, schedule_id: id, status, message: outcome.message, ...about };
+        return {
+            success: outcome.success,
+            schedule_id: id,
+            status,
+            message: outcome.message,
+            ...(switchedOff ? { switched_off: true } : {}),
+            ...about,
+        };
     }
 
     /**
@@ -481,17 +568,24 @@ export class ScheduleService {
         );
 
         const results: RunResult[] = [];
-        for (const schedule of due) {
-            if (!this.claim(schedule, now)) continue;
-            const lateBy = now - Number(schedule.next_run_at);
-            if (shouldSkipMissedRun(schedule.action, lateBy, scheduleQuiesceMode(schedule))) {
-                results.push(this.skip(schedule, lateBy));
-                continue;
+        try {
+            for (const schedule of due) {
+                if (!this.claim(schedule, now)) continue;
+                const lateBy = now - Number(schedule.next_run_at);
+                if (shouldSkipMissedRun(schedule.action, lateBy, scheduleQuiesceMode(schedule))) {
+                    results.push(this.skip(schedule, lateBy));
+                    continue;
+                }
+                // `execute()` itself starts an `update` schedule detached and
+                // answers 'started' at once, so this loop never blocks on one —
+                // a pull behind it in the list still runs in its own minute.
+                results.push(await this.execute(schedule.id, true));
             }
-            // `execute()` itself starts an `update` schedule detached and
-            // answers 'started' at once, so this loop never blocks on one —
-            // a pull behind it in the list still runs in its own minute.
-            results.push(await this.execute(schedule.id));
+        } catch (error) {
+            // The tick never gets these results, so send their notices here.
+            // A switch-off was left to the tick and would otherwise be lost.
+            notifyTick(results, this.notify);
+            throw error;
         }
         return results;
     }
@@ -531,17 +625,45 @@ export class ScheduleService {
             db.prepare(
                 "INSERT INTO schedule_history (schedule_id, started_at, finished_at, status, message) VALUES (?, ?, ?, 'skipped', ?)"
             ).run(schedule.id, now, now, message);
-            // From now, never from the stale next_run_at. Advancing from the
-            // missed slot lands on another past time, which is skipped again on
-            // the next tick, writing a history row every minute forever.
-            db.prepare(
-                `UPDATE schedules SET last_run_at = ?, last_run_status = 'skipped', last_run_message = ?,
-                    next_run_at = ?, updated_at = ? WHERE id = ?`
-            ).run(now, message, computeNextRun(schedule.cron_expression, now), now, schedule.id);
-            pruneHistory(db, schedule.id);
+            recordSkip(db, schedule, message, now, now);
         });
 
         return { success: true, schedule_id: schedule.id, status: 'skipped', message, late_by: lateBy, ...aboutOf(schedule) };
+    }
+
+    /**
+     * The names Docker lists, or null when it did not answer. Without the
+     * executor's `containerNames` (tests) there is nothing to compare, so no
+     * run is skipped.
+     */
+    private async liveNames(): Promise<Set<string> | null | undefined> {
+        if (!this.executors.containerNames) return undefined;
+        try {
+            return await this.executors.containerNames();
+        } catch {
+            return null;
+        }
+    }
+
+    /** A quiet 'skipped' run. Neither counts toward nor resets the failure streak. */
+    private finishMissingSkip(
+        schedule: ScheduleRow,
+        id: number,
+        historyId: number,
+        startedAt: number,
+        about: ReturnType<typeof aboutOf>
+    ): RunResult {
+        const message = `Container '${schedule.target_id}' is missing`;
+        this.db.write((db) => {
+            const now = nowSeconds();
+            db.prepare("UPDATE schedule_history SET finished_at = ?, status = 'skipped', message = ? WHERE id = ?").run(
+                now,
+                message,
+                historyId
+            );
+            recordSkip(db, schedule, message, startedAt, now);
+        });
+        return { success: true, schedule_id: id, status: 'skipped', message, silent: true, ...about };
     }
 
     private async dispatch(schedule: ScheduleRow): Promise<ActionOutcome> {
@@ -577,22 +699,41 @@ function readRow(db: DatabaseSync, id: number): ScheduleRow | null {
 }
 
 /** Answers whether the row existed. Enabling moves next_run_at forward. */
-function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number): boolean {
+function setEnabled(db: DatabaseSync, id: number, enabled: boolean, now: number, pin = false): boolean {
     const row = db.prepare('SELECT cron_expression FROM schedules WHERE id = ?').get(id) as
         | { cron_expression: string }
         | undefined;
     if (row === undefined) return false;
 
-    if (enabled) {
-        db.prepare('UPDATE schedules SET enabled = 1, updated_at = ?, next_run_at = ? WHERE id = ?').run(
-            now,
-            computeNextRun(row.cron_expression, now),
-            id
-        );
-    } else {
-        db.prepare('UPDATE schedules SET enabled = 0, updated_at = ? WHERE id = ?').run(now, id);
-    }
+    // Every switch starts the failure streak again. A real change also
+    // clears what the plugin switched off (#62); setting the value a schedule
+    // already has keeps that, as `ScheduleManager::enabledUpdate` does,
+    // unless `pin` asks to clear it anyway.
+    // Switching on moves the schedule to its next slot.
+    const value = enabled ? 1 : 0;
+    db.prepare(
+        `UPDATE schedules SET
+            disabled_reason = CASE WHEN ? OR enabled != ? THEN NULL ELSE disabled_reason END,
+            consecutive_failures = 0,
+            enabled = ?, updated_at = ?, next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
+         WHERE id = ?`
+    ).run(pin ? 1 : 0, value, value, now, value, computeNextRun(row.cron_expression, now), id);
     return true;
+}
+
+/**
+ * The schedule row's side of a skipped run, shared by a late slot and a
+ * missing container. The next slot comes from now, never from the stale
+ * next_run_at: advancing from the missed slot lands on another past time,
+ * which is skipped again on the next tick, writing a history row every
+ * minute forever.
+ */
+function recordSkip(db: DatabaseSync, schedule: ScheduleRow, message: string, lastRunAt: number, now: number): void {
+    db.prepare(
+        `UPDATE schedules SET last_run_at = ?, last_run_status = 'skipped', last_run_message = ?,
+            next_run_at = ?, updated_at = ? WHERE id = ?`
+    ).run(lastRunAt, message, computeNextRun(schedule.cron_expression, now), now, schedule.id);
+    pruneHistory(db, schedule.id);
 }
 
 function pruneHistory(db: DatabaseSync, scheduleId: number): void {

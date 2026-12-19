@@ -9,7 +9,9 @@ import { useUpdatesStore } from '@/stores/updates';
 import { useStatsStore } from '@/stores/stats';
 import { useFolderStore } from '@/stores/folders';
 import type { Folder } from '@/types/folder';
-import { makeContainer as baseContainer, makeFolder } from '@/test/fixtures';
+import { useScheduleStore } from '@/stores/schedules';
+import ConfirmModal from '@/components/ConfirmModal.vue';
+import { makeContainer as baseContainer, makeFolder, makeSchedule } from '@/test/fixtures';
 
 // This suite's default container publishes a port — several tests assert on the
 // rendered port summary — so it layers that onto the shared fixture.
@@ -1444,5 +1446,37 @@ describe('ContainerCard – crashed', () => {
     const wrapper = mountCard({ state: 'exited', status: 'Exited (0) 2 days ago' });
     const line = wrapper.findAll('span').find((s) => s.text() === 'Exited (0) 2 days ago');
     expect(line?.classes()).not.toContain('text-error');
+  });
+});
+
+describe('ContainerCard remove dialog and schedules (#62)', () => {
+  async function openRemove(count: number) {
+    const wrapper = mountCard({ state: 'exited', name: 'test-app' });
+    const schedules = useScheduleStore();
+    schedules.schedules = Array.from({ length: count }, (_, i) => makeSchedule({ id: i + 1, target_id: 'test-app' }))
+      .concat([makeSchedule({ id: 99, target_id: 'other' }), makeSchedule({ id: 98, target_type: 'stack', target_id: 'test-app' })]);
+    await wrapper.findAll('button[title="Remove"]')[0]!.trigger('click');
+    return wrapper;
+  }
+
+  it('offers "Also delete N schedules" only when the container has schedules', async () => {
+    const setup = createPinia();
+    setActivePinia(setup);
+    const some = await openRemove(2);
+    expect(some.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBe('Also delete 2 schedules');
+
+    setActivePinia(createPinia());
+    const one = await openRemove(1);
+    expect(one.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBe('Also delete 1 schedule');
+
+    setActivePinia(createPinia());
+    const none = await openRemove(0);
+    expect(none.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBeUndefined();
+  });
+
+  it('emits remove with the schedule flag from the dialog', async () => {
+    const wrapper = await openRemove(2);
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', false, true);
+    expect(wrapper.emitted('remove')![0]).toEqual([expect.any(String), false, true]);
   });
 });

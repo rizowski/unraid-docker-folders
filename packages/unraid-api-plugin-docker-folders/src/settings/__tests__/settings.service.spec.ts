@@ -118,6 +118,14 @@ describe('SettingsService', () => {
             expect(() => service.set('confirm_recompose', 'true')).toThrow('confirm_recompose must be');
         });
 
+        it('accepts schedules_reenable_on_return as "0" or "1" only', () => {
+            expect(service.set('schedules_reenable_on_return', '1').value).toBe('1');
+            expect(service.set('schedules_reenable_on_return', '0').value).toBe('0');
+            expect(() => service.set('schedules_reenable_on_return', 'true')).toThrow(
+                'schedules_reenable_on_return must be'
+            );
+        });
+
         it('normalizes and accepts a compose_export_dir under /mnt', () => {
             const setting = service.set('compose_export_dir', '/mnt/user/appdata/../appdata/compose');
             expect(setting.value).toBe('/mnt/user/appdata/compose');

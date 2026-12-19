@@ -108,6 +108,26 @@ export interface PathSuggestion {
   path: string;
 }
 
+/**
+ * Why the plugin switched a schedule off, or null when it is the user's call.
+ * 'container_missing' turns back on when the container returns, only if the
+ * `schedules_reenable_on_return` setting is on;
+ * 'repeated_failures' stays off until the user turns it on.
+ */
+export type DisabledReason = 'container_missing' | 'repeated_failures';
+
+/** Why the plugin switched a schedule off, in a few words. */
+export const DISABLED_REASON_TEXT: Record<DisabledReason, string> = {
+  container_missing: 'container missing',
+  repeated_failures: 'failed 3 times',
+};
+
+/** The marker a schedule row shows when the plugin switched it off, or null. */
+export function disabledReasonLabel(reason: DisabledReason | null | undefined): string | null {
+  const text = reason ? DISABLED_REASON_TEXT[reason] : undefined;
+  return text ? `Disabled: ${text}` : null;
+}
+
 export interface Schedule {
   id: number;
   name: string;
@@ -116,6 +136,7 @@ export interface Schedule {
   action: ScheduleAction;
   cron_expression: string;
   enabled: boolean;
+  disabled_reason?: DisabledReason | null;
   backup_config: BackupConfig | null;
   last_run_at: number | null;
   last_run_status: RunStatus | null;
@@ -172,3 +193,24 @@ export const CRON_PRESETS: Record<CronPreset, { label: string; expression: strin
   weekly_custom: { label: 'Weekly on...', expression: null },
   custom: { label: 'Custom cron', expression: null },
 };
+
+/** One row of a bulk enable/disable. `pin` clears `disabled_reason` even when `enabled` does not change. */
+export interface ScheduleToggle {
+  id: number;
+  enabled: boolean;
+  pin?: boolean;
+}
+
+/**
+ * A container schedule whose container Docker no longer lists. Stopped
+ * containers are listed, so they never appear here, and neither do stack
+ * schedules.
+ */
+export interface OrphanedSchedule {
+  id: number;
+  name: string;
+  target_id: string;
+  action: ScheduleAction;
+  enabled: boolean;
+  disabled_reason?: DisabledReason | null;
+}
