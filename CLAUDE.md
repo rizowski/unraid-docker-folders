@@ -204,8 +204,19 @@ Dashboard. It does not render HTML directly. It sets
 `$mytiles['unraid-docker-folders-modern']['column2']`, which the dashboard's
 `DashStats.page` echoes with `customTiles()` (Unraid 6.12 and later). The tile
 body is an iframe of `assets/widget.html`, a second Vite entry
-(`src/frontend/src/widget/`) with search, folder collapse, and a
-Start/Stop/Edit/Logs kebab menu per container. A cog in the tile header posts
+(`src/frontend/src/widget/`) with search, folder collapse, up to four
+quick buttons per container (ranked by use and shared with the Folders tab;
+the widget ranks only the actions it can run: Start/Stop, Restart, Edit, Logs
+and Console), and a kebab menu that lists those four first, then a divider,
+then the rest. A hand-picked set (up to four) overrides the counts and is not
+filled from them. The WebUI button is extra, outside the four. Below 360px
+the tile shows only the top two buttons, and the kebab still lists all four.
+Stop and Restart, from a button or the kebab, ask first with an inline
+confirm line under the row (same wording as the card's dialog, counted only
+once confirmed). The Folders page confirm dialog is drawn by `Folders.page` in
+the parent window, and the dashboard tile has no handler for it. Start does
+not ask.
+A cog in the tile header posts
 a message to the frame, which opens the widget settings panel. Those settings
 (`widget/widgetSettings.ts`) save in localStorage, per browser. Rules for this file:
 - The tile string is a nowdoc (`<<<'EOT'`), because a heredoc would interpolate

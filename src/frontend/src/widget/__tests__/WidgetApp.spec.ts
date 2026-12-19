@@ -85,6 +85,8 @@ async function openMenu(w: VueWrapper, name: string) {
 describe('WidgetApp', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    // Quick action counts live in module state; tell it the storage was wiped.
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
     document.body.innerHTML = '';
     saveSettings({ startCollapsed: false });
   });
@@ -234,12 +236,16 @@ describe('WidgetApp', () => {
     expect(wrapper.findAll('.widget-row span.rounded-full')).toHaveLength(3);
   });
 
-  it('offers Stop, Edit and Logs for a running managed container', async () => {
+  it('offers the top four first, then the rest, for a running managed container', async () => {
     const { wrapper, dockerStore } = await mountWidget(containers, []);
     const items = await openMenu(wrapper, 'plex');
-    expect(items.map((i) => i.text())).toEqual(['Stop', 'Edit', 'Logs']);
+    // First use ranks Edit, Start/Stop, Logs, Restart; Console is the rest.
+    expect(items.map((i) => i.text())).toEqual(['Edit', 'Stop', 'Logs', 'Restart', 'Console']);
 
-    await items[0].trigger('click');
+    await items[1].trigger('click');
+    await flushPromises();
+    expect(dockerStore.stopContainer).not.toHaveBeenCalled();
+    await wrapper.findAll('[role="alertdialog"] button').find((b) => b.text() === 'Stop')!.trigger('click');
     await flushPromises();
     expect(dockerStore.stopContainer).toHaveBeenCalledWith('c1');
   });
@@ -247,8 +253,8 @@ describe('WidgetApp', () => {
   it('offers Start for a stopped container', async () => {
     const { wrapper, dockerStore } = await mountWidget(containers, []);
     const items = await openMenu(wrapper, 'sonarr');
-    expect(items[0].text()).toBe('Start');
-    await items[0].trigger('click');
+    expect(items.map((i) => i.text())).toEqual(['Edit', 'Start', 'Logs']);
+    await items[1].trigger('click');
     await flushPromises();
     expect(dockerStore.startContainer).toHaveBeenCalledWith('c2');
   });
@@ -262,8 +268,9 @@ describe('WidgetApp', () => {
     });
     const { wrapper } = await mountWidget([compose], []);
     const items = await openMenu(wrapper, 'app');
-    expect(items.map((i) => i.text())).toEqual(['Stop', 'Edit']);
-    expect(items[1].attributes('disabled')).toBeDefined();
+    // Edit is not available, so it falls below the divider; Logs and Console are hidden for compose.
+    expect(items.map((i) => i.text())).toEqual(['Stop', 'Restart', 'Edit']);
+    expect(items[2].attributes('disabled')).toBeDefined();
   });
 
   describe('stats', () => {
