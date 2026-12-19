@@ -100,7 +100,7 @@
                   :aria-label="`Delete ${rowName(o)}`"
                   title="Delete"
                   data-testid="orphaned-row-delete"
-                  @click="askDelete([o.id], `the schedule \u201c${o.name}\u201d`)"
+                  @click="askDelete([o.id], `the schedule \u201c${rowName(o)}\u201d`)"
                 >
                   <IconTrash :size="14" />
                 </button>
@@ -164,7 +164,7 @@ const plural = (n: number, word = 'schedule') => `${n} ${word}${n === 1 ? '' : '
  */
 const canDisable = (o: OrphanedSchedule) => o.enabled || o.disabled_reason === 'container_missing';
 
-/** The name a screen reader hears for a row; same fallback as the delete prompt elsewhere. */
+/** The name a screen reader hears for a row; same fallback as ContainerDetails. */
 const rowName = (o: OrphanedSchedule) => o.name || 'this schedule';
 
 /** Orphans grouped by the missing container, in first-seen order. */
