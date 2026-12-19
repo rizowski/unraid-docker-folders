@@ -37,6 +37,25 @@
               class="flex-1 min-h-[200px] overflow-auto m-0 p-3 rounded text-xs font-mono whitespace-pre-wrap break-all bg-bg-card border border-border text-text-secondary"
             >{{ logText }}</pre>
 
+            <div
+              v-if="explanation"
+              data-testid="compose-explanation"
+              class="flex flex-col gap-1 p-3 rounded border border-border bg-bg-card text-sm text-text"
+            >
+              <p class="m-0 font-medium">{{ explanation.summary }}</p>
+              <p v-if="explanation.subject || explanation.service" class="m-0 text-xs text-text-secondary">
+                <template v-if="explanation.service">Service <span class="font-mono text-text">{{ explanation.service }}</span></template>
+                <template v-if="explanation.service && explanation.subject"> · </template>
+                <template v-if="explanation.subject">Value <span class="font-mono text-text break-all">{{ explanation.subject }}</span></template>
+              </p>
+              <p class="m-0 text-xs text-text-secondary">{{ explanation.hint }}</p>
+              <p v-if="explanation.env_vars.length" class="m-0 text-xs text-text-secondary">
+                Variables this file uses that are already set in the environment compose runs in:
+                <span class="font-mono text-text">{{ explanation.env_vars.join(', ') }}</span>
+              </p>
+              <p class="m-0 text-xs text-text-secondary">The original message is in the log above.</p>
+            </div>
+
             <div v-if="errorMessage" class="text-sm text-error bg-error/10 px-3 py-2 rounded">
               {{ errorMessage }}
             </div>
@@ -56,6 +75,8 @@ import { ref, computed, watch, nextTick } from 'vue';
 import { useBackend } from '@/backends';
 import { useParentModal } from '@/composables/useParentModal';
 import BaseModal from '@/components/BaseModal.vue';
+import type { ComposeErrorExplanation } from '@/types/compose';
+import { explanationLines } from '@/utils/composeExplanation';
 
 type ComposeProgressMode = 'up' | 'pull';
 
@@ -79,6 +100,7 @@ const emit = defineEmits<{
 
 const statusMessage = ref('Preparing...');
 const errorMessage = ref('');
+const explanation = ref<ComposeErrorExplanation | null>(null);
 const isComplete = ref(false);
 const isDone = ref(false);
 const logLines = ref<string[]>([]);
@@ -157,6 +179,7 @@ function appendLine(line: string) {
 function reset() {
   statusMessage.value = 'Preparing...';
   errorMessage.value = '';
+  explanation.value = null;
   isComplete.value = false;
   isDone.value = false;
   logLines.value = [];
@@ -216,6 +239,15 @@ function handleSSEEvent(event: string, data: any) {
       break;
     case 'error':
       errorMessage.value = data.message || 'Failed';
+      if (data.explanation && typeof data.explanation.summary === 'string') {
+        explanation.value = {
+          ...data.explanation,
+          env_vars: Array.isArray(data.explanation.env_vars) ? data.explanation.env_vars : [],
+        };
+        // The Unraid-side modal shows only a status and a log, so the
+        // explanation goes into the log there.
+        if (inIframe) for (const line of explanationLines(explanation.value!)) appendLine(line);
+      }
       statusMessage.value = 'Error';
       patchStatus();
       break;
