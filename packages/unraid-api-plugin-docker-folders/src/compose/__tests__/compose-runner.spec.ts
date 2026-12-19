@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { composeChildEnv } from '../child-env.js';
 import { createComposeRunner, type ComposeStreamEvent } from '../compose-runner.js';
 
 /**
@@ -20,6 +21,17 @@ function nodeRunner() {
 /** `-e <script>` args for `node`, standing in for `compose`, `-p`, etc. */
 function script(code: string): string[] {
     return ['-e', code];
+}
+
+function collect(events: Observable<ComposeStreamEvent>): Promise<ComposeStreamEvent[]> {
+    return new Promise((resolve, reject) => {
+        const seen: ComposeStreamEvent[] = [];
+        events.subscribe({
+            next: (event) => seen.push(event),
+            error: reject,
+            complete: () => resolve(seen),
+        });
+    });
 }
 
 describe('RealComposeRunner (via node, never docker)', () => {
@@ -66,17 +78,6 @@ describe('RealComposeRunner (via node, never docker)', () => {
     });
 
     describe('execStreaming', () => {
-        function collect(events: Observable<ComposeStreamEvent>): Promise<ComposeStreamEvent[]> {
-            return new Promise((resolve, reject) => {
-                const seen: ComposeStreamEvent[] = [];
-                events.subscribe({
-                    next: (event) => seen.push(event),
-                    error: reject,
-                    complete: () => resolve(seen),
-                });
-            });
-        }
-
         it('emits each stdout/stderr line as its own event, in order per stream, then a success result', async () => {
             const events = await collect(
                 nodeRunner().execStreaming(
@@ -133,3 +134,56 @@ describe('RealComposeRunner (via node, never docker)', () => {
 // Minimal structural type so this spec does not need to import rxjs's
 // Observable type just to name it in `collect`'s signature.
 type Observable<T> = { subscribe(observer: { next: (v: T) => void; error: (e: unknown) => void; complete: () => void }): void };
+
+describe('child environment', () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    const printEnv = script('process.stdout.write(JSON.stringify(process.env));');
+    const parseEnv = (text: string) => JSON.parse(text) as Record<string, string>;
+
+    // Stacks write `${PWD}/data:/data`, and Node's cwd option does not set PWD.
+    it('exec drops the API environment (PORT), keeps PATH, and sets PWD to cwd', async () => {
+        vi.stubEnv('PORT', '/var/run/unraid-api.sock');
+        const dir = realpathSync(tmpdir());
+        const env = parseEnv((await nodeRunner().exec(printEnv, { cwd: dir })).stdout);
+        expect(env.PORT).toBeUndefined();
+        expect(env.PATH).toBe(process.env.PATH);
+        expect(env.PWD).toBe(dir);
+    });
+
+    it('execStreaming drops the API environment (PORT)', async () => {
+        vi.stubEnv('PORT', '/var/run/unraid-api.sock');
+        const events = await collect(nodeRunner().execStreaming(printEnv));
+        const line = events.find((e) => e.type === 'line') as { line: string };
+        expect(parseEnv(line.line).PORT).toBeUndefined();
+    });
+});
+
+describe('composeChildEnv', () => {
+    it('keeps only the allowlisted variables', () => {
+        const env = composeChildEnv('/stack', {
+            PATH: '/bin',
+            HOME: '/root',
+            DOCKER_HOST: 'tcp://h:2376',
+            DOCKER_TLS_VERIFY: '1',
+            DOCKER_CERT_PATH: '/certs',
+            PORT: '/var/run/unraid-api.sock',
+            name: 'unraid-api',
+            COMPOSE_PROJECT_NAME: 'other',
+        });
+        expect(env).toEqual({
+            PWD: '/stack',
+            PATH: '/bin',
+            HOME: '/root',
+            DOCKER_HOST: 'tcp://h:2376',
+            DOCKER_TLS_VERIFY: '1',
+            DOCKER_CERT_PATH: '/certs',
+        });
+    });
+
+    it('ignores an inherited PWD and uses the process directory when no cwd is given', () => {
+        expect(composeChildEnv(undefined, { PWD: '/somewhere/else' }).PWD).toBe(process.cwd());
+    });
+});
