@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.19-dev2
+### Fixed
+- Compose stacks no longer pick up wrong port or folder values when pulling or starting. (#65)
+
 ## 2026.12.19-dev1
 ### New
 - Removing a container offers to disable or delete its schedules too. (#62, #63)
