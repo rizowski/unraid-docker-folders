@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026.12.19-dev1
+### New
+- Removing a container offers to disable or delete its schedules too. (#62, #63)
+- Schedules for a missing container switch off automatically after a short while. (#62, #63)
+- A new setting turns schedules back on when their container returns. (#62, #63)
+- A Details popup lists orphaned schedules by container, with disable and delete actions. (#62, #63)
+- Schedules switch off after three failed runs in a row. (#62, #63)
+
+### Improved
+- Schedule notices from the same moment are combined and no longer overwrite each other. (#62, #63)
+
 ## 2026.12.13-dev2
 ### Fixed
 - Updates no longer fail when a container is slow to start. (#57, #59)
