@@ -644,6 +644,11 @@ contract and a fault there can take all of Unraid's GraphQL offline.
 
 Rules that are easy to break:
 
+- **Compose children must not inherit the Unraid API's environment.** The API
+  runs with variables such as `PORT=/var/run/unraid-api.sock`, and compose lets
+  the shell environment beat `.env` files and `${VAR:-default}`. The plugin's
+  compose runner passes an allowlist (`src/compose/child-env.ts`), as php-fpm's
+  cleared environment does for PHP.
 - **Every plugin GraphQL type name starts with `DockerFolders`.** A name the
   Unraid API already uses fails the whole schema, and GraphQL goes offline for
   the entire server. A new root field must carry `DockerFolders` in its name

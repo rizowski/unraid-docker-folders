@@ -24,6 +24,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
+import { composeChildEnv } from './child-env.js';
 import { Observable } from 'rxjs';
 
 /** Injection token for the `ComposeRunner`. Overridden with a fake in every test. */
@@ -135,6 +136,7 @@ class RealComposeRunner implements ComposeRunner {
                 args,
                 {
                     cwd: options.cwd,
+                    env: composeChildEnv(),
                     timeout: timeoutMs,
                     maxBuffer: MAX_BUFFER_BYTES,
                     killSignal: 'SIGTERM',
@@ -175,7 +177,7 @@ class RealComposeRunner implements ComposeRunner {
         const binary = this.binary;
 
         return new Observable<ComposeStreamEvent>((subscriber) => {
-            const child = spawn(binary, args, { cwd: options.cwd, shell: false });
+            const child = spawn(binary, args, { cwd: options.cwd, env: composeChildEnv(), shell: false });
 
             let settled = false;
             let timedOut = false;

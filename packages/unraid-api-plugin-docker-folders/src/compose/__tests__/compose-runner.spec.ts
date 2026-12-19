@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { createComposeRunner, type ComposeStreamEvent } from '../compose-runner.js';
 
@@ -133,3 +133,41 @@ describe('RealComposeRunner (via node, never docker)', () => {
 // Minimal structural type so this spec does not need to import rxjs's
 // Observable type just to name it in `collect`'s signature.
 type Observable<T> = { subscribe(observer: { next: (v: T) => void; error: (e: unknown) => void; complete: () => void }): void };
+
+describe('child environment', () => {
+    const saved = { PORT: process.env.PORT, API_ONLY_SECRET: process.env.API_ONLY_SECRET };
+    afterEach(() => {
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    });
+
+    const printEnv = script('process.stdout.write(JSON.stringify(process.env));');
+
+    it('exec does not pass the API environment (PORT) but keeps PATH', async () => {
+        process.env.PORT = '/var/run/unraid-api.sock';
+        process.env.API_ONLY_SECRET = 'x';
+        const result = await nodeRunner().exec(printEnv);
+        const env = JSON.parse(result.stdout) as Record<string, string>;
+        expect(env.PORT).toBeUndefined();
+        expect(env.API_ONLY_SECRET).toBeUndefined();
+        expect(env.PATH).toBe(process.env.PATH);
+    });
+
+    it('execStreaming does not pass the API environment (PORT) but keeps PATH', async () => {
+        process.env.PORT = '/var/run/unraid-api.sock';
+        const events = await new Promise<ComposeStreamEvent[]>((resolve, reject) => {
+            const seen: ComposeStreamEvent[] = [];
+            nodeRunner().execStreaming(printEnv).subscribe({
+                next: (e) => seen.push(e),
+                error: reject,
+                complete: () => resolve(seen),
+            });
+        });
+        const line = events.find((e) => e.type === 'line');
+        const env = JSON.parse((line as { line: string }).line) as Record<string, string>;
+        expect(env.PORT).toBeUndefined();
+        expect(env.PATH).toBe(process.env.PATH);
+    });
+});
