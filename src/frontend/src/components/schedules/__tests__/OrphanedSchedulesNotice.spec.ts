@@ -122,10 +122,13 @@ describe('OrphanedSchedulesNotice', () => {
     const { wrapper, store } = mountNotice(sample());
     const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
     await openDetails(wrapper);
+    vi.mocked(store.fetchOrphans).mockClear();
 
     q('[data-testid="orphaned-row-disable"]')[0].click();
     await flushPromises();
     expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false, pin: true }]);
+    // The list refreshes even if the store's schedule refetch changed nothing.
+    expect(store.fetchOrphans).toHaveBeenCalled();
   });
 
   it('asks before deleting a row, then deletes only that id', async () => {

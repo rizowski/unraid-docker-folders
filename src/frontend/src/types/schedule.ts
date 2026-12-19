@@ -124,7 +124,8 @@ export const DISABLED_REASON_TEXT: Record<DisabledReason, string> = {
 
 /** The marker a schedule row shows when the plugin switched it off, or null. */
 export function disabledReasonLabel(reason: DisabledReason | null | undefined): string | null {
-  return reason ? `Disabled: ${DISABLED_REASON_TEXT[reason]}` : null;
+  const text = reason ? DISABLED_REASON_TEXT[reason] : undefined;
+  return text ? `Disabled: ${text}` : null;
 }
 
 export interface Schedule {

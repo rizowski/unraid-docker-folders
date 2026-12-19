@@ -49,12 +49,14 @@
                 v-if="g.disableIds.length"
                 class="nav-btn"
                 :disabled="busy"
+                :class="{ 'opacity-50 cursor-not-allowed': busy }"
                 data-testid="orphaned-group-disable"
                 @click="disable(g.disableIds)"
               >{{ g.anyOn ? 'Disable all' : 'Keep all off' }}</button>
               <button
                 class="nav-btn warning"
                 :disabled="busy"
+                :class="{ 'opacity-50 cursor-not-allowed': busy }"
                 data-testid="orphaned-group-delete"
                 @click="askDelete(g.allIds, `all ${plural(g.items.length)} of ${g.target}`)"
               >Delete all</button>
@@ -75,12 +77,14 @@
                   v-if="canDisable(o)"
                   class="nav-btn"
                   :disabled="busy"
+                  :class="{ 'opacity-50 cursor-not-allowed': busy }"
                   data-testid="orphaned-row-disable"
                   @click="disable([o.id])"
                 >{{ o.enabled ? 'Disable' : 'Keep off' }}</button>
                 <button
                   class="nav-btn warning"
                   :disabled="busy"
+                  :class="{ 'opacity-50 cursor-not-allowed': busy }"
                   data-testid="orphaned-row-delete"
                   @click="askDelete([o.id], `the schedule \u201c${o.name}\u201d`)"
                 >Delete</button>
@@ -97,6 +101,7 @@
       <button
         class="nav-btn warning"
         :disabled="busy"
+        :class="{ 'opacity-50 cursor-not-allowed': busy }"
         data-testid="orphaned-schedules-confirm"
         @click="askDelete(scheduleStore.orphans.map((o) => o.id), `all ${plural(count, 'orphaned schedule')}`)"
       >
@@ -160,7 +165,8 @@ const groups = computed(() => {
 
 function stateLabel(o: OrphanedSchedule): string {
   if (o.enabled) return 'On';
-  return o.disabled_reason ? `Off: ${DISABLED_REASON_TEXT[o.disabled_reason]}` : 'Off';
+  const text = o.disabled_reason ? DISABLED_REASON_TEXT[o.disabled_reason] : undefined;
+  return text ? `Off: ${text}` : 'Off';
 }
 
 function openDetails() {
@@ -177,18 +183,20 @@ function close() {
 async function run(action: () => Promise<{ success: boolean; error?: string }>, fallback: string) {
   busy.value = true;
   failure.value = null;
-  // On success the store refetches the schedules, and the watcher below
-  // refetches the orphans.
+  // On success the store's action has refetched what changed.
   const result = await action();
   if (!result.success) failure.value = result.error ?? fallback;
   busy.value = false;
 }
 
 function disable(ids: number[]) {
-  return run(
-    () => scheduleStore.bulkSetEnabled(ids.map((id) => ({ id, enabled: false, pin: true }))),
-    'Could not disable the schedules',
-  );
+  // Refetch the orphans here too: the schedules watcher fires only when the
+  // store's own refetch succeeds, and a row left "On" would offer Disable again.
+  return run(async () => {
+    const result = await scheduleStore.bulkSetEnabled(ids.map((id) => ({ id, enabled: false, pin: true })));
+    if (result.success) await scheduleStore.fetchOrphans();
+    return result;
+  }, 'Could not disable the schedules');
 }
 
 function askDelete(ids: number[], what: string) {
