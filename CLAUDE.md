@@ -101,7 +101,8 @@ refactor. Suppress a genuine false positive inline with
 `CHANGELOG.md`, the PLG `<CHANGES>`, the tag and the GitHub release all show
 the same notes. With the `ANTHROPIC_API_KEY` repository secret, Claude sorts
 the commits into New, Improved and Fixed, and puts work a user never sees on
-one "Internal fixes and performance improvements" line. Without the key, or
+one "Internal fixes and performance improvements" line. The prompt asks for
+short, plain items (about 15 words, no technical detail) and at most 6 in all. Without the key, or
 when the call fails, `feat` commits go to New, `fix` commits to Fixed, and the
 rest to that internal line. A commit message that names a GitHub issue
 (`#123`) marks a fix as user reported, so it is always listed. Each item ends with the
