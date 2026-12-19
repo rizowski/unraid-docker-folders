@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import OrphanedSchedulesNotice from '../OrphanedSchedulesNotice.vue';
 import { useScheduleStore } from '@/stores/schedules';
@@ -47,40 +47,123 @@ describe('OrphanedSchedulesNotice', () => {
     expect(wrapper.text()).toContain('back on if its container returns');
   });
 
-  it('shows the count and lists the orphans in the confirm modal', async () => {
-    const { wrapper } = mountNotice([orphan(1, 'test-app'), orphan(2, 'nginx')]);
-    expect(wrapper.text()).toContain('2 orphaned schedules');
+  const root = () => document.getElementById(APP_ROOT)!;
+  const q = (sel: string) => Array.from(root().querySelectorAll<HTMLButtonElement>(sel));
+  const confirmDelete = () =>
+    Array.from(root().querySelectorAll<HTMLButtonElement>('button'))
+      .filter((b) => b.textContent?.trim() === 'Delete')
+      .pop()!; // the confirm modal renders last
 
-    await wrapper.find('button.nav-btn').trigger('click');
+  async function openDetails(wrapper: ReturnType<typeof mountNotice>['wrapper']) {
+    await wrapper.find('[data-testid="orphaned-schedules-details"]').trigger('click');
+  }
 
-    const list = document.getElementById(APP_ROOT)?.querySelector('[data-testid="orphaned-schedules-list"]');
-    expect(list?.textContent).toContain('test-app');
-    expect(list?.textContent).toContain('nginx');
+  const sample = (): OrphanedSchedule[] => [
+    { ...orphan(1, 'db'), enabled: true },
+    { ...orphan(2, 'db'), enabled: false, disabled_reason: 'container_missing' },
+    { ...orphan(3, 'web'), enabled: false, disabled_reason: 'repeated_failures' },
+    { ...orphan(4, 'web'), enabled: false },
+  ];
+
+  it('has a Details button and no direct remove button in the banner', async () => {
+    const { wrapper } = mountNotice([orphan(1, 'test-app')]);
+    expect(wrapper.text()).toContain('Details');
+    expect(wrapper.text()).not.toContain('Remove orphaned');
   });
 
-  it('removes the listed ids only after the confirm click', async () => {
-    const { wrapper, store } = mountNotice([orphan(1, 'test-app'), orphan(2, 'nginx')]);
-    const remove = vi.spyOn(store, 'removeOrphans').mockResolvedValue({ success: true });
+  it('groups schedules under their missing container with their state', async () => {
+    const { wrapper } = mountNotice(sample());
+    await openDetails(wrapper);
 
-    await wrapper.find('button.nav-btn').trigger('click');
+    const groups = Array.from(root().querySelectorAll('[data-testid="orphaned-group"]'));
+    expect(groups.map((g) => g.querySelector('[data-testid="orphaned-group-name"]')?.textContent)).toEqual(['db', 'web']);
+    expect(groups[0].querySelectorAll('[data-testid="orphaned-row"]')).toHaveLength(2);
+    const states = Array.from(root().querySelectorAll('[data-testid="orphaned-row-state"]')).map((e) => e.textContent);
+    expect(states).toEqual(['On', 'Off: container missing', 'Off: failed 3 times', 'Off']);
+    expect(root().textContent).toContain('stays off, even if its container comes back');
+  });
+
+  it('shows row Disable only for a schedule that is on', async () => {
+    const { wrapper } = mountNotice(sample());
+    await openDetails(wrapper);
+    expect(q('[data-testid="orphaned-row-disable"]')).toHaveLength(1);
+    expect(q('[data-testid="orphaned-row-delete"]')).toHaveLength(4);
+    // Only the group with a schedule that is on offers Disable all.
+    expect(q('[data-testid="orphaned-group-disable"]')).toHaveLength(1);
+  });
+
+  it('disables one schedule and a whole container without asking', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
+    await openDetails(wrapper);
+
+    q('[data-testid="orphaned-row-disable"]')[0].click();
+    await flushPromises();
+    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false }]);
+
+    q('[data-testid="orphaned-group-disable"]')[0].click();
+    await flushPromises();
+    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false }]);
+  });
+
+  it('asks before deleting a row, then deletes only that id', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    const remove = vi.spyOn(store, 'removeOrphans').mockResolvedValue({ success: true });
+    await openDetails(wrapper);
+
+    q('[data-testid="orphaned-row-delete"]')[2].click();
+    await flushPromises();
     expect(remove).not.toHaveBeenCalled();
 
-    const confirm = document
-      .getElementById(APP_ROOT)
-      ?.querySelector<HTMLButtonElement>('[data-testid="orphaned-schedules-confirm"]');
-    confirm?.click();
-
-    expect(remove).toHaveBeenCalledWith([1, 2]);
+    confirmDelete().click();
+    await flushPromises();
+    expect(remove).toHaveBeenCalledWith([3]);
   });
 
-  it('does not promise an automatic removal', async () => {
-    const { wrapper } = mountNotice([orphan(1, 'test-app')]);
+  it('deletes every schedule of one container after confirming', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    const remove = vi.spyOn(store, 'removeOrphans').mockResolvedValue({ success: true });
+    await openDetails(wrapper);
 
-    await wrapper.find('button.nav-btn').trigger('click');
+    q('[data-testid="orphaned-group-delete"]')[1].click();
+    await flushPromises();
+    expect(remove).not.toHaveBeenCalled();
+    confirmDelete().click();
+    await flushPromises();
+    expect(remove).toHaveBeenCalledWith([3, 4]);
+  });
 
-    const list = document.getElementById(APP_ROOT)?.querySelector('[data-testid="orphaned-schedules-list"]');
-    expect(list?.textContent).toContain('test-app');
-    expect(document.getElementById(APP_ROOT)?.textContent).not.toContain('removed automatically');
-    expect(document.getElementById(APP_ROOT)?.textContent).not.toContain('24 hours');
+  it('"Delete all N" confirms first, then sends every id', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    const remove = vi.spyOn(store, 'removeOrphans').mockResolvedValue({ success: true });
+    await openDetails(wrapper);
+    expect(q('[data-testid="orphaned-schedules-confirm"]')[0].textContent).toContain('Delete all 4');
+
+    q('[data-testid="orphaned-schedules-confirm"]')[0].click();
+    await flushPromises();
+    expect(remove).not.toHaveBeenCalled();
+    confirmDelete().click();
+    await flushPromises();
+    expect(remove).toHaveBeenCalledWith([1, 2, 3, 4]);
+  });
+
+  it('shows a failure inline and keeps the popup open', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    vi.spyOn(store, 'removeOrphans').mockResolvedValue({ success: false, error: 'boom' });
+    await openDetails(wrapper);
+    q('[data-testid="orphaned-row-delete"]')[0].click();
+    await flushPromises();
+    confirmDelete().click();
+    await flushPromises();
+    expect(root().querySelector('[data-testid="orphaned-failure"]')?.textContent).toBe('boom');
+  });
+
+  it('closes the popup when no orphans remain', async () => {
+    const { wrapper, store } = mountNotice(sample());
+    await openDetails(wrapper);
+    expect(root().querySelector('[data-testid="orphaned-schedules-list"]')).not.toBeNull();
+    store.orphans = [];
+    await flushPromises();
+    expect(root().querySelector('[data-testid="orphaned-schedules-list"]')).toBeNull();
   });
 });
