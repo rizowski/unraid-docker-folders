@@ -86,7 +86,7 @@
                   class="icon-btn text-text-secondary hover:text-text"
                   :disabled="busy"
                   :class="{ 'opacity-50 cursor-not-allowed': busy }"
-                  :aria-label="o.enabled ? 'Disable' : 'Keep off'"
+                  :aria-label="o.enabled ? `Disable ${rowName(o)}` : `Keep ${rowName(o)} off`"
                   :title="o.enabled ? 'Disable' : 'Keep off'"
                   data-testid="orphaned-row-disable"
                   @click="disable([o.id])"
@@ -97,7 +97,7 @@
                   class="icon-btn text-text-secondary hover:text-error"
                   :disabled="busy"
                   :class="{ 'opacity-50 cursor-not-allowed': busy }"
-                  aria-label="Delete"
+                  :aria-label="`Delete ${rowName(o)}`"
                   title="Delete"
                   data-testid="orphaned-row-delete"
                   @click="askDelete([o.id], `the schedule \u201c${o.name}\u201d`)"
@@ -163,6 +163,9 @@ const plural = (n: number, word = 'schedule') => `${n} ${word}${n === 1 ? '' : '
  * pins it off, so it stays off even if the re-enable setting is turned on.
  */
 const canDisable = (o: OrphanedSchedule) => o.enabled || o.disabled_reason === 'container_missing';
+
+/** The name a screen reader hears for a row; same fallback as the delete prompt elsewhere. */
+const rowName = (o: OrphanedSchedule) => o.name || 'this schedule';
 
 /** Orphans grouped by the missing container, in first-seen order. */
 const groups = computed(() => {

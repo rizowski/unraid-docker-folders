@@ -98,7 +98,8 @@ describe('OrphanedSchedulesNotice', () => {
     await openDetails(wrapper);
 
     const rowButtons = q('[data-testid="orphaned-row-disable"]');
-    expect(rowButtons.map((b) => b.getAttribute('aria-label'))).toEqual(['Disable', 'Keep off']);
+    expect(rowButtons.map((b) => b.getAttribute('aria-label'))).toEqual(['Disable Restart db', 'Keep Restart db off']);
+    expect(rowButtons.map((b) => b.getAttribute('title'))).toEqual(['Disable', 'Keep off']);
     rowButtons[1].click();
     await flushPromises();
     expect(bulk).toHaveBeenLastCalledWith([{ id: 2, enabled: false, pin: true }]);
@@ -110,6 +111,17 @@ describe('OrphanedSchedulesNotice', () => {
       { id: 1, enabled: false, pin: true },
       { id: 2, enabled: false, pin: true },
     ]);
+  });
+
+  it('names the schedule in each row button label so rows can be told apart', async () => {
+    const { wrapper } = mountNotice([
+      { ...orphan(1, 'db'), name: 'Nightly backup' },
+      { ...orphan(2, 'db'), name: 'Weekly restart' },
+    ]);
+    await openDetails(wrapper);
+    const labelsOf = (id: string) => q(`[data-testid="${id}"]`).map((b) => b.getAttribute('aria-label'));
+    expect(labelsOf('orphaned-row-disable')).toEqual(['Disable Nightly backup', 'Disable Weekly restart']);
+    expect(labelsOf('orphaned-row-delete')).toEqual(['Delete Nightly backup', 'Delete Weekly restart']);
   });
 
   it('labels the container action Keep all off when none of its schedules is on', async () => {
