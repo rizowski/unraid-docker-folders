@@ -24,8 +24,9 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { composeChildEnv } from './child-env.js';
 import { Observable } from 'rxjs';
+
+import { composeChildEnv } from './child-env.js';
 
 /** Injection token for the `ComposeRunner`. Overridden with a fake in every test. */
 export const COMPOSE_RUNNER_TOKEN = 'DOCKER_FOLDERS_COMPOSE_RUNNER';

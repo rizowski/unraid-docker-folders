@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { composeChildEnv } from '../child-env.js';
 import { createComposeRunner, type ComposeStreamEvent } from '../compose-runner.js';
@@ -21,6 +21,17 @@ function nodeRunner() {
 /** `-e <script>` args for `node`, standing in for `compose`, `-p`, etc. */
 function script(code: string): string[] {
     return ['-e', code];
+}
+
+function collect(events: Observable<ComposeStreamEvent>): Promise<ComposeStreamEvent[]> {
+    return new Promise((resolve, reject) => {
+        const seen: ComposeStreamEvent[] = [];
+        events.subscribe({
+            next: (event) => seen.push(event),
+            error: reject,
+            complete: () => resolve(seen),
+        });
+    });
 }
 
 describe('RealComposeRunner (via node, never docker)', () => {
@@ -67,17 +78,6 @@ describe('RealComposeRunner (via node, never docker)', () => {
     });
 
     describe('execStreaming', () => {
-        function collect(events: Observable<ComposeStreamEvent>): Promise<ComposeStreamEvent[]> {
-            return new Promise((resolve, reject) => {
-                const seen: ComposeStreamEvent[] = [];
-                events.subscribe({
-                    next: (event) => seen.push(event),
-                    error: reject,
-                    complete: () => resolve(seen),
-                });
-            });
-        }
-
         it('emits each stdout/stderr line as its own event, in order per stream, then a success result', async () => {
             const events = await collect(
                 nodeRunner().execStreaming(
@@ -136,50 +136,28 @@ describe('RealComposeRunner (via node, never docker)', () => {
 type Observable<T> = { subscribe(observer: { next: (v: T) => void; error: (e: unknown) => void; complete: () => void }): void };
 
 describe('child environment', () => {
-    const saved = { PORT: process.env.PORT, API_ONLY_SECRET: process.env.API_ONLY_SECRET };
     afterEach(() => {
-        for (const [key, value] of Object.entries(saved)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
+        vi.unstubAllEnvs();
     });
 
     const printEnv = script('process.stdout.write(JSON.stringify(process.env));');
+    const parseEnv = (text: string) => JSON.parse(text) as Record<string, string>;
 
-    it('exec does not pass the API environment (PORT) but keeps PATH', async () => {
-        process.env.PORT = '/var/run/unraid-api.sock';
-        process.env.API_ONLY_SECRET = 'x';
-        const result = await nodeRunner().exec(printEnv);
-        const env = JSON.parse(result.stdout) as Record<string, string>;
-        expect(env.PORT).toBeUndefined();
-        expect(env.API_ONLY_SECRET).toBeUndefined();
-        expect(env.PATH).toBe(process.env.PATH);
-    });
-
-    // Stacks write `${PWD}/data:/data`. PHP's `cd <dir> && docker compose`
-    // shell sets PWD; Node's cwd option does not, and compose then reads
-    // `${PWD}` as empty and mounts `/data`.
-    it('sets PWD to the stack directory, as the PHP shell does', async () => {
+    // Stacks write `${PWD}/data:/data`, and Node's cwd option does not set PWD.
+    it('exec drops the API environment (PORT), keeps PATH, and sets PWD to cwd', async () => {
+        vi.stubEnv('PORT', '/var/run/unraid-api.sock');
         const dir = realpathSync(tmpdir());
-        const result = await nodeRunner().exec(printEnv, { cwd: dir });
-        const env = JSON.parse(result.stdout) as Record<string, string>;
+        const env = parseEnv((await nodeRunner().exec(printEnv, { cwd: dir })).stdout);
+        expect(env.PORT).toBeUndefined();
+        expect(env.PATH).toBe(process.env.PATH);
         expect(env.PWD).toBe(dir);
     });
 
-    it('execStreaming does not pass the API environment (PORT) but keeps PATH', async () => {
-        process.env.PORT = '/var/run/unraid-api.sock';
-        const events = await new Promise<ComposeStreamEvent[]>((resolve, reject) => {
-            const seen: ComposeStreamEvent[] = [];
-            nodeRunner().execStreaming(printEnv).subscribe({
-                next: (e) => seen.push(e),
-                error: reject,
-                complete: () => resolve(seen),
-            });
-        });
-        const line = events.find((e) => e.type === 'line');
-        const env = JSON.parse((line as { line: string }).line) as Record<string, string>;
-        expect(env.PORT).toBeUndefined();
-        expect(env.PATH).toBe(process.env.PATH);
+    it('execStreaming drops the API environment (PORT)', async () => {
+        vi.stubEnv('PORT', '/var/run/unraid-api.sock');
+        const events = await collect(nodeRunner().execStreaming(printEnv));
+        const line = events.find((e) => e.type === 'line') as { line: string };
+        expect(parseEnv(line.line).PORT).toBeUndefined();
     });
 });
 

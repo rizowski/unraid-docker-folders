@@ -1,24 +1,12 @@
 /**
- * The environment a `docker compose` child gets.
+ * The environment a `docker compose` child gets. Compose lets the process
+ * environment beat `.env` files and `${VAR:-default}`, and the Unraid API runs
+ * with variables such as `PORT=/var/run/unraid-api.sock`, so the child gets
+ * only what the docker CLI needs (PATH, HOME, the DOCKER_* selectors) plus
+ * locale and timezone, as PHP's cleared php-fpm environment does.
  *
- * Compose gives the process environment priority over `.env` files and over
- * `${VAR:-default}` defaults in the compose file. The Unraid API process sets
- * variables of its own (for example `PORT=/var/run/unraid-api.sock`), so a
- * child that inherits them reads a stack's `${PORT:-4310}` as the socket path
- * and fails with "no port specified". The PHP backend does not have this
- * problem: php-fpm clears the environment (`clear_env`) and cron starts the
- * runner with a bare one. This allowlist gives the plugin the same result.
- *
- * Kept: what the docker CLI needs to run and find the daemon (PATH, HOME, and
- * the DOCKER_HOST / DOCKER_CONFIG / DOCKER_CONTEXT selectors, with the TLS
- * pair a tcp DOCKER_HOST needs), plus locale and timezone. Everything else,
- * including COMPOSE_* and any API-only variable, is dropped. Proxy variables
- * are not needed: the daemon pulls images, not the CLI.
- *
- * PWD is set to the child's working directory. PHP runs compose through
- * `cd <dir> && ...` in `/bin/sh`, which sets it, and stacks use `${PWD}` in
- * bind mounts. Node's `cwd` option does not set it, and compose does not
- * fill it in: unset, `${PWD}/data` becomes `/data`.
+ * PWD is set to the child's working directory, as PHP's `cd <dir> &&` shell
+ * sets it. Stacks use `${PWD}` in bind mounts, and compose does not fill it in.
  */
 const ALLOWED_ENV = [
     'PATH',
