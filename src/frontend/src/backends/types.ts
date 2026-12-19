@@ -203,7 +203,6 @@ export interface Backend {
     update(id: number, body: Partial<Schedule>): Promise<BackendResult<ErrorBody>>;
     remove(id: number): Promise<BackendResult<ErrorBody>>;
     toggle(id: number, body: { enabled: boolean }): Promise<BackendResult<ErrorBody>>;
-    /** `pin` clears what the plugin switched off even when `enabled` does not change. */
     bulkToggle(body: { updates: ScheduleToggle[] }): Promise<BackendResult<ErrorBody>>;
     bulkDelete(body: { ids: number[] }): Promise<BackendResult<ErrorBody>>;
     /** `docker_available` false means Docker did not answer, and no schedule is reported. */

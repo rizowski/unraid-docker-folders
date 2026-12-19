@@ -359,11 +359,7 @@ export class ScheduleService {
         return true;
     }
 
-    /**
-     * Rows may move in either direction in one call. Unknown ids are skipped.
-     * `pin` clears what the plugin switched off even when `enabled` does not
-     * change, as `ScheduleManager::bulkSetEnabled` does.
-     */
+    /** Rows may move in either direction in one call. Unknown ids are skipped. For `pin` see `setEnabled`. */
     bulkSetEnabled(updates: { id: number; enabled: boolean; pin?: boolean | null }[]): number {
         const changed = this.db.write((db) => {
             const now = nowSeconds();

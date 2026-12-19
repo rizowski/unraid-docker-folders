@@ -377,9 +377,8 @@ class ScheduleManager
   /**
    * Apply enabled/disabled to many schedules in one transaction.
    *
-   * $updates is a list of ['id' => int, 'enabled' => bool, 'pin' => bool?].
-   * `pin` clears what the plugin switched off even when `enabled` does not
-   * change (see enabledUpdate). Rows may move in
+   * $updates is a list of ['id' => int, 'enabled' => bool, 'pin' => bool?];
+   * for `pin` see enabledUpdate. Rows may move in
    * either direction in the same call, which is why this takes a per-row value
    * rather than one flag for the whole set.
    *

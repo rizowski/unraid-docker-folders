@@ -83,17 +83,16 @@ describe('OrphanedSchedulesNotice', () => {
     expect(root().textContent).toContain('stays off, even if its container comes back');
   });
 
-  it('shows row Disable only for a schedule that is on', async () => {
+  it('shows row Disable only for a schedule that is on or off until its container returns', async () => {
     const { wrapper } = mountNotice(sample());
     await openDetails(wrapper);
-    expect(q('[data-testid="orphaned-row-disable"]')).toHaveLength(1);
+    expect(q('[data-testid="orphaned-row-disable"]')).toHaveLength(2);
     expect(q('[data-testid="orphaned-row-delete"]')).toHaveLength(4);
-    // Only the group with a schedule that is on offers Disable all.
+    // web's schedules are off for good already, so only db offers Disable all.
     expect(q('[data-testid="orphaned-group-disable"]')).toHaveLength(1);
   });
 
-  it('offers Keep off for a schedule the plugin switched off when the container may return', async () => {
-    useSettingsStore().schedulesReenableOnReturn = true;
+  it('offers Keep off for a schedule the plugin switched off until its container returns', async () => {
     const { wrapper, store } = mountNotice(sample());
     const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
     await openDetails(wrapper);
@@ -114,22 +113,17 @@ describe('OrphanedSchedulesNotice', () => {
   });
 
   it('labels the container action Keep all off when none of its schedules is on', async () => {
-    useSettingsStore().schedulesReenableOnReturn = true;
     const { wrapper } = mountNotice([{ ...orphan(5, 'cache'), enabled: false, disabled_reason: 'container_missing' }]);
     await openDetails(wrapper);
     expect(q('[data-testid="orphaned-group-disable"]').map((b) => b.textContent?.trim())).toEqual(['Keep all off']);
   });
 
-  it('disables one schedule and a whole container without asking', async () => {
+  it('disables a schedule without asking', async () => {
     const { wrapper, store } = mountNotice(sample());
     const bulk = vi.spyOn(store, 'bulkSetEnabled').mockResolvedValue({ success: true });
     await openDetails(wrapper);
 
     q('[data-testid="orphaned-row-disable"]')[0].click();
-    await flushPromises();
-    expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false, pin: true }]);
-
-    q('[data-testid="orphaned-group-disable"]')[0].click();
     await flushPromises();
     expect(bulk).toHaveBeenLastCalledWith([{ id: 1, enabled: false, pin: true }]);
   });
@@ -184,6 +178,15 @@ describe('OrphanedSchedulesNotice', () => {
     confirmDelete().click();
     await flushPromises();
     expect(root().querySelector('[data-testid="orphaned-failure"]')?.textContent).toBe('boom');
+  });
+
+  it('refetches the orphans whenever the schedule list changes', async () => {
+    const { store } = mountNotice(sample());
+    const fetchOrphans = vi.mocked(store.fetchOrphans);
+    const before = fetchOrphans.mock.calls.length;
+    store.schedules = [];
+    await flushPromises();
+    expect(fetchOrphans.mock.calls.length).toBe(before + 1);
   });
 
   it('closes the popup when no orphans remain', async () => {

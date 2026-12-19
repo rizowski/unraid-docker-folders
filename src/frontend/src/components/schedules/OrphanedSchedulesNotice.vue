@@ -43,20 +43,20 @@
         >
           <header class="flex items-center gap-2 p-2 border-b border-border bg-bg">
             <span class="text-sm font-semibold text-warning truncate" data-testid="orphaned-group-name">{{ g.target }}</span>
-            <span class="text-xs text-text-secondary shrink-0">{{ g.items.length }} {{ g.items.length === 1 ? 'schedule' : 'schedules' }}</span>
+            <span class="text-xs text-text-secondary shrink-0">{{ plural(g.items.length) }}</span>
             <span class="ml-auto flex gap-1 shrink-0">
               <button
-                v-if="g.items.some(canDisable)"
+                v-if="g.disableIds.length"
                 class="nav-btn"
                 :disabled="busy"
                 data-testid="orphaned-group-disable"
-                @click="disable(g.items.filter(canDisable).map((o) => o.id))"
-              >{{ g.items.some((o) => o.enabled) ? 'Disable all' : 'Keep all off' }}</button>
+                @click="disable(g.disableIds)"
+              >{{ g.anyOn ? 'Disable all' : 'Keep all off' }}</button>
               <button
                 class="nav-btn warning"
                 :disabled="busy"
                 data-testid="orphaned-group-delete"
-                @click="askDelete(g.items.map((o) => o.id), `all ${g.items.length} ${g.items.length === 1 ? 'schedule' : 'schedules'} of ${g.target}`)"
+                @click="askDelete(g.allIds, `all ${plural(g.items.length)} of ${g.target}`)"
               >Delete all</button>
             </span>
           </header>
@@ -98,7 +98,7 @@
         class="nav-btn warning"
         :disabled="busy"
         data-testid="orphaned-schedules-confirm"
-        @click="askDelete(scheduleStore.orphans.map((o) => o.id), `all ${count} orphaned ${count === 1 ? 'schedule' : 'schedules'}`)"
+        @click="askDelete(scheduleStore.orphans.map((o) => o.id), `all ${plural(count, 'orphaned schedule')}`)"
       >
         Delete all {{ count }}
       </button>
@@ -122,7 +122,7 @@ import BaseModal from '@/components/BaseModal.vue';
 import ConfirmModal from '@/components/ConfirmModal.vue';
 import { useScheduleStore } from '@/stores/schedules';
 import { useSettingsStore } from '@/stores/settings';
-import { SCHEDULE_ACTION_LABELS } from '@/types/schedule';
+import { DISABLED_REASON_TEXT, SCHEDULE_ACTION_LABELS } from '@/types/schedule';
 import type { OrphanedSchedule } from '@/types/schedule';
 
 const scheduleStore = useScheduleStore();
@@ -133,6 +133,14 @@ const failure = ref<string | null>(null);
 const pendingDelete = ref<{ ids: number[]; what: string } | null>(null);
 const count = computed(() => scheduleStore.orphans.length);
 
+const plural = (n: number, word = 'schedule') => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * On, or off only until its container returns. Disabling the second kind
+ * pins it off, so it stays off even if the re-enable setting is turned on.
+ */
+const canDisable = (o: OrphanedSchedule) => o.enabled || o.disabled_reason === 'container_missing';
+
 /** Orphans grouped by the missing container, in first-seen order. */
 const groups = computed(() => {
   const byTarget = new Map<string, OrphanedSchedule[]>();
@@ -141,22 +149,18 @@ const groups = computed(() => {
     if (list) list.push(o);
     else byTarget.set(o.target_id, [o]);
   }
-  return [...byTarget].map(([target, items]) => ({ target, items }));
+  return [...byTarget].map(([target, items]) => ({
+    target,
+    items,
+    allIds: items.map((o) => o.id),
+    disableIds: items.filter(canDisable).map((o) => o.id),
+    anyOn: items.some((o) => o.enabled),
+  }));
 });
 
 function stateLabel(o: OrphanedSchedule): string {
   if (o.enabled) return 'On';
-  if (o.disabled_reason === 'container_missing') return 'Off: container missing';
-  if (o.disabled_reason === 'repeated_failures') return 'Off: failed 3 times';
-  return 'Off';
-}
-
-/**
- * On, or off only until its container returns (the re-enable setting is on
- * and the plugin switched it off). Disabling the second kind pins it off.
- */
-function canDisable(o: OrphanedSchedule): boolean {
-  return o.enabled || (settingsStore.schedulesReenableOnReturn && o.disabled_reason === 'container_missing');
+  return o.disabled_reason ? `Off: ${DISABLED_REASON_TEXT[o.disabled_reason]}` : 'Off';
 }
 
 function openDetails() {
@@ -173,15 +177,14 @@ function close() {
 async function run(action: () => Promise<{ success: boolean; error?: string }>, fallback: string) {
   busy.value = true;
   failure.value = null;
+  // On success the store refetches the schedules, and the watcher below
+  // refetches the orphans.
   const result = await action();
-  if (result.success) await scheduleStore.fetchOrphans();
-  else failure.value = result.error ?? fallback;
+  if (!result.success) failure.value = result.error ?? fallback;
   busy.value = false;
 }
 
 function disable(ids: number[]) {
-  // `pin` clears the plugin's own mark, so the schedule stays off when its
-  // container returns.
   return run(
     () => scheduleStore.bulkSetEnabled(ids.map((id) => ({ id, enabled: false, pin: true }))),
     'Could not disable the schedules',

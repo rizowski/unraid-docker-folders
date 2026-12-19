@@ -116,11 +116,15 @@ export interface PathSuggestion {
  */
 export type DisabledReason = 'container_missing' | 'repeated_failures';
 
+/** Why the plugin switched a schedule off, in a few words. */
+export const DISABLED_REASON_TEXT: Record<DisabledReason, string> = {
+  container_missing: 'container missing',
+  repeated_failures: 'failed 3 times',
+};
+
 /** The marker a schedule row shows when the plugin switched it off, or null. */
 export function disabledReasonLabel(reason: DisabledReason | null | undefined): string | null {
-  if (reason === 'container_missing') return 'Disabled: container missing';
-  if (reason === 'repeated_failures') return 'Disabled: failed 3 times';
-  return null;
+  return reason ? `Disabled: ${DISABLED_REASON_TEXT[reason]}` : null;
 }
 
 export interface Schedule {
@@ -189,11 +193,7 @@ export const CRON_PRESETS: Record<CronPreset, { label: string; expression: strin
   custom: { label: 'Custom cron', expression: null },
 };
 
-/**
- * One row of a bulk enable/disable. `pin` clears what the plugin switched
- * off (`disabled_reason`) even when `enabled` does not change, so a schedule
- * the user keeps off stays off when its container returns (#62).
- */
+/** One row of a bulk enable/disable. `pin` clears `disabled_reason` even when `enabled` does not change. */
 export interface ScheduleToggle {
   id: number;
   enabled: boolean;
