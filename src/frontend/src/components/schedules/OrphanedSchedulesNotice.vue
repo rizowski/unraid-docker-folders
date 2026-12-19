@@ -55,7 +55,7 @@
                 data-testid="orphaned-group-disable"
                 @click="disable(g.disableIds)"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg>
+                <IconPause :size="14" />
               </button>
               <button
                 class="icon-btn text-text-secondary hover:text-error"
@@ -91,7 +91,7 @@
                   data-testid="orphaned-row-disable"
                   @click="disable([o.id])"
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg>
+                  <IconPause :size="14" />
                 </button>
                 <button
                   class="icon-btn text-text-secondary hover:text-error"
@@ -141,6 +141,7 @@
 import { computed, ref, watch } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import ConfirmModal from '@/components/ConfirmModal.vue';
+import IconPause from '@/components/icons/IconPause.vue';
 import IconTrash from '@/components/icons/IconTrash.vue';
 import { useScheduleStore } from '@/stores/schedules';
 import { useSettingsStore } from '@/stores/settings';
