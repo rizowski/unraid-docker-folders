@@ -1,5 +1,6 @@
 <template>
-  <div class="widget-row flex flex-wrap items-center gap-x-2 py-1 pl-2 pr-1 min-w-0" :class="{ 'opacity-60': busy }">
+  <div class="widget-row min-w-0" :class="{ 'opacity-60': busy }">
+  <div class="flex items-center gap-2 py-1 pl-2 pr-1 min-w-0">
     <ContainerIcon
       v-if="showIcon"
       :src="container.icon || FALLBACK_CONTAINER_ICON"
@@ -96,19 +97,20 @@
       @track="trackQuick"
       @open-change="(open, bottom) => emit('menu-open-change', open, bottom)"
     />
+  </div>
     <!-- Stop and Restart ask first, with the card's wording. The Folders page
          dialog is drawn by Folders.page in the parent, and the dashboard tile
          has no such handler, so the confirm sits inline under the row. -->
-    <div v-if="confirmAction" class="basis-full flex items-center gap-2 py-1 pr-1 text-sm text-text" role="alertdialog" :aria-label="confirmConfig.title">
-      <span class="flex-1 min-w-0 truncate" :title="confirmConfig.message">{{ confirmConfig.message }}</span>
-      <button type="button" class="nav-btn" @click="confirmAction = null">Cancel</button>
+    <div v-if="confirmAction" class="flex flex-wrap items-center gap-2 py-1 pl-2 pr-1 text-sm text-text" role="alertdialog" :aria-label="confirmConfig.title" @keydown.esc="confirmAction = null">
+      <span class="flex-1 min-w-[8rem] break-words">{{ confirmConfig.message }}</span>
+      <button ref="cancelBtn" type="button" class="nav-btn" @click="confirmAction = null">Cancel</button>
       <button type="button" class="nav-btn" :class="confirmConfig.variant === 'danger' ? 'warning' : 'active'" @click="handleConfirm">{{ confirmConfig.label }}</button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import ContainerIcon from '@/components/docker/ContainerIcon.vue';
 import ActionFailureLine from '@/components/docker/ActionFailureLine.vue';
 import PortProblemLine from '@/components/docker/PortProblemLine.vue';
@@ -225,6 +227,11 @@ const narrow = useNarrowFrame();
 const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state }));
 
 const confirmAction = ref<'stop' | 'restart' | null>(null);
+
+const cancelBtn = ref<HTMLButtonElement | null>(null);
+// Focus the safe choice, and drop a prompt the container's state has outrun.
+watch(confirmAction, (a) => { if (a) void nextTick(() => cancelBtn.value?.focus()); });
+watch(() => [props.container.id, props.container.state], () => { confirmAction.value = null; });
 
 // Same title, message and button labels as the Folders page card.
 const confirmConfig = computed(() =>
