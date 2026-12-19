@@ -158,7 +158,9 @@ class ComposeErrorExplainer
   public static function variablesSetIn($content, $getEnv = null)
   {
     $getEnv = $getEnv ?: function ($name) {
-      return getenv($name) !== false;
+      // local_only: under php-fpm, plain getenv() also answers from the
+      // FastCGI request (SERVER_PORT, HTTP_HOST...), which compose never sees.
+      return getenv($name, true) !== false;
     };
 
     // "$$" is a literal dollar sign, not a variable.

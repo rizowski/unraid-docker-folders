@@ -7,7 +7,7 @@ describe('explanationLines', () => {
       code: 'invalid_port',
       summary: 'A port in the compose file is not valid.',
       hint: 'Write the port out.',
-      subject: '1.2.3.4:/x.sock',
+      subject: '192.0.2.1:/x.sock',
       service: 'api',
       env_vars: ['PORT', 'HOME'],
     });
@@ -16,7 +16,7 @@ describe('explanationLines', () => {
       '',
       'What this means: A port in the compose file is not valid.',
       'Service: api',
-      'Value: 1.2.3.4:/x.sock',
+      'Value: 192.0.2.1:/x.sock',
       'Write the port out.',
       'Variables this file uses that are already set in the environment compose runs in: PORT, HOME',
     ]);

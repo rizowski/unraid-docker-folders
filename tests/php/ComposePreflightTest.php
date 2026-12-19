@@ -51,7 +51,7 @@ final class ComposePreflightTest extends TestCase
             . "echo \"\$@\" >> " . escapeshellarg($this->root . '/calls.log') . "\n"
             . "case \"\$*\" in *' config '*)\n"
             . "  if [ -f " . escapeshellarg($this->root . '/FAIL_CONFIG') . " ]; then\n"
-            . "    echo 'no port specified: 10.0.0.1:/x.sock:/x.sock<empty>'; exit 1; fi;;\n"
+            . "    echo 'no port specified: 192.0.2.1:/x.sock:/x.sock<empty>'; exit 1; fi;;\n"
             . "esac\n"
             . "echo ok\n";
         file_put_contents($this->root . '/bin/docker', $fake);
@@ -97,6 +97,16 @@ final class ComposePreflightTest extends TestCase
         $base = "compose -p web -f {$this->root}/stack/compose.yaml --env-file {$this->root}/stack/.env";
         $this->assertSame("$base config --quiet", $calls[0]);
         $this->assertSame("$base pull", $calls[1]);
+    }
+
+    #[Test]
+    public function restartRunsTheCheckOnceBeforeDownAndUp(): void
+    {
+        $result = $this->manager->stackRestart('web');
+
+        $this->assertTrue($result['success']);
+        $base = "compose -p web -f {$this->root}/stack/compose.yaml --env-file {$this->root}/stack/.env";
+        $this->assertSame(["$base config --quiet", "$base down", "$base up -d"], $this->calls());
     }
 
     #[Test]
@@ -156,5 +166,33 @@ final class ComposePreflightTest extends TestCase
         $this->assertFalse($result['success']);
         $this->assertSame('image_access_denied', $result['explanation']['code']);
         $this->assertSame('acme/app', $result['explanation']['subject']);
+    }
+
+    #[Test]
+    public function theVariableListReadsTheFileComposeFindsInTheWorkingDir(): void
+    {
+        // No compose_file: compose finds compose.yaml in working_dir, and so must the explainer.
+        Database::getInstance()->update('compose_stacks', ['compose_file' => null], 'project_name = ?', ['web']);
+        file_put_contents($this->root . '/stack/compose.yaml', "services:\n  a:\n    ports: ['\${PATH}']\n");
+        touch($this->root . '/FAIL_CONFIG');
+
+        $result = $this->manager->stackPull('web');
+
+        $this->assertSame('invalid_port', $result['explanation']['code']);
+        $this->assertSame(['PATH'], $result['explanation']['env_vars']);
+    }
+
+    #[Test]
+    public function aSilentFailedCheckStillWritesALineToTheLog(): void
+    {
+        file_put_contents($this->root . '/bin/docker', "#!/bin/sh\nexit 1\n");
+
+        $lines = [];
+        $result = $this->manager->stackPullStreaming('web', function () {}, function ($line) use (&$lines) {
+            $lines[] = $line;
+        });
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(['The compose file could not be resolved.'], $lines);
     }
 }

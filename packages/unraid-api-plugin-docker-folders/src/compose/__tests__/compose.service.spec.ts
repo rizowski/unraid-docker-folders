@@ -927,8 +927,18 @@ describe('ComposeService', () => {
             expect(fake.calls[1].options?.cwd).toBe(workingDir);
         });
 
+        it('stackRestart runs the check once, then down, then up', async () => {
+            await service.stackRestart('demo');
+
+            expect(fake.calls.map((c) => c.args.slice(prefix(workingDir).length))).toEqual([
+                ['config', '--quiet'],
+                ['down'],
+                ['up', '-d'],
+            ]);
+        });
+
         it('stops stackUp, stackPull and stackRestart before the real command when the check fails', async () => {
-            failCheck('no port specified: 1.2.3.4:/x.sock:/x.sock<empty>');
+            failCheck('no port specified: 192.0.2.1:/x.sock:/x.sock<empty>');
 
             for (const run of [() => service.stackUp('demo'), () => service.stackPull('demo'), () => service.stackRestart('demo')]) {
                 const result = await run();
@@ -939,7 +949,7 @@ describe('ComposeService', () => {
         });
 
         it('stops both streamed actions with the original text in the log and an explanation on the error', async () => {
-            failCheck('no port specified: 1.2.3.4:/x.sock:/x.sock<empty>');
+            failCheck('no port specified: 192.0.2.1:/x.sock:/x.sock<empty>');
 
             for (const events$ of [service.streamStackUp('demo', false), service.streamStackPull('demo')]) {
                 const events = await collect(events$);
@@ -947,12 +957,29 @@ describe('ComposeService', () => {
                 expect(events[2]).toEqual({
                     type: 'log',
                     stream: 'err',
-                    line: 'no port specified: 1.2.3.4:/x.sock:/x.sock<empty>',
+                    line: 'no port specified: 192.0.2.1:/x.sock:/x.sock<empty>',
                 });
                 expect(events[3].explanation?.code).toBe('invalid_port');
-                expect(events[3].explanation?.subject).toBe('1.2.3.4:/x.sock:/x.sock');
+                expect(events[3].explanation?.subject).toBe('192.0.2.1:/x.sock:/x.sock');
             }
             expect(fake.calls.every((c) => c.args.includes('config'))).toBe(true);
+        });
+
+        it('lists the variables of the file compose finds in working_dir when compose_file is relative', async () => {
+            insertStack({ project_name: 'rel', working_dir: workingDir, compose_file: 'docker-compose.yml' });
+            writeFileSync(join(workingDir, 'docker-compose.yml'), "services:\n  a:\n    ports: ['${DFM_TEST_PORT}']\n");
+            failCheck('no port specified: 192.0.2.1:/x.sock<empty>');
+            process.env.DFM_TEST_PORT = '192.0.2.1:/x.sock';
+            try {
+                const events = await collect(service.streamStackPull('rel'));
+                const error = events.find((e) => e.type === 'error');
+                expect(error?.message).toBe(
+                    'Failed to pull images for rel: the compose file did not pass its check: no port specified: 192.0.2.1:/x.sock<empty>'
+                );
+                expect(error?.explanation?.env_vars).toEqual(['DFM_TEST_PORT']);
+            } finally {
+                delete process.env.DFM_TEST_PORT;
+            }
         });
 
         it('explains a failed real pull from the lines it printed', async () => {

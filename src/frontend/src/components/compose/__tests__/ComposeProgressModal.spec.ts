@@ -31,14 +31,14 @@ describe('ComposeProgressModal explanations', () => {
 
   it('shows the explanation above the original error, and keeps the original log', async () => {
     const wrapper = await run((emit) => {
-      emit('log', { line: 'no port specified: 1.2.3.4:/x.sock<empty>', stream: 'err' });
+      emit('log', { line: 'no port specified: 192.0.2.1:/x.sock<empty>', stream: 'err' });
       emit('error', {
-        message: 'Failed to pull images for web: the compose file did not pass its check (see the log)',
+        message: 'Failed to pull images for web: the compose file did not pass its check: no port specified: 192.0.2.1:/x.sock<empty>',
         explanation: {
           code: 'invalid_port',
           summary: 'A port in the compose file is not valid.',
           hint: 'A ports entry resolved to something that is not a port number.',
-          subject: '1.2.3.4:/x.sock',
+          subject: '192.0.2.1:/x.sock',
           service: 'api',
           env_vars: ['PORT'],
         },
@@ -49,7 +49,7 @@ describe('ComposeProgressModal explanations', () => {
     expect(box.exists()).toBe(true);
     expect(box.text()).toContain('A port in the compose file is not valid.');
     expect(box.text()).toContain('api');
-    expect(box.text()).toContain('1.2.3.4:/x.sock');
+    expect(box.text()).toContain('192.0.2.1:/x.sock');
     expect(box.text()).toContain('PORT');
     expect(wrapper.find('pre').text()).toContain('no port specified');
     expect(wrapper.text()).toContain('Failed to pull images for web');

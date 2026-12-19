@@ -738,9 +738,13 @@ export class ComposeService {
         };
     }
 
-    /** The compose file of a stack, for listing the variables it uses. */
+    /**
+     * The file compose reads for a stack, for listing the variables it uses. A
+     * relative path or none at all resolves in working_dir, as compose does.
+     */
     private composeFileOf(projectName: string): string | null {
-        return this.stackArgs(projectName).stack?.compose_file ?? null;
+        const { stack } = this.stackArgs(projectName);
+        return stack ? composeFiles.resolveComposeFilePath(stack) : null;
     }
 
     private explainFailure(projectName: string, text: string): ComposeErrorExplanation | null {
@@ -784,7 +788,11 @@ export class ComposeService {
     async stackUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
         const blocked = await this.preflightResult(projectName);
         if (blocked) return blocked;
+        return this.runUp(projectName, forceRecreate);
+    }
 
+    /** `up -d` without the preflight, for a caller that already ran it. */
+    private async runUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
         const { args, stack } = this.stackArgs(projectName);
         const upArgs = ['compose', ...args, 'up', '-d'];
         if (forceRecreate) upArgs.push('--force-recreate');
@@ -819,7 +827,8 @@ export class ComposeService {
         const downResult = await this.stackDown(projectName);
         if (!downResult.success) return downResult;
 
-        const upResult = await this.stackUp(projectName);
+        // The check above already passed; do not run it a second time.
+        const upResult = await this.runUp(projectName);
         return { ...upResult, output: `${downResult.output ?? ''}\n${upResult.output ?? ''}` };
     }
 
@@ -1231,7 +1240,7 @@ export class ComposeService {
         }
         subscriber.next({
             type: 'error',
-            message: `${failurePrefix} ${projectName}: the compose file did not pass its check (see the log)`,
+            message: `${failurePrefix} ${projectName}: the compose file did not pass its check: ${firstLine(blocked.text)}`,
             ...(blocked.explanation ? { explanation: blocked.explanation } : {}),
         });
         return true;
@@ -1743,6 +1752,11 @@ function errorMessage(error: unknown): string {
 /** See `toActionResult` for why this exists instead of trusting PHP's `2>&1`. */
 function mergeOutput(result: ComposeExecResult): string {
     return [result.stdout, result.stderr].filter((part) => part !== '').join('\n');
+}
+
+/** The first non-empty line of `text`, trimmed. */
+function firstLine(text: string): string {
+    return text.split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
 }
 
 function describeFailure(result: { timedOut: boolean; exitCode: number | null }): string {

@@ -1187,9 +1187,11 @@ class ComposeManager
    */
   private function explainFailure($projectName, $text)
   {
-    $row = $this->db->fetchOne('SELECT compose_file FROM compose_stacks WHERE project_name = ?', [$projectName]);
+    $row = $this->db->fetchOne('SELECT working_dir, compose_file FROM compose_stacks WHERE project_name = ?', [$projectName]);
+    // The file compose reads: a relative path or none at all resolves in working_dir.
+    $composeFile = $row ? $this->resolveComposeFilePath($row) : null;
 
-    return ComposeErrorExplainer::explain($text, $row['compose_file'] ?? null);
+    return ComposeErrorExplainer::explain($text, $composeFile);
   }
 
   /** $result with an `explanation` key when it failed and the text is known. */
@@ -1219,11 +1221,15 @@ class ComposeManager
       return null;
     }
 
+    // The streamed actions log `output` and point the user at it, so it is never empty.
     $text = trim($result['output'] . "\n" . ($result['error'] ?? ''));
+    if ($text === '') {
+      $text = 'The compose file could not be resolved.';
+    }
     $failure = [
       'success' => false,
       'output' => $text,
-      'error' => $text !== '' ? $text : 'The compose file could not be resolved.',
+      'error' => $text,
       'exit_code' => $result['exit_code'] ?? 1,
       'preflight' => true,
     ];
@@ -1603,6 +1609,12 @@ class ComposeManager
       return $blocked;
     }
 
+    return $this->runUp($projectName, $forceRecreate);
+  }
+
+  /** `up -d` without the preflight, for a caller that already ran it. */
+  private function runUp($projectName, $forceRecreate = false)
+  {
     list($cmd, $stack) = $this->buildComposeCmd($projectName);
 
     // Change to working directory if available
@@ -1668,7 +1680,8 @@ class ComposeManager
       return $downResult;
     }
 
-    $upResult = $this->stackUp($projectName);
+    // The check above already passed; do not run it a second time.
+    $upResult = $this->runUp($projectName);
     $upResult['output'] = $downResult['output'] . "\n" . $upResult['output'];
     return $upResult;
   }

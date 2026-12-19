@@ -341,9 +341,13 @@ function applyEvent(
     case 'complete':
       return unitErrors.value[id] ? 'error' : 'success';
 
-    case 'error':
-      unitErrors.value = { ...unitErrors.value, [id]: data.message || 'Update failed' };
+    case 'error': {
+      // compose-stream.php explains a known compose failure. This view has no
+      // log, so the plain-words summary goes in front of the original message.
+      const summary = typeof data.explanation?.summary === 'string' ? `${data.explanation.summary} ` : '';
+      unitErrors.value = { ...unitErrors.value, [id]: summary + (data.message || 'Update failed') };
       return 'error';
+    }
   }
 
   return null;

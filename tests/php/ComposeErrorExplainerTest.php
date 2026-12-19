@@ -84,7 +84,7 @@ final class ComposeErrorExplainerTest extends TestCase
         $file = tempnam(sys_get_temp_dir(), 'dfm-compose');
         file_put_contents($file, "services:\n  a:\n    ports:\n      - \"\${PORT}:80\"\n");
         try {
-            $got = ComposeErrorExplainer::explain('no port specified: 1.2.3.4:/x:/x<empty>', $file, fn ($n) => $n === 'PORT');
+            $got = ComposeErrorExplainer::explain('no port specified: 192.0.2.1:/x:/x<empty>', $file, fn ($n) => $n === 'PORT');
             $other = ComposeErrorExplainer::explain('Bind for 0.0.0.0:80 failed: port is already allocated', $file, fn ($n) => true);
         } finally {
             unlink($file);

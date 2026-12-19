@@ -70,7 +70,9 @@ while (ob_get_level()) {
 function sendSSE($event, $data)
 {
   echo "event: {$event}\n";
-  echo "data: " . json_encode($data) . "\n\n";
+  // Compose output can hold bytes that are not UTF-8 (a path, say). Without
+  // the flag json_encode() returns false and the event arrives empty.
+  echo "data: " . json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE) . "\n\n";
   @flush();
 }
 
@@ -107,9 +109,10 @@ try {
       'project' => $project,
     ]);
   } else {
-    // A failed preflight already wrote compose's own text to the log.
+    // A failed preflight already wrote compose's whole text to the log. The
+    // message carries its first line too, for a view with no log (batch update).
     $err = !empty($result['preflight'])
-      ? 'the compose file did not pass its check (see the log)'
+      ? 'the compose file did not pass its check: ' . trim(strtok(trim($result['output']), "\n"))
       : ($result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?')));
     $payload = [
       'message' => $isPull
