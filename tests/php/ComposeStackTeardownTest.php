@@ -1,0 +1,263 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
+require_once __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/ComposeManager.php';
+
+error_reporting(E_ALL);
+ini_set('display_errors', '1');
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Stack teardown (stop and delete containers and images before Remove). A fake
+ * `docker` on PATH keeps its state in files, so the commands the manager runs
+ * are checked in order, with no real Docker.
+ */
+final class ComposeStackTeardownTest extends TestCase
+{
+    private const MIGRATIONS_DIR = __DIR__ . '/../../src/backend/usr/local/emhttp/plugins/unraid-docker-folders-modern/migrations';
+
+    private const FAKE_DOCKER = <<<'SH'
+#!/bin/sh
+# State lives in $FAKE_DOCKER_DIR. containers: "id name imageId imageName" per line.
+D="$FAKE_DOCKER_DIR"
+echo "$*" >> "$D/log"
+case "$1" in
+  compose)
+    if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; exit 1; fi
+    [ -f "$D/stuck" ] || : > "$D/containers"
+    case "$*" in
+      *--rmi*) : > "$D/images.new"; for i in $(cat "$D/images"); do [ -f "$D/consumers_$i" ] && echo "$i" >> "$D/images.new"; done; mv "$D/images.new" "$D/images" ;;
+    esac
+    exit 0 ;;
+  ps)
+    case "$*" in
+      *ancestor=*) id=$(echo "$*" | sed 's/.*ancestor=\([^ ]*\).*/\1/'); cat "$D/consumers_$id" 2>/dev/null; exit 0 ;;
+    esac
+    awk '{print $1}' "$D/containers"; exit 0 ;;
+  inspect)
+    fmt="$3"; shift 3
+    for id in "$@"; do
+      case "$fmt" in
+        *'|'*) awk -v id="$id" '$1==id {print "/" $2 "|" $3 "|" $4}' "$D/containers" ;;
+        *) awk -v id="$id" '$1==id {print "/" $2}' "$D/containers" ;;
+      esac
+    done; exit 0 ;;
+  rm)
+    if [ -f "$D/rm_fails" ]; then echo "cannot remove" >&2; exit 1; fi
+    : > "$D/containers"; exit 0 ;;
+  image)
+    grep -qx "$5" "$D/images" && exit 0; exit 1 ;;
+  rmi)
+    if [ -f "$D/rmi_fails_$3" ]; then echo "conflict: image in use" >&2; exit 1; fi
+    grep -vx "$3" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"; exit 0 ;;
+esac
+exit 0
+SH;
+
+    private Database $db;
+    private ComposeManager $manager;
+    private string $root;
+    private string $oldPath;
+
+    protected function setUp(): void
+    {
+        $ref = new ReflectionClass(Database::class);
+        $this->db = $ref->newInstanceWithoutConstructor();
+        $sqlite = new SQLite3(':memory:');
+        $sqlite->exec('PRAGMA foreign_keys = ON');
+        $prop = $ref->getProperty('db');
+        $prop->setAccessible(true);
+        $prop->setValue($this->db, $sqlite);
+        $files = glob(self::MIGRATIONS_DIR . '/*.sql');
+        sort($files);
+        foreach ($files as $file) {
+            $this->db->exec((string) file_get_contents($file));
+        }
+        $instance = $ref->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, $this->db);
+        $this->manager = new ComposeManager();
+
+        $this->root = sys_get_temp_dir() . '/dfm-teardown-' . bin2hex(random_bytes(4));
+        mkdir($this->root . '/bin', 0755, true);
+        file_put_contents($this->root . '/bin/docker', self::FAKE_DOCKER);
+        chmod($this->root . '/bin/docker', 0755);
+        $this->oldPath = (string) getenv('PATH');
+        putenv('PATH=' . $this->root . '/bin:' . $this->oldPath);
+        putenv('FAKE_DOCKER_DIR=' . $this->root);
+
+        $workdir = $this->root . '/stack';
+        mkdir($workdir);
+        $this->db->insert('compose_stacks', [
+            'project_name' => 'shop', 'working_dir' => $workdir, 'compose_file' => $workdir . '/docker-compose.yml',
+            'env_file' => $workdir . '/.env', 'autostart' => 0, 'autostart_force_recreate' => 0,
+            'description' => null, 'imported_from' => null, 'created_at' => 1, 'updated_at' => 1,
+        ]);
+        file_put_contents($this->root . '/containers', "c1 shop-web-1 sha-web nginx:1\nc2 shop-db-1 sha-db postgres:16\n");
+        file_put_contents($this->root . '/images', "sha-web\nsha-db\n");
+        file_put_contents($this->root . '/log', '');
+    }
+
+    protected function tearDown(): void
+    {
+        putenv('PATH=' . $this->oldPath);
+        putenv('FAKE_DOCKER_DIR');
+        $instance = (new ReflectionClass(Database::class))->getProperty('instance');
+        $instance->setAccessible(true);
+        $instance->setValue(null, null);
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($this->root, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            ($item->isDir() && !$item->isLink()) ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        }
+        rmdir($this->root);
+    }
+
+    /** @return string[] */
+    private function log(): array
+    {
+        return array_values(array_filter(explode("\n", (string) file_get_contents($this->root . '/log'))));
+    }
+
+    private function flag(string $name, string $content = '1'): void
+    {
+        file_put_contents($this->root . '/' . $name, $content);
+    }
+
+    #[Test]
+    public function softTeardownRunsComposeDownWithRmiAllAndTheStacksUsualArguments(): void
+    {
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $down = array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'compose')));
+        $this->assertCount(1, $down);
+        $wd = $this->root . '/stack';
+        $this->assertSame("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env down --rmi all --remove-orphans", $down[0]);
+        $this->assertStringNotContainsString(' -v', $down[0]);
+        $this->assertStringNotContainsString(' -t ', $down[0]);
+        $this->assertSame(['shop-web-1', 'shop-db-1'], $result['containers_removed']);
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+        $this->assertSame([], $result['images_kept']);
+        $this->assertFalse(in_array(true, array_map(fn ($l) => str_starts_with($l, 'rm') || str_starts_with($l, 'rmi'), $this->log()), true));
+    }
+
+    #[Test]
+    public function softTeardownKeepsAnImageAnotherContainerUses(): void
+    {
+        $this->flag('consumers_sha-db', "other-db\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['nginx:1'], $result['images_removed']);
+        $this->assertSame([['image' => 'postgres:16', 'reason' => 'Used by other-db']], $result['images_kept']);
+    }
+
+    #[Test]
+    public function softTeardownFailureReportsWhatIsLeftAndRemovesNothingElse(): void
+    {
+        $this->flag('down_fails');
+        $this->flag('stuck');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('container will not stop', (string) $result['error']);
+        $this->assertSame(['shop-web-1', 'shop-db-1'], $result['containers_left']);
+        $this->assertSame([], $result['images_removed']);
+        foreach ($this->log() as $line) {
+            $this->assertStringStartsNotWith('rm', $line, 'soft never force-removes');
+        }
+    }
+
+    #[Test]
+    public function forceTeardownKillsThenRemovesContainersThenForceRemovesImagesInThatOrder(): void
+    {
+        $this->flag('stuck'); // compose down leaves the containers behind
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $wd = $this->root . '/stack';
+        $log = $this->log();
+        $this->assertContains("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env down -t 0 --remove-orphans", $log);
+        $idx = fn (string $prefix) => array_values(array_filter(array_keys($log), fn ($i) => str_starts_with($log[$i], $prefix)));
+        $down = $idx('compose')[0];
+        $rm = $idx('rm -f')[0];
+        $rmiFirst = $idx('rmi -f')[0];
+        $this->assertLessThan($rm, $down);
+        $this->assertLessThan($rmiFirst, $rm);
+        $this->assertContains('rm -f c1 c2', $log);
+        $this->assertContains('rmi -f sha-web', $log);
+        $this->assertContains('rmi -f sha-db', $log);
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+    }
+
+    #[Test]
+    public function forceTeardownStillRemovesWhenComposeDownFails(): void
+    {
+        $this->flag('down_fails');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertContains('rm -f c1 c2', $this->log());
+    }
+
+    #[Test]
+    public function forceTeardownKeepsAnImageARunningContainerOutsideTheStackUses(): void
+    {
+        $this->flag('consumers_sha-web', "other-web\n");
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertNotContains('rmi -f sha-web', $this->log());
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'Used by other-web']], $result['images_kept']);
+        $this->assertSame(['postgres:16'], $result['images_removed']);
+    }
+
+    #[Test]
+    public function forceTeardownReportsAnImageDockerRefusedToRemove(): void
+    {
+        $this->flag('rmi_fails_sha-db');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('postgres:16', $result['images_kept'][0]['image']);
+        $this->assertStringContainsString('image in use', $result['images_kept'][0]['reason']);
+    }
+
+    #[Test]
+    public function forceTeardownFailsAndLeavesImagesWhenAContainerCannotBeRemoved(): void
+    {
+        $this->flag('stuck');
+        $this->flag('rm_fails');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(['shop-web-1', 'shop-db-1'], $result['containers_left']);
+        $this->assertNotContains('rmi -f sha-web', $this->log());
+    }
+
+    #[Test]
+    public function aStackWithNoContainersIsASuccessWithNothingToDo(): void
+    {
+        $this->flag('containers', '');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([], $result['containers_removed']);
+        $this->assertSame([], $result['images_removed']);
+    }
+}

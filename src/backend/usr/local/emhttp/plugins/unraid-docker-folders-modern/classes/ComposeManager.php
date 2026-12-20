@@ -839,6 +839,160 @@ class ComposeManager
   }
 
   /**
+   * Stop and delete a stack's containers and the images its services use, so
+   * removeStack() can then drop the plugin's record. Volumes are never touched.
+   *
+   * Soft ($force false): `docker compose down --rmi all --remove-orphans` with
+   * the stack's usual -p/-f/--env-file/cwd and Compose's normal stop timeout.
+   * Any failure stops there and reports what is left.
+   *
+   * Force: `docker compose down -t 0` (kill) as a best effort, then
+   * `docker rm -f` on whatever still carries the project label, then
+   * `docker rmi -f` on each image the stack's containers used. An image that
+   * a container outside the stack still uses is kept, in either mode.
+   *
+   * @param string $projectName
+   * @param bool $force
+   * @return array success, error, output, containers_removed, containers_left,
+   *               images_removed, images_kept [{image, reason}]
+   */
+  public function teardownStack($projectName, $force)
+  {
+    $result = [
+      'success' => false,
+      'error' => null,
+      'output' => '',
+      'containers_removed' => [],
+      'containers_left' => [],
+      'images_removed' => [],
+      'images_kept' => [],
+    ];
+
+    $ids = $this->projectContainerIds($projectName);
+    if ($ids === null) {
+      $result['error'] = 'Cannot list the stack\'s containers. Is Docker running?';
+      return $result;
+    }
+
+    // Names and images are read before anything is removed.
+    $names = [];
+    $images = []; // image id => display name
+    if ($ids) {
+      $inspect = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}'], $ids));
+      if (!$inspect['success']) {
+        $result['error'] = 'Cannot read the stack\'s containers: ' . trim($inspect['output']);
+        return $result;
+      }
+      foreach (preg_split('/\R/', trim($inspect['output'])) as $line) {
+        $parts = explode('|', $line, 3);
+        if (count($parts) !== 3) {
+          continue;
+        }
+        $names[] = ltrim($parts[0], '/');
+        $images[$parts[1]] = $parts[2] !== '' ? $parts[2] : $parts[1];
+      }
+    }
+
+    list($cmd, $stack) = $this->buildComposeCmd($projectName);
+    if ($stack && $stack['working_dir'] && is_dir($stack['working_dir'])) {
+      $cmd = 'cd ' . escapeshellarg($stack['working_dir']) . ' && ' . $cmd;
+    }
+    $cmd .= $force ? ' down -t 0 --remove-orphans 2>&1' : ' down --rmi all --remove-orphans 2>&1';
+    $down = $this->execCommand($cmd, self::STACK_COMMAND_TIMEOUT);
+    $result['output'] = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
+
+    $left = $this->projectContainerIds($projectName);
+    if ($force && $left) {
+      $rm = $this->dockerRun(array_merge(['rm', '-f'], $left));
+      $result['output'] = trim($result['output'] . "\n" . $rm['output']);
+      $left = $this->projectContainerIds($projectName);
+    }
+
+    if (!$force && !$down['success']) {
+      $result['error'] = 'docker compose down failed: ' . ($result['output'] !== '' ? $result['output'] : 'no output');
+    } elseif ($left === null) {
+      $result['error'] = 'Cannot check which containers are left. Is Docker running?';
+    } elseif ($left) {
+      $result['error'] = 'Some containers could not be removed.';
+    }
+
+    $leftNames = [];
+    if ($left) {
+      $read = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}'], $left));
+      $leftNames = $read['success'] ? array_map(function ($n) {
+        return ltrim($n, '/');
+      }, array_filter(preg_split('/\R/', trim($read['output'])))) : $left;
+    }
+    $result['containers_left'] = array_values($leftNames);
+    $result['containers_removed'] = array_values(array_diff($names, $leftNames));
+
+    // A failed run leaves the images alone: the containers may still need them.
+    if ($result['error'] !== null) {
+      return $result;
+    }
+
+    foreach ($images as $id => $label) {
+      if (!$this->dockerImageExists($id)) {
+        $result['images_removed'][] = $label;
+        continue;
+      }
+      $users = $this->containersUsingImage($id);
+      if ($users) {
+        $result['images_kept'][] = ['image' => $label, 'reason' => 'Used by ' . implode(', ', $users)];
+        continue;
+      }
+      if (!$force) {
+        $result['images_kept'][] = ['image' => $label, 'reason' => 'Docker did not remove it'];
+        continue;
+      }
+      $rmi = $this->dockerRun(['rmi', '-f', $id]);
+      if ($rmi['success']) {
+        $result['images_removed'][] = $label;
+      } else {
+        $result['images_kept'][] = ['image' => $label, 'reason' => trim($rmi['output']) !== '' ? trim($rmi['output']) : 'Docker refused to remove it'];
+      }
+    }
+
+    $result['success'] = true;
+    return $result;
+  }
+
+  /** Ids of every container, running or not, that carries the project label. Null when Docker does not answer. */
+  private function projectContainerIds($projectName)
+  {
+    $r = $this->dockerRun(['ps', '-a', '-q', '--filter', 'label=com.docker.compose.project=' . $projectName]);
+    if (!$r['success']) {
+      return null;
+    }
+    return array_values(array_filter(preg_split('/\R/', trim($r['output']))));
+  }
+
+  /** Names of the containers (any state) created from an image. */
+  private function containersUsingImage($imageId)
+  {
+    $r = $this->dockerRun(['ps', '-a', '--filter', 'ancestor=' . $imageId, '--format', '{{.Names}}']);
+    return $r['success'] ? array_values(array_filter(preg_split('/\R/', trim($r['output'])))) : [];
+  }
+
+  private function dockerImageExists($imageId)
+  {
+    return $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $imageId])['success'];
+  }
+
+  /** Run `docker <args>` without a shell. */
+  private function dockerRun(array $args, $timeout = 120)
+  {
+    $r = ProcessRunner::run(array_merge(['docker'], $args), (int) $timeout);
+    if ($r === null) {
+      return ['success' => false, 'output' => 'Failed to start docker'];
+    }
+    if ($r['timed_out']) {
+      return ['success' => false, 'output' => "docker timed out after {$timeout} seconds"];
+    }
+    return ['success' => $r['exit_code'] === 0, 'output' => $r['exit_code'] === 0 ? $r['stdout'] : trim($r['stderr'] . "\n" . $r['stdout'])];
+  }
+
+  /**
    * Was any listed container created from $dir? True when its working_dir
    * label, or any path in its config_files label, is $dir or inside it. A
    * relative config file is joined to the working_dir first.
