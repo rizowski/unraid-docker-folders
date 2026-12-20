@@ -35,6 +35,7 @@ import {
     DockerFoldersComposeInstallResult,
     DockerFoldersComposeRemoveInput,
     DockerFoldersComposeRemoveResult,
+    DockerFoldersComposeTeardown,
     DockerFoldersComposeLogChunk,
     DockerFoldersComposeStack,
     DockerFoldersComposeStatus,
@@ -42,6 +43,8 @@ import {
 } from './compose.model.js';
 import { ComposeService, isValidProjectName } from './compose.service.js';
 import { ContainerListService } from '../containers/container-list.service.js';
+
+const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 
 /**
  * The HTTP boundary for Compose, ported from `api/compose.php`.
@@ -340,21 +343,38 @@ export class ComposeResolver {
 
     /**
      * `api/compose.php`'s `remove` action. Not gated on `management_enabled`
-     * (it deletes the plugin's own records, never a container). Refused while
-     * containers of the stack exist, since the next sync would add the row again.
+     * (it deletes the plugin's own records). Refused while containers of the
+     * stack exist, since the next sync would add the row again, unless
+     * `stopContainers` takes them (and the images) down first. That option
+     * is gated like Stack Down.
      */
     @UsePermissions({ action: AuthAction.DELETE_ANY, resource: Resource.DOCKER })
     @Mutation(() => DockerFoldersComposeRemoveResult, {
         description:
             'Remove a stack from the plugin: its record, schedules and stack folder. With deleteFiles, also the ' +
-            "plugin's own copy of its files. Containers are never touched; refused while they exist.",
+            "plugin's own copy of its files. Refused while containers exist, unless stopContainers takes them and their images down first (volumes are kept).",
     })
     public async removeDockerFoldersComposeStack(
         @Args('input') input: DockerFoldersComposeRemoveInput
     ): Promise<DockerFoldersComposeRemoveResult> {
         if (!isValidProjectName(input.project)) throw new BadRequestException('Invalid project name');
 
-        const result = this.compose.removeStack(input.project, input.deleteFiles === true, await this.listLabelled());
+        let containers = await this.listLabelled();
+        let teardown: DockerFoldersComposeTeardown | null = null;
+        // Only this option touches containers, so only it is gated, like Stack Down.
+        if (input.stopContainers === true && containers.some((c) => c.labels[COMPOSE_PROJECT_LABEL] === input.project)) {
+            await this.requireManagementEnabled();
+            const ran = await this.compose.teardownStack(input.project, input.force === true);
+            if (!ran.success) {
+                // The record stays, so the user can retry or force.
+                this.events.publish('compose', 'down');
+                throw new ConflictException(ran.error ?? 'The stack could not be taken down.');
+            }
+            teardown = ran;
+            containers = await this.listLabelled();
+        }
+
+        const result = this.compose.removeStack(input.project, input.deleteFiles === true, containers);
         if (!result.success) {
             if (result.code === 'not_found') throw new NotFoundException(result.error);
             throw new ConflictException(result.error);
@@ -363,7 +383,7 @@ export class ComposeResolver {
         this.events.publish('compose', 'remove');
         this.events.publish('folder', 'updated');
         if (result.schedulesRemoved > 0) this.events.publish('schedules', 'updated');
-        return { ...result };
+        return { ...result, teardown };
     }
 
     @UsePermissions({ action: AuthAction.UPDATE_ANY, resource: Resource.DOCKER })

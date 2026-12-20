@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { ContainerListService } from '../../containers/container-list.service.js';
 import { describe, expect, it, vi } from 'vitest';
 import { Observable } from 'rxjs';
@@ -116,6 +116,76 @@ function fakeContainerList(containers: { name: string; labels: Record<string, st
         ),
     } as unknown as ContainerListService;
 }
+
+describe('ComposeResolver remove with stopContainers', () => {
+    const owned = [{ name: '/shop-web-1', labels: { 'com.docker.compose.project': 'shop' } }];
+    const removed = { success: true, schedulesRemoved: 0, folder: 'deleted', filesRemoved: [], directoryRemoved: false, filesNote: null };
+    const teardown = { success: true, error: null, output: '', containersRemoved: ['shop-web-1'], containersLeft: [], imagesRemoved: ['nginx:1'], imagesKept: [] };
+
+    it('takes the stack down before it removes the record, then lists containers again', async () => {
+        const order: string[] = [];
+        const compose = fakeComposeService({
+            teardownStack: vi.fn(async () => { order.push('teardown'); return teardown; }),
+            removeStack: vi.fn(() => { order.push('remove'); return removed; }),
+        });
+        const list = fakeContainerList(owned);
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, list);
+
+        const result = await resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true, force: true });
+
+        expect(order).toEqual(['teardown', 'remove']);
+        expect(compose.teardownStack).toHaveBeenCalledWith('shop', true);
+        expect(list.listContainers).toHaveBeenCalledTimes(2);
+        expect(result.teardown).toEqual(teardown);
+    });
+
+    it('keeps the record and throws when the teardown fails', async () => {
+        const compose = fakeComposeService({
+            teardownStack: vi.fn(async () => ({ ...teardown, success: false, error: 'Containers left: shop-web-1.' })),
+            removeStack: vi.fn(() => removed),
+        });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned));
+
+        await expect(resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true })).rejects.toBeInstanceOf(ConflictException);
+        expect(compose.removeStack).not.toHaveBeenCalled();
+    });
+
+    it('is gated on management being enabled', async () => {
+        const compose = fakeComposeService({
+            getStatus: vi.fn(async () => ({ managementEnabled: false })),
+            teardownStack: vi.fn(async () => teardown),
+        });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned));
+
+        await expect(resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true })).rejects.toBeInstanceOf(ForbiddenException);
+        expect(compose.teardownStack).not.toHaveBeenCalled();
+    });
+
+    it('without the option, containers still refuse the removal and nothing is torn down', async () => {
+        const compose = fakeComposeService({
+            teardownStack: vi.fn(async () => teardown),
+            removeStack: vi.fn(() => ({ success: false, code: 'in_use', error: 'Containers of "shop" still exist.' })),
+        });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned));
+
+        await expect(resolver.removeDockerFoldersComposeStack({ project: 'shop' })).rejects.toBeInstanceOf(ConflictException);
+        expect(compose.teardownStack).not.toHaveBeenCalled();
+    });
+
+    it('skips the teardown, and the gate, when the stack has no containers', async () => {
+        const compose = fakeComposeService({
+            getStatus: vi.fn(async () => ({ managementEnabled: false })),
+            teardownStack: vi.fn(async () => teardown),
+            removeStack: vi.fn(() => removed),
+        });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList([]));
+
+        const result = await resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true });
+
+        expect(compose.teardownStack).not.toHaveBeenCalled();
+        expect(result.teardown).toBeNull();
+    });
+});
 
 describe('ComposeResolver', () => {
     describe('management_enabled gate', () => {

@@ -277,6 +277,49 @@ export class DockerFoldersComposeRemoveInput {
     @IsOptional()
     @IsBoolean()
     deleteFiles?: boolean;
+
+    @Field(() => Boolean, {
+        nullable: true,
+        description: 'Stop and delete the stack\'s containers and images first (docker compose down --rmi all). Volumes are kept.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    stopContainers?: boolean;
+
+    @Field(() => Boolean, {
+        nullable: true,
+        description: 'With stopContainers: kill containers that do not stop and force-delete the images.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    force?: boolean;
+}
+
+@ObjectType()
+export class DockerFoldersComposeTeardownImage {
+    @Field(() => String)
+    image!: string;
+
+    @Field(() => String)
+    reason!: string;
+}
+
+@ObjectType()
+export class DockerFoldersComposeTeardown {
+    @Field(() => [String])
+    containersRemoved!: string[];
+
+    @Field(() => [String])
+    containersLeft!: string[];
+
+    @Field(() => [String])
+    imagesRemoved!: string[];
+
+    @Field(() => [DockerFoldersComposeTeardownImage], { description: 'Images kept, each with the reason.' })
+    imagesKept!: DockerFoldersComposeTeardownImage[];
+
+    @Field(() => String)
+    output!: string;
 }
 
 @ObjectType()
@@ -298,6 +341,9 @@ export class DockerFoldersComposeRemoveResult {
 
     @Field(() => String, { nullable: true, description: 'Why files were left in place, when they were.' })
     filesNote!: string | null;
+
+    @Field(() => DockerFoldersComposeTeardown, { nullable: true, description: 'What stopContainers did. Null when it was not asked for or the stack had no containers.' })
+    teardown!: DockerFoldersComposeTeardown | null;
 }
 
 @InputType()

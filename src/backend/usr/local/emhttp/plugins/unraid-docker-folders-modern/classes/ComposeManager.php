@@ -923,6 +923,9 @@ class ComposeManager
         return ltrim($n, '/');
       }, array_filter(preg_split('/\R/', trim($read['output'])))) : $left;
     }
+    if ($result['error'] !== null && $leftNames) {
+      $result['error'] .= ' Containers left: ' . implode(', ', $leftNames) . '.';
+    }
     $result['containers_left'] = array_values($leftNames);
     $result['containers_removed'] = array_values(array_diff($names, $leftNames));
 

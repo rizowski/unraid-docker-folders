@@ -1,0 +1,168 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import type { ComposeExecResult, ComposeRunOptions, ComposeRunner } from '../compose-runner.js';
+import { teardownComposeStack } from '../compose-teardown.js';
+
+const COMPOSE_ARGS = ['-p', 'shop', '-f', '/s/docker-compose.yml', '--env-file', '/s/.env'];
+
+/** A runner that keeps a tiny Docker state, so the order and arguments of every call can be checked. */
+function fakeDocker() {
+    const state = {
+        containers: [
+            { id: 'c1', name: 'shop-web-1', imageId: 'sha-web', image: 'nginx:1' },
+            { id: 'c2', name: 'shop-db-1', imageId: 'sha-db', image: 'postgres:16' },
+        ],
+        images: new Set(['sha-web', 'sha-db']),
+        consumers: new Map<string, string[]>(),
+        downFails: false,
+        stuck: false,
+        rmFails: false,
+        rmiFails: new Set<string>(),
+    };
+    const calls: { args: string[]; options?: ComposeRunOptions }[] = [];
+    const ok = (stdout = ''): ComposeExecResult => ({ success: true, stdout, stderr: '', exitCode: 0, timedOut: false });
+    const fail = (stderr: string): ComposeExecResult => ({ success: false, stdout: '', stderr, exitCode: 1, timedOut: false });
+
+    const runner: ComposeRunner = {
+        async exec(args, options) {
+            calls.push({ args, options });
+            switch (args[0]) {
+                case 'compose':
+                    if (state.downFails) return fail('container will not stop');
+                    if (!state.stuck) state.containers = [];
+                    if (args.includes('--rmi')) {
+                        for (const id of [...state.images]) if (!state.consumers.has(id)) state.images.delete(id);
+                    }
+                    return ok();
+                case 'ps': {
+                    const ancestor = args.find((a) => a.startsWith('ancestor='));
+                    if (ancestor) return ok((state.consumers.get(ancestor.slice(9)) ?? []).join('\n'));
+                    return ok(state.containers.map((c) => c.id).join('\n'));
+                }
+                case 'inspect': {
+                    const format = args[2];
+                    const picked = state.containers.filter((c) => args.slice(3).includes(c.id));
+                    return ok(picked.map((c) => (format.includes('|') ? `/${c.name}|${c.imageId}|${c.image}` : `/${c.name}`)).join('\n'));
+                }
+                case 'rm':
+                    if (state.rmFails) return fail('cannot remove');
+                    state.containers = [];
+                    return ok();
+                case 'image':
+                    return state.images.has(args[4]) ? ok() : fail('No such image');
+                case 'rmi':
+                    if (state.rmiFails.has(args[2])) return fail('conflict: image in use');
+                    state.images.delete(args[2]);
+                    return ok();
+            }
+            return ok();
+        },
+        execStreaming() {
+            throw new Error('not used');
+        },
+    };
+    return { runner, state, calls };
+}
+
+const options = (force: boolean) => ({ projectName: 'shop', composeArgs: COMPOSE_ARGS, cwd: '/s', force, timeoutMs: 600_000 });
+
+describe('teardownComposeStack', () => {
+    let fake: ReturnType<typeof fakeDocker>;
+    beforeEach(() => {
+        fake = fakeDocker();
+    });
+
+    it('soft: one compose down --rmi all with the usual arguments, cwd and no -v or -t', async () => {
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.success).toBe(true);
+        const downs = fake.calls.filter((c) => c.args[0] === 'compose');
+        expect(downs).toHaveLength(1);
+        expect(downs[0].args).toEqual(['compose', ...COMPOSE_ARGS, 'down', '--rmi', 'all', '--remove-orphans']);
+        expect(downs[0].options?.cwd).toBe('/s');
+        expect(fake.calls.some((c) => c.args[0] === 'rm' || c.args[0] === 'rmi')).toBe(false);
+        expect(result.containersRemoved).toEqual(['shop-web-1', 'shop-db-1']);
+        expect(result.imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+        expect(result.imagesKept).toEqual([]);
+    });
+
+    it('soft: keeps an image another container uses and says why', async () => {
+        fake.state.consumers.set('sha-db', ['other-db']);
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.success).toBe(true);
+        expect(result.imagesRemoved).toEqual(['nginx:1']);
+        expect(result.imagesKept).toEqual([{ image: 'postgres:16', reason: 'Used by other-db' }]);
+    });
+
+    it('soft: a failed down reports what is left, touches no image, never force-removes', async () => {
+        fake.state.downFails = true;
+        fake.state.stuck = true;
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('container will not stop');
+        expect(result.error).toContain('Containers left: shop-web-1, shop-db-1');
+        expect(result.containersLeft).toEqual(['shop-web-1', 'shop-db-1']);
+        expect(result.imagesRemoved).toEqual([]);
+        expect(fake.calls.some((c) => c.args[0] === 'rm' || c.args[0] === 'rmi')).toBe(false);
+    });
+
+    it('force: kill-down first, then rm -f by label, then rmi -f for each image, in that order', async () => {
+        fake.state.stuck = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        const names = fake.calls.map((c) => c.args.slice(0, 2).join(' '));
+        const down = fake.calls.findIndex((c) => c.args[0] === 'compose');
+        const rm = names.indexOf('rm -f');
+        const rmi = names.indexOf('rmi -f');
+        expect(fake.calls[down].args).toEqual(['compose', ...COMPOSE_ARGS, 'down', '-t', '0', '--remove-orphans']);
+        expect(down).toBeLessThan(rm);
+        expect(rm).toBeLessThan(rmi);
+        expect(fake.calls[rm].args).toEqual(['rm', '-f', 'c1', 'c2']);
+        expect(fake.calls.filter((c) => c.args[0] === 'rmi').map((c) => c.args)).toEqual([
+            ['rmi', '-f', 'sha-web'],
+            ['rmi', '-f', 'sha-db'],
+        ]);
+        expect(result.imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+    });
+
+    it('force: goes on to rm -f even when compose down fails', async () => {
+        fake.state.downFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.some((c) => c.args[0] === 'rm')).toBe(true);
+    });
+
+    it('force: keeps an image a container outside the stack uses and an image Docker refuses', async () => {
+        fake.state.consumers.set('sha-web', ['other-web']);
+        fake.state.rmiFails.add('sha-db');
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.some((c) => c.args[0] === 'rmi' && c.args[2] === 'sha-web')).toBe(false);
+        expect(result.imagesKept).toEqual([
+            { image: 'nginx:1', reason: 'Used by other-web' },
+            { image: 'postgres:16', reason: 'conflict: image in use' },
+        ]);
+        expect(result.imagesRemoved).toEqual([]);
+    });
+
+    it('force: fails and leaves images alone when a container cannot be removed', async () => {
+        fake.state.stuck = true;
+        fake.state.rmFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(false);
+        expect(result.containersLeft).toEqual(['shop-web-1', 'shop-db-1']);
+        expect(fake.calls.some((c) => c.args[0] === 'rmi')).toBe(false);
+    });
+});
