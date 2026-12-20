@@ -28,14 +28,11 @@ export function useStackRemoveConfirm() {
     pending.value = { project };
   }
 
-  function confirm(choice: StackRemoveChoice | boolean) {
+  function confirm(choice: StackRemoveChoice) {
     const project = pending.value?.project;
     pending.value = null;
     if (project === undefined) return;
-    // A bare boolean is the delete-files choice alone.
-    if (typeof choice === 'boolean') void composeStore.removeStack(project, choice);
-    else if (choice.stopContainers) void composeStore.removeStack(project, choice.deleteFiles, { stopContainers: true, force: choice.force });
-    else void composeStore.removeStack(project, choice.deleteFiles);
+    void composeStore.removeStack(project, choice.deleteFiles, { stopContainers: choice.stopContainers, force: choice.force });
   }
 
   function cancel() {

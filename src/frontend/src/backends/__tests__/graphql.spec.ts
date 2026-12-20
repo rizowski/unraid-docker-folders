@@ -486,6 +486,7 @@ describe('graphql compose', () => {
       files_removed: ['docker-compose.yml'],
       directory_removed: true,
       files_note: null,
+      teardown: null,
     });
   });
 

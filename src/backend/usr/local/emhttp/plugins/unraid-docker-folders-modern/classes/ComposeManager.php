@@ -988,15 +988,15 @@ class ComposeManager
     return $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $imageId])['success'];
   }
 
-  /** Run `docker <args>` without a shell. */
-  private function dockerRun(array $args, $timeout = 120)
+  /** Run `docker <args>` without a shell, with a 120 second limit. */
+  private function dockerRun(array $args)
   {
-    $r = ProcessRunner::run(array_merge(['docker'], $args), (int) $timeout);
+    $r = ProcessRunner::run(array_merge(['docker'], $args), 120);
     if ($r === null) {
       return ['success' => false, 'output' => 'Failed to start docker'];
     }
     if ($r['timed_out']) {
-      return ['success' => false, 'output' => "docker timed out after {$timeout} seconds"];
+      return ['success' => false, 'output' => 'docker timed out after 120 seconds'];
     }
     return ['success' => $r['exit_code'] === 0, 'output' => $r['exit_code'] === 0 ? $r['stdout'] : trim($r['stderr'] . "\n" . $r['stdout'])];
   }

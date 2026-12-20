@@ -81,7 +81,7 @@ describe('compose store – removeStack', () => {
     mockApiFetch.mockResolvedValue(reply(true, { ...REMOVED, teardown }));
     const store = useComposeStore();
     await store.removeStack('Immich', false, { stopContainers: true, force: false });
-    expect(store.teardownOutcome).toEqual({ project: 'Immich', teardown });
+    expect(store.teardownOutcome).toEqual({ project: 'Immich', error: null, teardown });
     store.dismissTeardownOutcome();
     expect(store.teardownOutcome).toBeNull();
   });
@@ -90,13 +90,13 @@ describe('compose store – removeStack', () => {
     mockApiFetch.mockResolvedValue(reply(false, { error: true, message: 'Containers left: web.' }, 409));
     const store = useComposeStore();
     await store.removeStack('Immich', false, { stopContainers: true, force: true });
-    expect(store.teardownOutcome).toEqual({ project: 'Immich', error: 'Containers left: web.' });
+    expect(store.teardownOutcome).toEqual({ project: 'Immich', error: 'Containers left: web.', teardown: null });
     expect(mockApiFetch.mock.calls.some(([url]) => String(url).includes('containers.php'))).toBe(true);
   });
 
   it('reports nothing for a removal without the teardown, and clears an older report', async () => {
     const store = useComposeStore();
-    store.teardownOutcome = { project: 'Old', teardown: null };
+    store.teardownOutcome = { project: 'Old', error: null, teardown: null };
     mockApiFetch.mockResolvedValue(reply(true, REMOVED));
     await store.removeStack('Immich', false);
     expect(store.teardownOutcome).toBeNull();

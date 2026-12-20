@@ -1,3 +1,4 @@
+import { COMPOSE_PROJECT_LABEL } from './compose-remove.js';
 import type { ComposeRunner } from './compose-runner.js';
 
 /**
@@ -5,8 +6,6 @@ import type { ComposeRunner } from './compose-runner.js';
  * `ComposeManager::teardownStack`. See the PHP doc comment for the rules.
  * Volumes are never touched. No shell runs: every command is an argv array.
  */
-
-const PROJECT_LABEL = 'com.docker.compose.project';
 
 export interface TeardownImageKept {
     image: string;
@@ -56,7 +55,7 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     };
     const lines = (text: string): string[] => text.split(/\r?\n/).filter((line) => line.trim() !== '');
     const projectIds = async (): Promise<string[] | null> => {
-        const listed = await docker(['ps', '-a', '-q', '--filter', `label=${PROJECT_LABEL}=${projectName}`]);
+        const listed = await docker(['ps', '-a', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
         return listed.success ? lines(listed.output) : null;
     };
 

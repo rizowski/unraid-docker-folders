@@ -49,25 +49,26 @@ describe('ConfirmModal', () => {
     expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
   });
 
-  it('confirms with a third checkbox, and starts boxes ticked when asked', async () => {
+  it('confirms keyed checkboxes as a third argument, and starts them ticked when asked', async () => {
     const wrapper = mountConfirm({
-      checkboxLabel: 'one',
-      secondCheckboxLabel: 'two',
-      thirdCheckboxLabel: 'three',
-      checkboxDefaults: [true, false, false],
+      checkboxes: [
+        { id: 'stop', label: 'one', checked: true },
+        { id: 'force', label: 'two' },
+        { id: 'files', label: 'three' },
+      ],
     });
     const boxes = wrapper.findAll('input[type="checkbox"]');
     expect(boxes).toHaveLength(3);
     expect((boxes[0].element as HTMLInputElement).checked).toBe(true);
-    await boxes[2].setValue(true);
+    await wrapper.find('[data-testid="confirm-box-files"]').setValue(true);
     await confirmButton(wrapper).trigger('click');
-    expect(wrapper.emitted('confirm')).toEqual([[true, false, true]]);
+    expect(wrapper.emitted('confirm')).toEqual([[false, false, { stop: true, force: false, files: true }]]);
   });
 
-  it('labels the confirm button from the boxes through labelFor', async () => {
+  it('labels the confirm button from the keyed boxes through labelFor', async () => {
     const wrapper = mountConfirm({
-      checkboxLabel: 'one',
-      labelFor: (checked: boolean) => (checked ? 'Do more' : 'Do less'),
+      checkboxes: [{ id: 'more', label: 'one' }],
+      labelFor: (values: Record<string, boolean>) => (values.more ? 'Do more' : 'Do less'),
     });
     expect(wrapper.findAll('button').some((b) => b.text() === 'Do less')).toBe(true);
     await wrapper.find('input[type="checkbox"]').setValue(true);

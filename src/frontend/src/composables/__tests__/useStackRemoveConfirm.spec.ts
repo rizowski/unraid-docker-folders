@@ -19,16 +19,16 @@ describe('useStackRemoveConfirm', () => {
   it('removes without deleting files when the box stays unticked', () => {
     const { pending, request, confirm } = useStackRemoveConfirm();
     request('Immich');
-    confirm(false);
-    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', false);
+    confirm({ deleteFiles: false, stopContainers: false, force: false });
+    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', false, { stopContainers: false, force: false });
     expect(pending.value).toBeNull();
   });
 
   it('deletes files only when the box was ticked', () => {
     const { request, confirm } = useStackRemoveConfirm();
     request('Immich');
-    confirm(true);
-    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', true);
+    confirm({ deleteFiles: true, stopContainers: false, force: false });
+    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', true, { stopContainers: false, force: false });
   });
 
   it('passes stop-containers and force on to the store', () => {
@@ -36,13 +36,6 @@ describe('useStackRemoveConfirm', () => {
     request('Immich');
     confirm({ deleteFiles: false, stopContainers: true, force: true });
     expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', false, { stopContainers: true, force: true });
-  });
-
-  it('a choice without stop-containers is a plain remove', () => {
-    const { request, confirm } = useStackRemoveConfirm();
-    request('Immich');
-    confirm({ deleteFiles: true, stopContainers: false, force: false });
-    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', true);
   });
 
   it('does nothing on cancel', () => {

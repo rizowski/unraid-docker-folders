@@ -304,9 +304,7 @@ export const useComposeStore = defineStore('compose', () => {
       // The stack's row is gone after a success, so a teardown reports here.
       // A failure's message already names the containers left.
       if (teardown?.stopContainers) {
-        teardownOutcome.value = result
-          ? { project, teardown: result.teardown ?? null }
-          : { project, error: failure };
+        teardownOutcome.value = { project, error: result ? null : failure, teardown: result?.teardown ?? null };
       }
     }
     return result;

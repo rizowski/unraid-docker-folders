@@ -146,8 +146,8 @@ import { useFolderRunningState } from '@/composables/useFolderRunningState';
 import KebabMenu from '@/components/KebabMenu.vue';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
-import { AUTOSTART_ICON, CLOSE_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
-import { stackActionItems } from '@/utils/stackMenu';
+import { AUTOSTART_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
+import { removeStackItem, stackActionItems } from '@/utils/stackMenu';
 import ComposeControls from '@/components/compose/ComposeControls.vue';
 import StatsBar from '@/components/common/StatsBar.vue';
 import DragHandle from '@/components/common/DragHandle.vue';
@@ -374,19 +374,14 @@ const optionItems = computed<KebabMenuItem[]>(() => {
   // Remove Stack sits beside it: it deletes the folder too, and can take the
   // stack's containers and images down first.
   const project = props.folder.compose_project;
-  const busy = project ? composeStore.isStackBusy(project) : false;
   return [
     ...byLabel(items),
     { divider: true },
-    {
-      label: 'Remove Stack',
-      icon: CLOSE_ICON,
-      action: 'compose-remove',
-      show: composeStack.value !== null && composeStack.value !== undefined,
-      disabled: busy,
-      title: busy ? 'Wait for the running action on this stack to finish' : 'Remove the stack from Docker Folders, and optionally its containers and images',
-      class: 'hover:text-error',
-    },
+    removeStackItem({
+      show: composeStack.value != null,
+      busy: project ? composeStore.isStackBusy(project) : false,
+      busyReason: project ? composeStore.stackDisabledReason(project) : undefined,
+    }),
     { label: 'Delete Folder', icon: TRASH_ICON, action: 'delete', class: 'hover:text-error' },
   ];
 });

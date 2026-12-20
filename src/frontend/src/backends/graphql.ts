@@ -1658,17 +1658,15 @@ export const graphqlBackend: Backend = {
           files_removed: r.filesRemoved,
           directory_removed: r.directoryRemoved,
           files_note: r.filesNote,
-          ...(r.teardown
+          teardown: r.teardown
             ? {
-                teardown: {
-                  containers_removed: r.teardown.containersRemoved,
-                  containers_left: r.teardown.containersLeft,
-                  images_removed: r.teardown.imagesRemoved,
-                  images_kept: r.teardown.imagesKept,
-                  output: r.teardown.output,
-                },
+                containers_removed: r.teardown.containersRemoved,
+                containers_left: r.teardown.containersLeft,
+                images_removed: r.teardown.imagesRemoved,
+                images_kept: r.teardown.imagesKept,
+                output: r.teardown.output,
               }
-            : {}),
+            : null,
         }),
       ),
 
