@@ -188,6 +188,7 @@
                 @compose-up="openComposeUp"
                 @compose-recompose="openComposeRecompose"
                 @compose-down="downConfirm.request"
+                @compose-remove="removeConfirm.request"
                 @compose-pull="handleComposePull"
                 @schedules="openSchedules"
                 @security="openSecurity"

@@ -31,6 +31,20 @@ describe('useStackRemoveConfirm', () => {
     expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', true);
   });
 
+  it('passes stop-containers and force on to the store', () => {
+    const { request, confirm } = useStackRemoveConfirm();
+    request('Immich');
+    confirm({ deleteFiles: false, stopContainers: true, force: true });
+    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', false, { stopContainers: true, force: true });
+  });
+
+  it('a choice without stop-containers is a plain remove', () => {
+    const { request, confirm } = useStackRemoveConfirm();
+    request('Immich');
+    confirm({ deleteFiles: true, stopContainers: false, force: false });
+    expect(useComposeStore().removeStack).toHaveBeenCalledWith('Immich', true);
+  });
+
   it('does nothing on cancel', () => {
     const { pending, request, cancel } = useStackRemoveConfirm();
     request('Immich');

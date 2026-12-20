@@ -1,6 +1,6 @@
 <template>
   <div class="mb-1">
-    <FolderHeader :folder="folder" :collapsed="!isExpanded" :hide-stopped="hideStopped" :hidden-count="hiddenCount" @toggle-collapse="toggleCollapse" @toggle-hide-stopped="hideStopped = !hideStopped" @edit="$emit('edit', folder)" @delete="$emit('delete', folder.id)" @update-folder="$emit('update-folder', folder)" @edit-compose="(p) => emit('edit-compose', p)" @compose-up="(p) => emit('compose-up', p)" @compose-recompose="(p) => emit('compose-recompose', p)" @compose-down="(p) => emit('compose-down', p)" @compose-pull="(p) => emit('compose-pull', p)" @schedules="(type, id) => emit('schedules', type, id)" />
+    <FolderHeader :folder="folder" :collapsed="!isExpanded" :hide-stopped="hideStopped" :hidden-count="hiddenCount" @toggle-collapse="toggleCollapse" @toggle-hide-stopped="hideStopped = !hideStopped" @edit="$emit('edit', folder)" @delete="$emit('delete', folder.id)" @update-folder="$emit('update-folder', folder)" @edit-compose="(p) => emit('edit-compose', p)" @compose-up="(p) => emit('compose-up', p)" @compose-recompose="(p) => emit('compose-recompose', p)" @compose-down="(p) => emit('compose-down', p)" @compose-remove="(p) => emit('compose-remove', p)" @compose-pull="(p) => emit('compose-pull', p)" @schedules="(type, id) => emit('schedules', type, id)" />
 
     <div class="expand-grid" :class="{ 'expand-expanded': isExpanded, 'expand-settled': expandSettled }">
       <div class="expand-inner px-2 sm:px-4">
@@ -91,6 +91,7 @@ const emit = defineEmits<{
   'compose-up': [project: string];
   'compose-recompose': [project: string];
   'compose-down': [project: string];
+  'compose-remove': [project: string];
   'compose-pull': [project: string];
   schedules: [targetType: string, targetId: string];
   security: [containerId: string];

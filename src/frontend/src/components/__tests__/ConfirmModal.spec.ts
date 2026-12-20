@@ -48,4 +48,29 @@ describe('ConfirmModal', () => {
     await wrapper.setProps({ isOpen: true });
     expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
   });
+
+  it('confirms with a third checkbox, and starts boxes ticked when asked', async () => {
+    const wrapper = mountConfirm({
+      checkboxLabel: 'one',
+      secondCheckboxLabel: 'two',
+      thirdCheckboxLabel: 'three',
+      checkboxDefaults: [true, false, false],
+    });
+    const boxes = wrapper.findAll('input[type="checkbox"]');
+    expect(boxes).toHaveLength(3);
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true);
+    await boxes[2].setValue(true);
+    await confirmButton(wrapper).trigger('click');
+    expect(wrapper.emitted('confirm')).toEqual([[true, false, true]]);
+  });
+
+  it('labels the confirm button from the boxes through labelFor', async () => {
+    const wrapper = mountConfirm({
+      checkboxLabel: 'one',
+      labelFor: (checked: boolean) => (checked ? 'Do more' : 'Do less'),
+    });
+    expect(wrapper.findAll('button').some((b) => b.text() === 'Do less')).toBe(true);
+    await wrapper.find('input[type="checkbox"]').setValue(true);
+    expect(wrapper.findAll('button').some((b) => b.text() === 'Do more')).toBe(true);
+  });
 });

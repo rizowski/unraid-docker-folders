@@ -257,17 +257,25 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   /**
-   * Remove a stack from the plugin. Containers are never touched, and the
-   * backend refuses while they exist. Progress and failure show on the stack's
+   * Remove a stack from the plugin. Containers are not touched unless
+   * `teardown.stopContainers` takes them and their images down first; without
+   * it the backend refuses while they exist. Progress and failure show on the stack's
    * row, the way a stop or down does.
    */
-  async function removeStack(project: string, deleteFiles: boolean): Promise<ComposeRemoveResult | null> {
+  async function removeStack(
+    project: string,
+    deleteFiles: boolean,
+    teardown?: { stopContainers: boolean; force: boolean },
+  ): Promise<ComposeRemoveResult | null> {
     if (isStackBusy(project)) return null;
     stackActionStatus.value.set(project, { kind: 'remove' });
     let result: ComposeRemoveResult | null = null;
     let failure = 'Failed';
     try {
-      const response = await useBackend().compose.remove(project, { delete_files: deleteFiles });
+      const response = await useBackend().compose.remove(project, {
+        delete_files: deleteFiles,
+        ...(teardown?.stopContainers ? { stop_containers: true, force: teardown.force } : {}),
+      });
       if (response.ok) {
         result = response.data as ComposeRemoveResult;
         await Promise.all([fetchStacks(true), useDockerStore().fetchContainers(), useFolderStore().fetchFolders()]);

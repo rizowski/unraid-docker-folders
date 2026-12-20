@@ -236,7 +236,7 @@ export interface Backend {
     setAutostart(project: string, body: Record<string, unknown>): Promise<BackendResult<ErrorBody>>;
     logs(project: string, tail: number): Promise<BackendResult<ComposeLogsBody>>;
     /** Drop a stack from the plugin. Never touches a container; refused while they exist. */
-    remove(project: string, body: { delete_files: boolean }): Promise<BackendResult<ErrorBody & Partial<ComposeRemoveResult>>>;
+    remove(project: string, body: { delete_files: boolean; stop_containers?: boolean; force?: boolean }): Promise<BackendResult<ErrorBody & Partial<ComposeRemoveResult>>>;
     importStacks(body: Record<string, unknown>): Promise<BackendResult<ErrorBody & Record<string, unknown>>>;
     create(body: Record<string, unknown>): Promise<BackendResult<ErrorBody & Record<string, unknown>>>;
     fileVersions(

@@ -57,11 +57,80 @@ describe('StackRemoveConfirmModal', () => {
     expect(mountModal('plain').checkboxLabel).toBeUndefined();
   });
 
-  it('tells the user to run Stack Down first while containers exist', () => {
+  it('explains that Remove is refused while containers exist unless they are taken down', () => {
     useComposeStore().stacks = [makeStack('immich')];
     useDockerStore().containers = [
       makeContainer({ id: 'a', name: 'web', labels: { 'com.docker.compose.project': 'immich' } }),
     ];
-    expect(mountModal().message).toContain('Run Stack Down first.');
+    expect(mountModal().message).toContain('Remove is refused while the containers exist');
+  });
+});
+
+function withContainers(ownFiles = false) {
+  useComposeStore().stacks = [makeStack('immich', ownFiles)];
+  useDockerStore().containers = [
+    makeContainer({ id: 'a', name: 'web', labels: { 'com.docker.compose.project': 'immich' } }),
+  ];
+}
+
+function mountFull(project = 'immich') {
+  return mount(StackRemoveConfirmModal, { props: { project }, global: { plugins: [pinia], stubs: { teleport: true } } });
+}
+
+describe('StackRemoveConfirmModal with containers', () => {
+  beforeEach(() => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  it('offers stop-and-delete (on) and force (off), described plainly', () => {
+    withContainers();
+    const props = mountFull().findComponent(ConfirmModal).props();
+    expect(props.checkboxLabel).toBe('Also stop and delete its containers and images');
+    expect(props.secondCheckboxLabel).toBe('Force: kill containers that do not stop and force-delete images');
+    expect(props.thirdCheckboxLabel).toBeUndefined();
+    expect(props.checkboxDefaults).toEqual([true, false, false]);
+  });
+
+  it('puts the delete-files box third for a stack in the plugin own folder', () => {
+    withContainers(true);
+    expect(mountFull().findComponent(ConfirmModal).props().thirdCheckboxLabel).toContain('compose files');
+  });
+
+  it('names what the click does on the confirm button', () => {
+    withContainers();
+    const props = mountFull().findComponent(ConfirmModal).props();
+    expect(props.confirmLabel).toBe('Stop and Remove Stack');
+    expect(props.labelFor!(true, true, false)).toBe('Force Remove Stack and Containers');
+    expect(props.labelFor!(false, true, false)).toBe('Remove Stack');
+  });
+
+  it('confirms with the default choice: stop containers, no force, no files', () => {
+    withContainers(true);
+    const wrapper = mountFull();
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', true, false, false);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: true, force: false }]]);
+  });
+
+  it('confirms with force and files', () => {
+    withContainers(true);
+    const wrapper = mountFull();
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', true, true, true);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: true, stopContainers: true, force: true }]]);
+  });
+
+  it('ignores force when the stop-containers box is off', () => {
+    withContainers();
+    const wrapper = mountFull();
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', false, true, false);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: false, force: false }]]);
+  });
+
+  it('keeps the single delete-files box for a stack without containers', () => {
+    useComposeStore().stacks = [makeStack('immich', true)];
+    const wrapper = mountFull();
+    expect(wrapper.findComponent(ConfirmModal).props().checkboxDefaults).toEqual([false, false, false]);
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', true, false);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: true, stopContainers: false, force: false }]]);
   });
 });

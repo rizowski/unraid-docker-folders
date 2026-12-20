@@ -32,17 +32,21 @@
           <input v-model="secondChecked" type="checkbox" class="cursor-pointer" data-testid="confirm-second-checkbox" />
           {{ secondCheckboxLabel }}
         </label>
+        <label v-if="thirdCheckboxLabel" class="flex items-center gap-2 mt-2 text-sm text-text-secondary cursor-pointer">
+          <input v-model="thirdChecked" type="checkbox" class="cursor-pointer" data-testid="confirm-third-checkbox" />
+          {{ thirdCheckboxLabel }}
+        </label>
       </div>
     </div>
     <div class="flex justify-end gap-2 p-4 sm:p-6 pt-4">
       <button ref="cancelBtn" type="button" @click="$emit('cancel')" class="nav-btn">Cancel</button>
-      <button ref="confirmBtn" type="button" @click="$emit('confirm', checked, secondChecked)" class="nav-btn" :class="variant === 'danger' ? 'warning' : 'active'">{{ confirmLabel }}</button>
+      <button ref="confirmBtn" type="button" @click="emitConfirm(checked, secondChecked, thirdChecked)" class="nav-btn" :class="variant === 'danger' ? 'warning' : 'active'">{{ currentLabel }}</button>
     </div>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
-import { watch, ref, nextTick } from 'vue';
+import { watch, ref, nextTick, computed } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
 import { useParentModal } from '@/composables/useParentModal';
 
@@ -61,6 +65,16 @@ interface Props {
   checkboxLabel?: string;
   /** A second checkbox under the first, such as "Also delete N schedules". It comes back as the confirm event's second argument. */
   secondCheckboxLabel?: string;
+  /** A third checkbox under the second. It comes back as the confirm event's third argument. */
+  thirdCheckboxLabel?: string;
+  /** Which boxes start ticked, in order. Unset boxes start off. */
+  checkboxDefaults?: [boolean?, boolean?, boolean?];
+  /**
+   * The confirm button's text for the boxes' current state, so it can say what
+   * the click does. Inside Unraid the parent page draws the dialog and shows
+   * `confirmLabel`, so that one must be right for the starting state.
+   */
+  labelFor?: (checked: boolean, secondChecked: boolean, thirdChecked: boolean) => string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -69,17 +83,27 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{
-  confirm: [checked: boolean, secondChecked: boolean];
+  confirm: [checked: boolean, secondChecked: boolean, thirdChecked?: boolean];
   cancel: [];
 }>();
+
+// The third value is sent only when there is a third box, so a dialog with
+// two boxes or fewer sees the same arguments as before.
+function emitConfirm(first: boolean, second: boolean, third: boolean) {
+  if (props.thirdCheckboxLabel) emit('confirm', first, second, third);
+  else emit('confirm', first, second);
+}
 
 const confirmBtn = ref<HTMLButtonElement | null>(null);
 const checked = ref(false);
 const secondChecked = ref(false);
+const thirdChecked = ref(false);
+const currentLabel = computed(() => props.labelFor?.(checked.value, secondChecked.value, thirdChecked.value) ?? props.confirmLabel);
 
 /** The parent-page field ids for the checkboxes. */
 const CHECKBOX_FIELD = 'checkbox';
 const SECOND_CHECKBOX_FIELD = 'checkbox2';
+const THIRD_CHECKBOX_FIELD = 'checkbox3';
 
 const parentModal = useParentModal({
   onAction({ actionId, values }) {
@@ -87,7 +111,7 @@ const parentModal = useParentModal({
       emit('cancel');
       return;
     }
-    emit('confirm', values[CHECKBOX_FIELD] === true, values[SECOND_CHECKBOX_FIELD] === true);
+    emitConfirm(values[CHECKBOX_FIELD] === true, values[SECOND_CHECKBOX_FIELD] === true, values[THIRD_CHECKBOX_FIELD] === true);
   },
 });
 
@@ -101,23 +125,27 @@ function openParent() {
     fields: [
       { type: 'text', text: props.message },
       ...(props.checkboxLabel
-        ? [{ type: 'checkbox' as const, id: CHECKBOX_FIELD, label: props.checkboxLabel, checked: false }]
+        ? [{ type: 'checkbox' as const, id: CHECKBOX_FIELD, label: props.checkboxLabel, checked: props.checkboxDefaults?.[0] === true }]
         : []),
       ...(props.secondCheckboxLabel
-        ? [{ type: 'checkbox' as const, id: SECOND_CHECKBOX_FIELD, label: props.secondCheckboxLabel, checked: false }]
+        ? [{ type: 'checkbox' as const, id: SECOND_CHECKBOX_FIELD, label: props.secondCheckboxLabel, checked: props.checkboxDefaults?.[1] === true }]
+        : []),
+      ...(props.thirdCheckboxLabel
+        ? [{ type: 'checkbox' as const, id: THIRD_CHECKBOX_FIELD, label: props.thirdCheckboxLabel, checked: props.checkboxDefaults?.[2] === true }]
         : []),
     ],
     actions: [
       { id: 'cancel', label: 'Cancel', variant: 'default' },
-      { id: 'confirm', label: props.confirmLabel, variant: props.variant === 'danger' ? 'danger' : 'primary' },
+      { id: 'confirm', label: props.labelFor?.(props.checkboxDefaults?.[0] === true, props.checkboxDefaults?.[1] === true, props.checkboxDefaults?.[2] === true) ?? props.confirmLabel, variant: props.variant === 'danger' ? 'danger' : 'primary' },
     ],
   });
 }
 
 watch(() => props.isOpen, (open) => {
   if (open) {
-    checked.value = false;
-    secondChecked.value = false;
+    checked.value = props.checkboxDefaults?.[0] === true;
+    secondChecked.value = props.checkboxDefaults?.[1] === true;
+    thirdChecked.value = props.checkboxDefaults?.[2] === true;
   }
   if (inIframe) {
     if (open) openParent();
