@@ -76,6 +76,32 @@ describe('compose store – removeStack', () => {
     expect(store.stackActionStatus.get('Immich')).toEqual({ kind: 'remove', error: 'Containers left: web.' });
   });
 
+  it('keeps what a teardown did for the notice, since the row is gone', async () => {
+    const teardown = { containers_removed: ['web'], containers_left: [], images_removed: ['nginx:1'], images_kept: [], output: '' };
+    mockApiFetch.mockResolvedValue(reply(true, { ...REMOVED, teardown }));
+    const store = useComposeStore();
+    await store.removeStack('Immich', false, { stopContainers: true, force: false });
+    expect(store.teardownOutcome).toEqual({ project: 'Immich', teardown });
+    store.dismissTeardownOutcome();
+    expect(store.teardownOutcome).toBeNull();
+  });
+
+  it('keeps a failed teardown for the notice and refetches the containers it may have removed', async () => {
+    mockApiFetch.mockResolvedValue(reply(false, { error: true, message: 'Containers left: web.' }, 409));
+    const store = useComposeStore();
+    await store.removeStack('Immich', false, { stopContainers: true, force: true });
+    expect(store.teardownOutcome).toEqual({ project: 'Immich', error: 'Containers left: web.' });
+    expect(mockApiFetch.mock.calls.some(([url]) => String(url).includes('containers.php'))).toBe(true);
+  });
+
+  it('reports nothing for a removal without the teardown, and clears an older report', async () => {
+    const store = useComposeStore();
+    store.teardownOutcome = { project: 'Old', teardown: null };
+    mockApiFetch.mockResolvedValue(reply(true, REMOVED));
+    await store.removeStack('Immich', false);
+    expect(store.teardownOutcome).toBeNull();
+  });
+
   it('refreshes stacks, containers and folders after it worked', async () => {
     mockApiFetch.mockResolvedValue(reply(true, REMOVED));
     await useComposeStore().removeStack('Immich', false);

@@ -64,6 +64,11 @@ export interface ComposeTeardown {
   output: string;
 }
 
+/** The last Remove Stack that took the containers down: what it removed, or why it failed. */
+export type StackTeardownOutcome =
+  | { project: string; teardown: ComposeTeardown | null; error?: undefined }
+  | { project: string; error: string; teardown?: undefined };
+
 export interface ComposeImportResult {
   success: boolean;
   stacks_imported: number;

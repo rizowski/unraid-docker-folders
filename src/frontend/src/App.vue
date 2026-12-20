@@ -146,6 +146,7 @@
       <BackendNotice />
       <ComposeSetupBanner />
       <OrphanedSchedulesNotice />
+      <StackTeardownNotice />
       <!-- Pane and content wrap, so on a phone the pane sits above the folders. -->
       <div class="relative flex flex-wrap gap-4 items-start">
         <Transition name="stacks-pane" @before-leave="pinPaneWidth">
@@ -357,6 +358,7 @@ import IconComposeStack from '@/components/icons/IconComposeStack.vue';
 import ConfirmModal from '@/components/ConfirmModal.vue';
 import StackActionConfirmModal from '@/components/compose/StackActionConfirmModal.vue';
 import StackRemoveConfirmModal from '@/components/compose/StackRemoveConfirmModal.vue';
+import StackTeardownNotice from '@/components/compose/StackTeardownNotice.vue';
 import { useStackActionConfirm } from '@/composables/useStackActionConfirm';
 import { useStackRemoveConfirm } from '@/composables/useStackRemoveConfirm';
 import ContainerCard from '@/components/docker/ContainerCard.vue';
