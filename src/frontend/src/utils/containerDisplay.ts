@@ -133,19 +133,152 @@ export function containerPortProblem(container: Pick<Container, 'state' | 'close
   return parts.length ? parts.join('; ') : null;
 }
 
+/** Controls which host replaces `[IP]` on non-Serve container WebUIs. */
+export type NonTailscaleWebuiHost = 'auto' | 'tailscale' | 'lan';
+
+export const NON_TAILSCALE_WEBUI_HOSTS: readonly NonTailscaleWebuiHost[] = ['auto', 'tailscale', 'lan'];
+
+export function parseNonTailscaleWebuiHost(value: string | null | undefined): NonTailscaleWebuiHost {
+  return value === 'tailscale' || value === 'lan' ? value : 'auto';
+}
+
+export interface WebuiUrlOptions {
+  /** Prefer each container's Tailscale Serve/Funnel URL when available. */
+  useTailscaleWebui?: boolean;
+  /** Host used to replace `[IP]` on non-Serve containers. */
+  nonTailscaleHost?: NonTailscaleWebuiHost;
+  /** Server's Tailscale address (MagicDNS FQDN preferred, fallback IPv4). */
+  tailscaleHost?: string | null;
+  /** Server's detected LAN IPv4 address. */
+  lanIp?: string | null;
+}
+
+type WebuiContainerInput = Pick<Container, 'webui' | 'ports'> &
+  Partial<Pick<Container, 'name' | 'labels' | 'tailscale' | 'networkMode' | 'networkDriver' | 'networkSettings'>>;
+
+function validateSafeHttpUrl(candidate: string): string | null {
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatUrlHost(host: string): string {
+  const trimmed = host.trim();
+  if (!trimmed) return trimmed;
+  return trimmed.includes(':') && !trimmed.startsWith('[') ? `[${trimmed}]` : trimmed;
+}
+
+function fillWebuiPorts(template: string, ports?: Container['ports']): string {
+  return template.replace(/\[PORT:(\d+)\]/g, (_match, privatePort) => {
+    const portNum = parseInt(privatePort, 10);
+    // Prefer a published TCP mapping, then any published mapping, so unpublished
+    // entries sorted ahead by withStableOrder() never mask a published port.
+    const mapped =
+      ports?.find((p) => p.PrivatePort === portNum && Boolean(p.PublicPort) && p.Type === 'tcp') ??
+      ports?.find((p) => p.PrivatePort === portNum && Boolean(p.PublicPort));
+    return mapped?.PublicPort ? String(mapped.PublicPort) : privatePort;
+  });
+}
+
 /**
- * The container's WebUI link, with Unraid's `[IP]` and `[PORT:n]` template
- * placeholders filled in, or null when the template has no WebUI.
+ * Dedicated container IP on an L2 network (`macvlan` / `ipvlan`, such as
+ * Unraid's `br0`). On those networks the container owns its own LAN IP rather
+ * than sharing the Unraid host IP. User-created Docker `bridge` networks use
+ * internal NAT IPs (`172.x.x.x`) and must NOT be treated as dedicated L2 IPs.
  */
-export function containerWebuiUrl(container: Pick<Container, 'webui' | 'ports'>): string | null {
-  const tpl = container.webui;
+function dedicatedL2ContainerIp(container: WebuiContainerInput): string | null {
+  const driver = container.networkDriver;
+  if (driver !== 'macvlan' && driver !== 'ipvlan') return null;
+  const mode = container.networkMode;
+  if (!mode) return null;
+  const ip = container.networkSettings?.[mode]?.IPAddress?.trim();
+  return ip || null;
+}
+
+const UNREPLACED_TS_TOKEN = /\[(hostname|magicdns|noserve)\]/i;
+
+/**
+ * Resolve a container's Tailscale Serve/Funnel WebUI URL
+ * (`https://<container>.<tailnet>.ts.net/...`), matching Unraid's
+ * `DockerClient::getAllInfo()` rules for `[hostname][magicdns]` templates.
+ *
+ * Scoped strictly to Serve/Funnel containers: `[noserve]` containers,
+ * incomplete placeholders, non-HTTP(S) schemes, and containers without an
+ * active MagicDNS name return null so they fall through to `resolveLocalWebuiUrl()`.
+ */
+export function resolveTailscaleWebuiUrl(container: WebuiContainerInput): string | null {
+  const tsTpl = container.labels?.['net.unraid.docker.tailscale.webui']?.trim();
+  if (!container.webui?.trim() || !tsTpl || !tsTpl.includes('[hostname][magicdns]')) return null;
+
+  const ts = container.tailscale;
+  if (!ts?.magicDnsEnabled) return null;
+
+  const dns = ts.dnsName?.trim().replace(/\.+$/, '');
+  if (!dns) return null;
+
+  const resolved = tsTpl
+    .replace(/\[hostname\]\[magicdns\]/g, dns)
+    .replace(/\[IP\]/g, dns)
+    .replace(/\[PORT:(\d{1,5})\]/g, '443');
+
+  if (UNREPLACED_TS_TOKEN.test(resolved)) return null;
+  return validateSafeHttpUrl(resolved);
+}
+
+/**
+ * Resolve the container's standard WebUI link, filling `[IP]` according to
+ * `opts.nonTailscaleHost` (defaulting to `window.location.hostname`) and
+ * `[PORT:n]` from published ports. Non-templated literal URLs (e.g.
+ * `https://app.example.com`) pass through unchanged after scheme validation.
+ */
+export function resolveLocalWebuiUrl(container: WebuiContainerInput, opts: WebuiUrlOptions = {}): string | null {
+  const tpl = container.webui?.trim();
   if (!tpl) return null;
-  return tpl
-    .replace('[IP]', window.location.hostname)
-    .replace(/\[PORT:(\d+)\]/g, (_match, privatePort) => {
-      const mapped = container.ports?.find((p) => p.PrivatePort === parseInt(privatePort));
-      return mapped?.PublicPort ? String(mapped.PublicPort) : privatePort;
-    });
+
+  const dedicatedIp = dedicatedL2ContainerIp(container);
+  let rawHost: string;
+  if (dedicatedIp) {
+    rawHost = dedicatedIp;
+  } else if (opts.nonTailscaleHost === 'tailscale') {
+    rawHost = opts.tailscaleHost?.trim() || window.location.hostname;
+  } else if (opts.nonTailscaleHost === 'lan') {
+    rawHost = opts.lanIp?.trim() || window.location.hostname;
+  } else {
+    rawHost = window.location.hostname;
+  }
+
+  const host = formatUrlHost(rawHost);
+  const resolved = fillWebuiPorts(tpl.replace(/\[IP\]/g, host), container.ports);
+  return validateSafeHttpUrl(resolved);
+}
+
+/**
+ * The container's primary WebUI link: when `opts.useTailscaleWebui` is on and
+ * the container exposes a Tailscale Serve/Funnel URL, returns that URL;
+ * otherwise resolves `container.webui` via `resolveLocalWebuiUrl()`.
+ */
+export function containerWebuiUrl(container: WebuiContainerInput, opts: WebuiUrlOptions = {}): string | null {
+  if (opts.useTailscaleWebui) {
+    const tsUrl = resolveTailscaleWebuiUrl(container);
+    if (tsUrl) return tsUrl;
+  }
+  return resolveLocalWebuiUrl(container, opts);
+}
+
+/**
+ * Tooltip for a disabled WebUI icon: distinguishes a configured container that
+ * is simply stopped from one with no WebUI configured at all.
+ */
+export function containerWebuiDisabledTitle(
+  container: WebuiContainerInput & Pick<Container, 'name'>,
+  opts: WebuiUrlOptions = {},
+): string {
+  return containerWebuiUrl(container, opts)
+    ? `${container.name} is not running, so its WebUI is unavailable.`
+    : "No WebUI configured. Set the WebUI field in the container's Unraid template to enable this.";
 }
 
 /**

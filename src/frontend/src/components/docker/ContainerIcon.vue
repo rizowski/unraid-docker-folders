@@ -32,6 +32,8 @@ const props = defineProps<{
   statusTooltip: string;
   /** Resolved WebUI URL, or null when there isn't one. */
   href: string | null;
+  /** Accessible hover label prefix when href is set (defaults to "Open WebUI"). */
+  linkLabel?: string;
 }>();
 
 // A real anchor rather than a click handler, so middle- and ctrl-click open a
@@ -43,7 +45,7 @@ const linkAttrs = computed(() =>
 );
 
 const title = computed(() =>
-  props.href ? `Open WebUI · ${props.statusTooltip}` : props.statusTooltip,
+  props.href ? `${props.linkLabel || 'Open WebUI'} · ${props.statusTooltip}` : props.statusTooltip,
 );
 
 // `.stop` can't be conditional, and stopping unconditionally would break

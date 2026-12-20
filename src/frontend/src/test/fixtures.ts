@@ -24,6 +24,7 @@ export function makeContainer(overrides: Partial<Container> = {}): Container {
     mounts: [],
     networkSettings: {},
     networkMode: 'bridge',
+    networkDriver: 'bridge',
     privileged: false,
     capAdd: [],
     exposedPorts: [],
@@ -40,6 +41,7 @@ export function makeContainer(overrides: Partial<Container> = {}): Container {
     labels: {},
     autostart: false,
     autostartDelay: 0,
+    tailscale: null,
     ...overrides,
   };
 }
