@@ -277,6 +277,18 @@ function handlePost($composeManager)
             'teardown' => $teardown,
           ], 409);
         }
+        // The same cleanup a container Remove does: drop the removed
+        // containers from any folder, and switch their schedules off.
+        if ($teardown['containers_removed']) {
+          require_once dirname(__DIR__) . '/classes/FolderManager.php';
+          require_once dirname(__DIR__) . '/classes/ScheduleManager.php';
+          $folderManager = new FolderManager();
+          $scheduleManager = new ScheduleManager();
+          foreach ($teardown['containers_removed'] as $name) {
+            $folderManager->removeContainerByName($name);
+            $scheduleManager->handleRemovedContainer($name, false);
+          }
+        }
         $containers = $dockerClient->listContainers(true);
         if (ComposeManager::containerListFailed($containers, $dockerClient->getLastError())) {
           errorResponse('The stack was taken down, but Docker stopped answering, so it was not removed. Try again. (' . $dockerClient->getLastError() . ')', 503);

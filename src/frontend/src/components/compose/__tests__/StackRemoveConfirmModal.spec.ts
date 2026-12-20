@@ -58,16 +58,27 @@ describe('StackRemoveConfirmModal', () => {
   });
 
   it('explains that Remove is refused while containers exist unless they are taken down', () => {
-    useComposeStore().stacks = [makeStack('immich')];
-    useDockerStore().containers = [
-      makeContainer({ id: 'a', name: 'web', labels: { 'com.docker.compose.project': 'immich' } }),
-    ];
+    withContainers();
     expect(mountModal().message).toContain('Remove is refused while the containers exist');
+  });
+
+  it('offers no teardown while Compose management is off, and says why Remove is refused', () => {
+    withContainers(true, false);
+    const props = mountModal();
+    expect(props.checkboxLabel).toContain('compose files');
+    expect(props.secondCheckboxLabel).toBeUndefined();
+    expect(props.thirdCheckboxLabel).toBeUndefined();
+    expect(props.checkboxDefaults).toEqual([false, false, false]);
+    expect(props.confirmLabel).toBe('Remove Stack');
+    expect(props.message).toContain('cannot be stopped from here (Compose management is unavailable). Remove is refused while they exist.');
   });
 });
 
-function withContainers(ownFiles = false) {
-  useComposeStore().stacks = [makeStack('immich', ownFiles)];
+function withContainers(ownFiles = false, management = true) {
+  const compose = useComposeStore();
+  compose.stacks = [makeStack('immich', ownFiles)];
+  compose.status = { ...compose.status, compose_available: true, management_enabled: management };
+  compose.statusChecked = true;
   useDockerStore().containers = [
     makeContainer({ id: 'a', name: 'web', labels: { 'com.docker.compose.project': 'immich' } }),
   ];
@@ -124,6 +135,30 @@ describe('StackRemoveConfirmModal with containers', () => {
     const wrapper = mountFull();
     wrapper.findComponent(ConfirmModal).vm.$emit('confirm', false, true, false);
     expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: false, force: false }]]);
+  });
+
+  it('keeps what each box means when the containers go away while the dialog is open', async () => {
+    withContainers(true);
+    const wrapper = mountFull();
+    useDockerStore().containers = [];
+    await wrapper.vm.$nextTick();
+    const modal = wrapper.findComponent(ConfirmModal);
+    expect(modal.props().checkboxLabel).toBe('Also stop and delete its containers and images');
+    // The user left the first box (stop containers) ticked and the files box off.
+    modal.vm.$emit('confirm', true, false, false);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: true, force: false }]]);
+  });
+
+  it('does not turn a ticked files box into a teardown when containers appear while the dialog is open', async () => {
+    useComposeStore().stacks = [makeStack('immich', true)];
+    const compose = useComposeStore();
+    compose.status = { ...compose.status, compose_available: true, management_enabled: true };
+    compose.statusChecked = true;
+    const wrapper = mountFull();
+    useDockerStore().containers = [makeContainer({ id: 'a', name: 'web', labels: { 'com.docker.compose.project': 'immich' } })];
+    await wrapper.vm.$nextTick();
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', true, false);
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: true, stopContainers: false, force: false }]]);
   });
 
   it('keeps the single delete-files box for a stack without containers', () => {

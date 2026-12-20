@@ -844,7 +844,9 @@ class ComposeManager
    *
    * Soft ($force false): `docker compose down --rmi all --remove-orphans` with
    * the stack's usual -p/-f/--env-file/cwd and Compose's normal stop timeout.
-   * Any failure stops there and reports what is left.
+   * Any failure stops there and reports what is left. Then each image a
+   * stack container ran that is still on disk (an older build a pull
+   * untagged, say) gets a plain `docker rmi <id>`.
    *
    * Force: `docker compose down -t 0` (kill) as a best effort, then
    * `docker rm -f` on whatever still carries the project label, then
@@ -940,15 +942,19 @@ class ComposeManager
         continue;
       }
       $users = $this->containersUsingImage($id);
+      if ($users === null) {
+        // Fail closed: an image whose users are unknown is never force-removed.
+        $result['images_kept'][] = ['image' => $label, 'reason' => 'Could not check which containers use it'];
+        continue;
+      }
       if ($users) {
         $result['images_kept'][] = ['image' => $label, 'reason' => 'Used by ' . implode(', ', $users)];
         continue;
       }
-      if (!$force) {
-        $result['images_kept'][] = ['image' => $label, 'reason' => 'Docker did not remove it'];
-        continue;
-      }
-      $rmi = $this->dockerRun(['rmi', '-f', $id]);
+      // Compose removes images by the tag in the compose file. The image a
+      // container ran can be an older build that a pull has since untagged,
+      // so soft mode removes what is left by id, without -f.
+      $rmi = $this->dockerRun($force ? ['rmi', '-f', $id] : ['rmi', $id]);
       if ($rmi['success']) {
         $result['images_removed'][] = $label;
       } else {
@@ -970,11 +976,11 @@ class ComposeManager
     return array_values(array_filter(preg_split('/\R/', trim($r['output']))));
   }
 
-  /** Names of the containers (any state) created from an image. */
+  /** Names of the containers (any state) created from an image. Null when Docker does not answer. */
   private function containersUsingImage($imageId)
   {
     $r = $this->dockerRun(['ps', '-a', '--filter', 'ancestor=' . $imageId, '--format', '{{.Names}}']);
-    return $r['success'] ? array_values(array_filter(preg_split('/\R/', trim($r['output'])))) : [];
+    return $r['success'] ? array_values(array_filter(preg_split('/\R/', trim($r['output'])))) : null;
   }
 
   private function dockerImageExists($imageId)

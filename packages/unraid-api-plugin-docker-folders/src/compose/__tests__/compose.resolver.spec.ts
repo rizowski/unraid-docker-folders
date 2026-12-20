@@ -139,6 +139,19 @@ describe('ComposeResolver remove with stopContainers', () => {
         expect(result.teardown).toEqual(teardown);
     });
 
+    it('drops each removed container from its folders and switches its schedules off, like a container Remove', async () => {
+        const compose = fakeComposeService({
+            teardownStack: vi.fn(async () => ({ ...teardown, containersRemoved: ['shop-web-1', 'shop-db-1'] })),
+            removeStack: vi.fn(() => removed),
+        });
+        const folders = { forgetContainer: vi.fn() };
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned), folders as never);
+
+        await resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true });
+
+        expect(folders.forgetContainer.mock.calls).toEqual([['shop-web-1', false], ['shop-db-1', false]]);
+    });
+
     it('keeps the record and throws when the teardown fails', async () => {
         const compose = fakeComposeService({
             teardownStack: vi.fn(async () => ({ ...teardown, success: false, error: 'Containers left: shop-web-1.' })),

@@ -864,16 +864,22 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `recreateOnly` on the same mutation and subscription.
 - `GET|POST /api/compose.php` - Read and apply Compose files
 - `POST /api/compose.php?action=remove&project=<name>` - Remove a stack from the
-  plugin (record, schedules, folder; `delete_files` also the plugin's own copy of
-  the files). It refuses with 409 while the stack's containers exist, unless
+  plugin (record, schedules, folder; `delete_files`, default false, also the
+  plugin's own copy of the files). 503 when Docker fails, 404 for an unknown
+  stack. Answers `{schedules_removed, folder, files_removed, directory_removed,
+  files_note, teardown}`. It refuses with 409 while the stack's containers exist, unless
   `stop_containers` takes them down first. That option is gated on
   `management_enabled` like Stack Down, and only runs when containers exist. Soft
   (`stop_containers` alone) runs `docker compose down --rmi all --remove-orphans`
   with the stack's usual `-p`/`-f`/`--env-file`/cwd and the normal stop timeout.
   `force` (only with `stop_containers`) runs `down -t 0`, `docker rm -f` by the
   project label, then `docker rmi -f` for each image the stack's containers used.
-  Volumes are always kept. An image a container outside the stack uses is kept in
-  both modes. If the teardown fails, the answer is 409 with the reason and what
+  Soft then runs a plain `docker rmi <id>` on any image the containers ran that is
+  still on disk (a pull may have untagged it, so compose's by-tag removal missed
+  it). Volumes are always kept. An image a container outside the stack uses is
+  kept in both modes, and so is one whose users cannot be checked. Each removed
+  container then gets a container Remove's cleanup: out of every folder, its
+  schedules switched off. If the teardown fails, the answer is 409 with the reason and what
   is left, and the plugin's record stays so the user can retry or force. On
   success the result has `teardown` (`containers_removed`, `containers_left`,
   `images_removed`, `images_kept` as `{image, reason}`, `output`). The plugin's
@@ -881,11 +887,6 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   answers the same fields in camelCase. The UI is "Remove Stack" in the stack
   folder's Folder Options menu (and the stacks pane). `ComposeManager::teardownStack`
   and `compose-teardown.ts` are the two ports: change them together.
-- `POST /api/compose.php?action=remove&project=<name>` - Remove a stack from
-  the plugin (body: `{delete_files}`, default false). 409 while containers of the
-  stack exist, 503 when Docker fails, 404 for an unknown stack. Never touches a
-  container. Answers `{schedules_removed, folder, files_removed,
-  directory_removed, files_note}`.
 - `GET /api/compose-stream.php` - Stream Compose command output
 - `GET|POST /api/schedules.php` - Container action schedules. The list GET also
   returns `runner` (`last_tick`, `stale_after`, `cron_installed`, `repaired`).

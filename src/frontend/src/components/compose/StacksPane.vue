@@ -175,15 +175,16 @@ function menuItems(row: StackRow): KebabMenuItem[] {
     ...byLabel(items),
     { divider: true },
     { label: 'Stack Down', icon: TRASH_ICON, action: 'compose-down', show: row.total > 0, disabled, title: reason, class: 'hover:text-error' },
-    // Needs no Compose binary and no management: it only edits the plugin's own
-    // records. It does wait for a stop, down or earlier removal still running.
+    // Needs no Compose binary and no management to drop the plugin's own
+    // records; only its optional container teardown is gated (the dialog
+    // hides it then). It does wait for a stop, down or earlier removal still running.
     {
       label: 'Remove Stack',
       icon: CLOSE_ICON,
       action: 'compose-remove',
       show: row.stored,
       disabled: composeStore.isStackBusy(row.project),
-      title: composeStore.isStackBusy(row.project) ? reason : 'Delete the stack\'s record from Docker Folders',
+      title: composeStore.isStackBusy(row.project) ? reason : 'Remove the stack from Docker Folders, and optionally its containers and images',
       class: 'hover:text-error',
     },
   ];

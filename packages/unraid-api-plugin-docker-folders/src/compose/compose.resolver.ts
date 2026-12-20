@@ -43,6 +43,7 @@ import {
 } from './compose.model.js';
 import { ComposeService, isValidProjectName } from './compose.service.js';
 import { ContainerListService } from '../containers/container-list.service.js';
+import { FolderService } from '../folders/folder.service.js';
 
 const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 
@@ -105,7 +106,11 @@ export class ComposeResolver {
         @Optional()
         @Inject(COMPOSE_PATHS_TOKEN)
         private readonly paths: ComposePathsConfig = DEFAULT_COMPOSE_PATHS,
-        private readonly containerList: ContainerListService
+        private readonly containerList: ContainerListService,
+        // Optional only so the many specs that build this resolver by hand
+        // need not pass it; the module always provides it.
+        @Optional()
+        private readonly folders?: FolderService
     ) {}
 
     /**
@@ -371,6 +376,9 @@ export class ComposeResolver {
                 throw new ConflictException(ran.error ?? 'The stack could not be taken down.');
             }
             teardown = ran;
+            // The same cleanup a container Remove does: drop the removed
+            // containers from any folder, and switch their schedules off.
+            for (const name of ran.containersRemoved) this.folders?.forgetContainer(name, false);
             containers = await this.listLabelled();
         }
 

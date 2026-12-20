@@ -30,12 +30,12 @@ case "$1" in
     if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; exit 1; fi
     [ -f "$D/stuck" ] || : > "$D/containers"
     case "$*" in
-      *--rmi*) : > "$D/images.new"; for i in $(cat "$D/images"); do [ -f "$D/consumers_$i" ] && echo "$i" >> "$D/images.new"; done; mv "$D/images.new" "$D/images" ;;
+      *--rmi*) : > "$D/images.new"; for i in $(cat "$D/images"); do { [ -f "$D/consumers_$i" ] || [ -f "$D/untagged_$i" ]; } && echo "$i" >> "$D/images.new"; done; mv "$D/images.new" "$D/images" ;;
     esac
     exit 0 ;;
   ps)
     case "$*" in
-      *ancestor=*) id=$(echo "$*" | sed 's/.*ancestor=\([^ ]*\).*/\1/'); cat "$D/consumers_$id" 2>/dev/null; exit 0 ;;
+      *ancestor=*) [ -f "$D/ancestor_fails" ] && { echo "daemon not answering" >&2; exit 1; }; id=$(echo "$*" | sed 's/.*ancestor=\([^ ]*\).*/\1/'); cat "$D/consumers_$id" 2>/dev/null; exit 0 ;;
     esac
     awk '{print $1}' "$D/containers"; exit 0 ;;
   inspect)
@@ -52,8 +52,9 @@ case "$1" in
   image)
     grep -qx "$5" "$D/images" && exit 0; exit 1 ;;
   rmi)
-    if [ -f "$D/rmi_fails_$3" ]; then echo "conflict: image in use" >&2; exit 1; fi
-    grep -vx "$3" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"; exit 0 ;;
+    for img; do :; done
+    if [ -f "$D/rmi_fails_$img" ]; then echo "conflict: image in use" >&2; exit 1; fi
+    grep -vx "$img" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"; exit 0 ;;
 esac
 exit 0
 SH;
@@ -161,6 +162,33 @@ SH;
     }
 
     #[Test]
+    public function softTeardownRemovesByIdAnImageComposeLeftBecauseAPullUntaggedIt(): void
+    {
+        $this->flag('untagged_sha-web'); // compose down --rmi all removes the tag's newer image, not this one
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertContains('rmi sha-web', $this->log());
+        $this->assertNotContains('rmi -f sha-web', $this->log());
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+        $this->assertSame([], $result['images_kept']);
+    }
+
+    #[Test]
+    public function softTeardownReportsAnImageDockerWouldNotRemoveWithoutForce(): void
+    {
+        $this->flag('untagged_sha-web');
+        $this->flag('rmi_fails_sha-web');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('nginx:1', $result['images_kept'][0]['image']);
+        $this->assertStringContainsString('image in use', $result['images_kept'][0]['reason']);
+    }
+
+    #[Test]
     public function softTeardownFailureReportsWhatIsLeftAndRemovesNothingElse(): void
     {
         $this->flag('down_fails');
@@ -222,6 +250,34 @@ SH;
         $this->assertNotContains('rmi -f sha-web', $this->log());
         $this->assertSame([['image' => 'nginx:1', 'reason' => 'Used by other-web']], $result['images_kept']);
         $this->assertSame(['postgres:16'], $result['images_removed']);
+    }
+
+    #[Test]
+    public function forceTeardownKeepsAnImageWhenItCannotCheckWhoUsesIt(): void
+    {
+        $this->flag('ancestor_fails');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
+        $this->assertSame([], $result['images_removed']);
+        $this->assertSame(
+            [['image' => 'nginx:1', 'reason' => 'Could not check which containers use it'], ['image' => 'postgres:16', 'reason' => 'Could not check which containers use it']],
+            $result['images_kept']
+        );
+    }
+
+    #[Test]
+    public function forceTeardownNeverTouchesVolumes(): void
+    {
+        $this->flag('stuck');
+
+        $this->manager->teardownStack('shop', true);
+
+        foreach ($this->log() as $line) {
+            $this->assertDoesNotMatchRegularExpression('/(^| )(-v|--volumes)( |$)|^volume /', $line);
+        }
     }
 
     #[Test]

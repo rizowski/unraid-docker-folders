@@ -125,16 +125,20 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
             continue;
         }
         const users = await docker(['ps', '-a', '--filter', `ancestor=${id}`, '--format', '{{.Names}}']);
-        const usedBy = users.success ? lines(users.output) : [];
+        if (!users.success) {
+            // Fail closed: an image whose users are unknown is never force-removed.
+            result.imagesKept.push({ image: label, reason: 'Could not check which containers use it' });
+            continue;
+        }
+        const usedBy = lines(users.output);
         if (usedBy.length > 0) {
             result.imagesKept.push({ image: label, reason: `Used by ${usedBy.join(', ')}` });
             continue;
         }
-        if (!force) {
-            result.imagesKept.push({ image: label, reason: 'Docker did not remove it' });
-            continue;
-        }
-        const rmi = await docker(['rmi', '-f', id]);
+        // Compose removes images by the tag in the compose file. The image a
+        // container ran can be an older build that a pull has since untagged,
+        // so soft mode removes what is left by id, without -f.
+        const rmi = await docker(force ? ['rmi', '-f', id] : ['rmi', id]);
         if (rmi.success) result.imagesRemoved.push(label);
         else result.imagesKept.push({ image: label, reason: rmi.output !== '' ? rmi.output : 'Docker refused to remove it' });
     }

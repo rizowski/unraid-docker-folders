@@ -18,6 +18,8 @@ function fakeDocker() {
         stuck: false,
         rmFails: false,
         rmiFails: new Set<string>(),
+        ancestorFails: false,
+        untagged: new Set<string>(),
     };
     const calls: { args: string[]; options?: ComposeRunOptions }[] = [];
     const ok = (stdout = ''): ComposeExecResult => ({ success: true, stdout, stderr: '', exitCode: 0, timedOut: false });
@@ -31,11 +33,12 @@ function fakeDocker() {
                     if (state.downFails) return fail('container will not stop');
                     if (!state.stuck) state.containers = [];
                     if (args.includes('--rmi')) {
-                        for (const id of [...state.images]) if (!state.consumers.has(id)) state.images.delete(id);
+                        for (const id of [...state.images]) if (!state.consumers.has(id) && !state.untagged.has(id)) state.images.delete(id);
                     }
                     return ok();
                 case 'ps': {
                     const ancestor = args.find((a) => a.startsWith('ancestor='));
+                    if (ancestor && state.ancestorFails) return fail('daemon not answering');
                     if (ancestor) return ok((state.consumers.get(ancestor.slice(9)) ?? []).join('\n'));
                     return ok(state.containers.map((c) => c.id).join('\n'));
                 }
@@ -50,10 +53,12 @@ function fakeDocker() {
                     return ok();
                 case 'image':
                     return state.images.has(args[4]) ? ok() : fail('No such image');
-                case 'rmi':
-                    if (state.rmiFails.has(args[2])) return fail('conflict: image in use');
-                    state.images.delete(args[2]);
+                case 'rmi': {
+                    const id = args[args.length - 1];
+                    if (state.rmiFails.has(id)) return fail('conflict: image in use');
+                    state.images.delete(id);
                     return ok();
+                }
             }
             return ok();
         },
@@ -94,6 +99,26 @@ describe('teardownComposeStack', () => {
         expect(result.success).toBe(true);
         expect(result.imagesRemoved).toEqual(['nginx:1']);
         expect(result.imagesKept).toEqual([{ image: 'postgres:16', reason: 'Used by other-db' }]);
+    });
+
+    it('soft: removes by id, without -f, an image compose left because a pull untagged it', async () => {
+        fake.state.untagged.add('sha-web');
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.filter((c) => c.args[0] === 'rmi').map((c) => c.args)).toEqual([['rmi', 'sha-web']]);
+        expect(result.imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+        expect(result.imagesKept).toEqual([]);
+    });
+
+    it('soft: reports an image Docker will not remove without force', async () => {
+        fake.state.untagged.add('sha-web');
+        fake.state.rmiFails.add('sha-web');
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'conflict: image in use' }]);
     });
 
     it('soft: a failed down reports what is left, touches no image, never force-removes', async () => {
@@ -153,6 +178,32 @@ describe('teardownComposeStack', () => {
             { image: 'postgres:16', reason: 'conflict: image in use' },
         ]);
         expect(result.imagesRemoved).toEqual([]);
+    });
+
+    it('force: keeps every image when it cannot check which containers use it', async () => {
+        fake.state.ancestorFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.some((c) => c.args[0] === 'rmi')).toBe(false);
+        expect(result.imagesRemoved).toEqual([]);
+        expect(result.imagesKept).toEqual([
+            { image: 'nginx:1', reason: 'Could not check which containers use it' },
+            { image: 'postgres:16', reason: 'Could not check which containers use it' },
+        ]);
+    });
+
+    it('force: never passes a volume flag or runs a volume command', async () => {
+        fake.state.stuck = true;
+
+        await teardownComposeStack(fake.runner, options(true));
+
+        for (const { args } of fake.calls) {
+            expect(args).not.toContain('-v');
+            expect(args).not.toContain('--volumes');
+            expect(args[0]).not.toBe('volume');
+        }
     });
 
     it('force: fails and leaves images alone when a container cannot be removed', async () => {
