@@ -123,5 +123,8 @@
     <testsuite name="MemoryPercentBasis">
       <file>MemoryPercentBasisTest.php</file>
     </testsuite>
+    <testsuite name="TailscaleStatus">
+      <file>TailscaleStatusTest.php</file>
+    </testsuite>
   </testsuites>
 </phpunit>
