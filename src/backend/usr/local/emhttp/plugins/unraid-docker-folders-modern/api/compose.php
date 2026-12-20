@@ -268,17 +268,9 @@ function handlePost($composeManager)
           errorResponse('Compose management is disabled', 403);
         }
         $teardown = $composeManager->teardownStack($project, requestFlag($data['force'] ?? false));
-        if (!$teardown['success']) {
-          // The plugin's record stays, so the user can retry or force.
-          WebSocketPublisher::publish('compose', 'down', ['project' => $project]);
-          jsonResponse([
-            'error' => true,
-            'message' => $teardown['error'] ?? 'The stack could not be taken down.',
-            'teardown' => $teardown,
-          ], 409);
-        }
         // The same cleanup a container Remove does: drop the removed
-        // containers from any folder, and switch their schedules off.
+        // containers from any folder, and switch their schedules off. A
+        // failed teardown may still have removed some, so this runs first.
         if ($teardown['containers_removed']) {
           require_once dirname(__DIR__) . '/classes/FolderManager.php';
           require_once dirname(__DIR__) . '/classes/ScheduleManager.php';
@@ -288,6 +280,16 @@ function handlePost($composeManager)
             $folderManager->removeContainerByName($name);
             $scheduleManager->handleRemovedContainer($name, false);
           }
+          WebSocketPublisher::publish('folder', 'updated');
+        }
+        if (!$teardown['success']) {
+          // The plugin's record stays, so the user can retry or force.
+          WebSocketPublisher::publish('compose', 'down', ['project' => $project]);
+          jsonResponse([
+            'error' => true,
+            'message' => $teardown['error'] ?? 'The stack could not be taken down.',
+            'teardown' => $teardown,
+          ], 409);
         }
         $containers = $dockerClient->listContainers(true);
         if (ComposeManager::containerListFailed($containers, $dockerClient->getLastError())) {

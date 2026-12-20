@@ -157,6 +157,18 @@ describe('ComposeResolver remove with stopContainers', () => {
         expect(folders.forgetContainer.mock.calls).toEqual([['shop-web-1', false], ['shop-db-1', false]]);
     });
 
+    it('cleans up the containers a failed teardown did remove before it throws', async () => {
+        const compose = fakeComposeService({
+            teardownStack: vi.fn(async () => ({ ...teardown, success: false, error: 'Containers left: shop-db-1.', containersRemoved: ['shop-web-1'], containersLeft: ['shop-db-1'] })),
+            removeStack: vi.fn(() => removed),
+        });
+        const folders = { forgetContainer: vi.fn() };
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned), folders as unknown as FolderService);
+
+        await expect(resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true })).rejects.toBeInstanceOf(ConflictException);
+        expect(folders.forgetContainer.mock.calls).toEqual([['shop-web-1', false]]);
+    });
+
     it('keeps the record and throws when the teardown fails', async () => {
         const compose = fakeComposeService({
             teardownStack: vi.fn(async () => ({ ...teardown, success: false, error: 'Containers left: shop-web-1.' })),

@@ -366,15 +366,16 @@ export class ComposeResolver {
         if (input.stopContainers === true && containers.some((c) => c.labels[COMPOSE_PROJECT_LABEL] === input.project)) {
             await this.requireManagementEnabled();
             const ran = await this.compose.teardownStack(input.project, input.force === true);
+            // The same cleanup a container Remove does: drop the removed
+            // containers from any folder, and switch their schedules off. A
+            // failed teardown may still have removed some, so this runs first.
+            for (const name of ran.containersRemoved) this.folders.forgetContainer(name, false);
             if (!ran.success) {
                 // The record stays, so the user can retry or force.
                 this.events.publish('compose', 'down');
                 throw new ConflictException(ran.error ?? 'The stack could not be taken down.');
             }
             teardown = ran;
-            // The same cleanup a container Remove does: drop the removed
-            // containers from any folder, and switch their schedules off.
-            for (const name of ran.containersRemoved) this.folders.forgetContainer(name, false);
             containers = await this.listLabelled();
         }
 

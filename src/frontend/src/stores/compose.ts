@@ -292,8 +292,9 @@ export const useComposeStore = defineStore('compose', () => {
         await Promise.all([fetchStacks(true), useDockerStore().fetchContainers(), useFolderStore().fetchFolders()]);
       } else {
         failure = response.data?.message || response.error || failure;
-        // A teardown that failed part way may still have removed containers.
-        if (teardown?.stopContainers) await useDockerStore().fetchContainers();
+        // A teardown that failed part way may still have removed containers,
+        // and taken them out of their folders.
+        if (teardown?.stopContainers) await Promise.all([useDockerStore().fetchContainers(), useFolderStore().fetchFolders()]);
       }
     } catch (e) {
       failure = e instanceof Error ? e.message : failure;
