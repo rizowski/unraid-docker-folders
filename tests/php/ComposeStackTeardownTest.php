@@ -39,6 +39,7 @@ case "$1" in
     esac
     awk '{print $1}' "$D/containers"; exit 0 ;;
   inspect)
+    [ -f "$D/inspect_fails" ] && case "$3" in *'|'*) ;; *) echo "daemon not answering" >&2; exit 1 ;; esac
     fmt="$3"; shift 3
     for id in "$@"; do
       case "$fmt" in
@@ -50,7 +51,7 @@ case "$1" in
     if [ -f "$D/rm_fails" ]; then echo "cannot remove" >&2; exit 1; fi
     : > "$D/containers"; exit 0 ;;
   image)
-    grep -qx "$5" "$D/images" && exit 0; exit 1 ;;
+    grep -qx "$5" "$D/images" || exit 1; cat "$D/tags_$5" 2>/dev/null || echo 0; exit 0 ;;
   rmi)
     for img; do :; done
     if [ -f "$D/rmi_fails_$img" ]; then echo "conflict: image in use" >&2; exit 1; fi
@@ -186,6 +187,32 @@ SH;
         $this->assertTrue($result['success']);
         $this->assertSame('nginx:1', $result['images_kept'][0]['image']);
         $this->assertStringContainsString('image in use', $result['images_kept'][0]['reason']);
+    }
+
+    #[Test]
+    public function softTeardownKeepsAnImageThatStillHasAnotherTag(): void
+    {
+        $this->flag('untagged_sha-web');
+        $this->flag('tags_sha-web', "1\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'It still has another tag']], $result['images_kept']);
+    }
+
+    #[Test]
+    public function aFailedTeardownCountsNoContainerRemovedWhenItCannotReadWhichAreLeft(): void
+    {
+        $this->flag('down_fails');
+        $this->flag('stuck');
+        $this->flag('inspect_fails');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame([], $result['containers_removed']);
     }
 
     #[Test]

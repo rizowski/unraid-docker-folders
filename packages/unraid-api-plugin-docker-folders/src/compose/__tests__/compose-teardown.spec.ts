@@ -20,6 +20,9 @@ function fakeDocker() {
         rmiFails: new Set<string>(),
         ancestorFails: false,
         untagged: new Set<string>(),
+        tags: new Map<string, number>(),
+        nameInspectFails: false,
+        psFailsAfterDown: false,
     };
     const calls: { args: string[]; options?: ComposeRunOptions }[] = [];
     const ok = (stdout = ''): ComposeExecResult => ({ success: true, stdout, stderr: '', exitCode: 0, timedOut: false });
@@ -38,12 +41,14 @@ function fakeDocker() {
                     return ok();
                 case 'ps': {
                     const ancestor = args.find((a) => a.startsWith('ancestor='));
+                    if (!ancestor && state.psFailsAfterDown && calls.some((c) => c.args[0] === 'compose')) return fail('daemon not answering');
                     if (ancestor && state.ancestorFails) return fail('daemon not answering');
                     if (ancestor) return ok((state.consumers.get(ancestor.slice(9)) ?? []).join('\n'));
                     return ok(state.containers.map((c) => c.id).join('\n'));
                 }
                 case 'inspect': {
                     const format = args[2];
+                    if (state.nameInspectFails && !format.includes('|')) return fail('daemon not answering');
                     const picked = state.containers.filter((c) => args.slice(3).includes(c.id));
                     return ok(picked.map((c) => (format.includes('|') ? `/${c.name}|${c.imageId}|${c.image}` : `/${c.name}`)).join('\n'));
                 }
@@ -52,7 +57,7 @@ function fakeDocker() {
                     state.containers = [];
                     return ok();
                 case 'image':
-                    return state.images.has(args[4]) ? ok() : fail('No such image');
+                    return state.images.has(args[4]) ? ok(String(state.tags.get(args[4]) ?? 0)) : fail('No such image');
                 case 'rmi': {
                     const id = args[args.length - 1];
                     if (state.rmiFails.has(id)) return fail('conflict: image in use');
@@ -119,6 +124,32 @@ describe('teardownComposeStack', () => {
         const result = await teardownComposeStack(fake.runner, options(false));
 
         expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'conflict: image in use' }]);
+    });
+
+    it('soft: keeps an image that still has another tag', async () => {
+        fake.state.untagged.add('sha-web');
+        fake.state.tags.set('sha-web', 1);
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(fake.calls.some((c) => c.args[0] === 'rmi')).toBe(false);
+        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'It still has another tag' }]);
+    });
+
+    it('counts no container removed when it cannot tell which are left', async () => {
+        fake.state.downFails = true;
+        fake.state.stuck = true;
+        fake.state.psFailsAfterDown = true;
+        const unknown = await teardownComposeStack(fake.runner, options(false));
+        expect(unknown.success).toBe(false);
+        expect(unknown.containersRemoved).toEqual([]);
+
+        const other = fakeDocker();
+        other.state.downFails = true;
+        other.state.stuck = true;
+        other.state.nameInspectFails = true;
+        const unnamed = await teardownComposeStack(other.runner, options(false));
+        expect(unnamed.containersRemoved).toEqual([]);
     });
 
     it('soft: a failed down reports what is left, touches no image, never force-removes', async () => {

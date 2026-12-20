@@ -918,9 +918,13 @@ class ComposeManager
       $result['error'] = 'Some containers could not be removed.';
     }
 
+    // A container counts as removed only when Docker confirmed what is left,
+    // by name: callers drop removed containers from folders and schedules.
     $leftNames = [];
+    $confirmed = $left !== null;
     if ($left) {
       $read = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}'], $left));
+      $confirmed = $read['success'];
       $leftNames = $read['success'] ? array_map(function ($n) {
         return ltrim($n, '/');
       }, array_filter(preg_split('/\R/', trim($read['output'])))) : $left;
@@ -929,7 +933,7 @@ class ComposeManager
       $result['error'] .= ' Containers left: ' . implode(', ', $leftNames) . '.';
     }
     $result['containers_left'] = array_values($leftNames);
-    $result['containers_removed'] = array_values(array_diff($names, $leftNames));
+    $result['containers_removed'] = $confirmed ? array_values(array_diff($names, $leftNames)) : [];
 
     // A failed run leaves the images alone: the containers may still need them.
     if ($result['error'] !== null) {
@@ -937,7 +941,8 @@ class ComposeManager
     }
 
     foreach ($images as $id => $label) {
-      if (!$this->dockerImageExists($id)) {
+      $tags = $this->imageTagCount($id);
+      if ($tags === null) {
         $result['images_removed'][] = $label;
         continue;
       }
@@ -953,7 +958,12 @@ class ComposeManager
       }
       // Compose removes images by the tag in the compose file. The image a
       // container ran can be an older build that a pull has since untagged,
-      // so soft mode removes what is left by id, without -f.
+      // so soft mode removes it by id, without -f, but only once it has no
+      // tag left: a tag still on it is a name the stack never used.
+      if (!$force && $tags > 0) {
+        $result['images_kept'][] = ['image' => $label, 'reason' => 'It still has another tag'];
+        continue;
+      }
       $rmi = $this->dockerRun($force ? ['rmi', '-f', $id] : ['rmi', $id]);
       if ($rmi['success']) {
         $result['images_removed'][] = $label;
@@ -983,9 +993,11 @@ class ComposeManager
     return $r['success'] ? array_values(array_filter(preg_split('/\R/', trim($r['output'])))) : null;
   }
 
-  private function dockerImageExists($imageId)
+  /** How many tags an image has. Null when it is not on disk. */
+  private function imageTagCount($imageId)
   {
-    return $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $imageId])['success'];
+    $r = $this->dockerRun(['image', 'inspect', '--format', '{{len .RepoTags}}', $imageId]);
+    return $r['success'] ? (int) trim($r['output']) : null;
   }
 
   /** Run `docker <args>` without a shell, with a 120 second limit. */

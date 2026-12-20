@@ -103,22 +103,26 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         result.error = 'Some containers could not be removed.';
     }
 
+    // A container counts as removed only when Docker confirmed what is left,
+    // by name: callers drop removed containers from folders and schedules.
     let leftNames: string[] = [];
+    let confirmed = left !== null;
     if (left !== null && left.length > 0) {
         const read = await docker(['inspect', '--format', '{{.Name}}', ...left]);
+        confirmed = read.success;
         leftNames = read.success ? lines(read.output).map((name) => name.replace(/^\//, '')) : left;
     }
     if (result.error !== null && leftNames.length > 0) {
         result.error += ` Containers left: ${leftNames.join(', ')}.`;
     }
     result.containersLeft = leftNames;
-    result.containersRemoved = names.filter((name) => !leftNames.includes(name));
+    result.containersRemoved = confirmed ? names.filter((name) => !leftNames.includes(name)) : [];
 
     // A failed run leaves the images alone: the containers may still need them.
     if (result.error !== null) return result;
 
     for (const [id, label] of images) {
-        const present = await docker(['image', 'inspect', '--format', '{{.Id}}', id]);
+        const present = await docker(['image', 'inspect', '--format', '{{len .RepoTags}}', id]);
         if (!present.success) {
             result.imagesRemoved.push(label);
             continue;
@@ -136,7 +140,12 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         }
         // Compose removes images by the tag in the compose file. The image a
         // container ran can be an older build that a pull has since untagged,
-        // so soft mode removes what is left by id, without -f.
+        // so soft mode removes it by id, without -f, but only once it has no
+        // tag left: a tag still on it is a name the stack never used.
+        if (!force && Number.parseInt(present.output.trim(), 10) > 0) {
+            result.imagesKept.push({ image: label, reason: 'It still has another tag' });
+            continue;
+        }
         const rmi = await docker(force ? ['rmi', '-f', id] : ['rmi', id]);
         if (rmi.success) result.imagesRemoved.push(label);
         else result.imagesKept.push({ image: label, reason: rmi.output !== '' ? rmi.output : 'Docker refused to remove it' });

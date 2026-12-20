@@ -875,11 +875,12 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `force` (only with `stop_containers`) runs `down -t 0`, `docker rm -f` by the
   project label, then `docker rmi -f` for each image the stack's containers used.
   Soft then runs a plain `docker rmi <id>` on any image the containers ran that is
-  still on disk (a pull may have untagged it, so compose's by-tag removal missed
-  it). Volumes are always kept. An image a container outside the stack uses is
+  still on disk with no tag left (a pull may have untagged it, so compose's by-tag
+  removal missed it); one that still has another tag is kept. Volumes are always kept. An image a container outside the stack uses is
   kept in both modes, and so is one whose users cannot be checked. Each removed
   container then gets a container Remove's cleanup: out of every folder, its
-  schedules switched off. If the teardown fails, the answer is 409 with the reason and what
+  schedules switched off, even when the teardown failed part way. A container
+  counts as removed only when Docker confirmed, by name, which are left. If the teardown fails, the answer is 409 with the reason and what
   is left, and the plugin's record stays so the user can retry or force. On
   success the result has `teardown` (`containers_removed`, `containers_left`,
   `images_removed`, `images_kept` as `{image, reason}`, `output`). The plugin's
