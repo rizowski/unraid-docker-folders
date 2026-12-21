@@ -42,6 +42,11 @@ define('MEMORY_CALCULATION_MODES', ['docker', 'raw']);
 // container's own limit, as `docker stats` shows it. 'host' is total host
 // memory. Only the frontend reads it. src/frontend/src/utils/memoryPercent.ts.
 define('MEMORY_PERCENT_BASES', ['limit', 'host']);
+// non_tailscale_webui_host: which host replaces [IP] on non-Tailscale-Serve
+// container WebUIs. 'auto' matches window.location.hostname; 'tailscale' uses
+// the server's Tailscale MagicDNS FQDN (falling back to Tailscale IPv4); 'lan'
+// uses the server's detected LAN IP.
+define('NON_TAILSCALE_WEBUI_HOSTS', ['auto', 'tailscale', 'lan']);
 define('GRAPHQL_PLUGIN_NAME', 'unraid-api-plugin-docker-folders');
 define('UNRAID_API_DIR', '/usr/local/unraid-api');
 define('UNRAID_API_SOCKET', '/var/run/unraid-api.sock');
@@ -1410,6 +1415,17 @@ function dfmAssetVersion($absolutePath)
 function dfmIsValidMemoryPercentBasis($value)
 {
   return in_array($value, MEMORY_PERCENT_BASES, true);
+}
+
+/**
+ * Whether a submitted non_tailscale_webui_host is one of the known modes.
+ *
+ * @param mixed $value
+ * @return bool
+ */
+function dfmIsValidNonTailscaleWebuiHost($value)
+{
+  return in_array($value, NON_TAILSCALE_WEBUI_HOSTS, true);
 }
 
 /**

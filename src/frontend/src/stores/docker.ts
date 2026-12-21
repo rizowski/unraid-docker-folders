@@ -99,6 +99,12 @@ export function withStableOrder(c: Container): Container {
   };
 }
 
+export interface ContainerTailscaleInfo {
+  dnsName: string | null;
+  magicDnsEnabled: boolean;
+  online: boolean | null;
+}
+
 export interface Container {
   id: string;
   name: string;
@@ -117,6 +123,8 @@ export interface Container {
   networkSettings: Record<string, { IPAddress: string }>;
   /** HostConfig.NetworkMode, e.g. 'bridge', 'host', 'container:<id>'. */
   networkMode: string;
+  /** Docker network driver for networkMode (`bridge`, `host`, `macvlan`, `ipvlan`, ...), or empty when unknown. */
+  networkDriver?: string;
   /** HostConfig.IpcMode and PidMode; `container:<ref>` when they join another container. */
   ipcMode?: string;
   pidMode?: string;
@@ -168,6 +176,8 @@ export interface Container {
   labels: Record<string, string>;
   autostart: boolean;
   autostartDelay: number;
+  /** Per-container Tailscale status from Unraid's native cache, when present. */
+  tailscale?: ContainerTailscaleInfo | null;
 }
 
 export interface ContainerActionFailure {

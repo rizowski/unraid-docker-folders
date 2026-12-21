@@ -364,6 +364,28 @@ const CONTAINER_LIST = `
   query DockerFoldersContainerList {
     dockerFoldersContainerList {
       containers {
+        id name image imageOutdated state status command created networkMode networkDriver ipcMode pidMode
+        privileged capAdd exposedPorts user imageUser puid pgid umask oomKilled processExited closedPorts unpublishedPorts
+        icon managed webui autostart autostartDelay
+        tailscale { dnsName magicDnsEnabled online }
+        ports { ip privatePort publicPort type }
+        hostPorts { hostIp hostPort containerPort type }
+        mounts { type source destination rw }
+        networkSettings { name ipAddress }
+        labels { key value }
+      }
+      dismissals { containerName findingType }
+    }
+  }
+`;
+
+// Fallback for an older Unraid API plugin running before `tailscale` and
+// `networkDriver` were added to DockerFoldersContainer (same update window
+// described above INSTALL_COMPOSE_BINARY_LEGACY).
+const CONTAINER_LIST_LEGACY = `
+  query DockerFoldersContainerList {
+    dockerFoldersContainerList {
+      containers {
         id name image imageOutdated state status command created networkMode ipcMode pidMode
         privileged capAdd exposedPorts user imageUser puid pgid umask oomKilled processExited closedPorts unpublishedPorts
         icon managed webui autostart autostartDelay
@@ -377,6 +399,8 @@ const CONTAINER_LIST = `
     }
   }
 `;
+
+const UNKNOWN_CONTAINER_LIST_FIELD = /Cannot query field "(tailscale|networkDriver)" on type "DockerFoldersContainer"/;
 
 const DISMISS_FINDING = `
   mutation DismissDockerFoldersFinding($containerName: String!, $findingType: String!) {
@@ -1113,22 +1137,25 @@ export const graphqlBackend: Backend = {
   kind: 'graphql',
 
   containers: {
-    list: async () =>
-      mapResult(
-        await gql<{
-          dockerFoldersContainerList: {
-            containers: GqlContainer[];
-            dismissals: { containerName: string; findingType: string }[];
-          };
-        }>(CONTAINER_LIST),
-        (data) => ({
-          containers: data.dockerFoldersContainerList.containers.map(toContainer),
-          dismissals: data.dockerFoldersContainerList.dismissals.map((d) => ({
-            container_name: d.containerName,
-            finding_type: d.findingType,
-          })),
-        }),
-      ),
+    list: async () => {
+      type ContainerListData = {
+        dockerFoldersContainerList: {
+          containers: GqlContainer[];
+          dismissals: { containerName: string; findingType: string }[];
+        };
+      };
+      let result = await gql<ContainerListData>(CONTAINER_LIST);
+      if (!result.ok && UNKNOWN_CONTAINER_LIST_FIELD.test(result.error ?? '')) {
+        result = await gql<ContainerListData>(CONTAINER_LIST_LEGACY);
+      }
+      return mapResult(result, (data) => ({
+        containers: data.dockerFoldersContainerList.containers.map(toContainer),
+        dismissals: data.dockerFoldersContainerList.dismissals.map((d) => ({
+          container_name: d.containerName,
+          finding_type: d.findingType,
+        })),
+      }));
+    },
 
     setFindingDismissed: async (action, containerName, findingType) =>
       mapResult(

@@ -144,8 +144,14 @@ export interface DockerEventsOptions {
     filters?: Record<string, string[]>;
 }
 
+export interface DockerNetworkSummary {
+    Name?: string;
+    Driver?: string;
+}
+
 export interface DockerClient {
     listContainers(options: { all: boolean; filters?: Record<string, string[]> }): Promise<DockerListContainer[]>;
+    listNetworks?(): Promise<DockerNetworkSummary[]>;
     getContainer(id: string): DockerContainerHandle;
     getImage(id: string): DockerImageHandle;
     getEvents(options: DockerEventsOptions): Promise<NodeJS.ReadableStream>;
@@ -287,6 +293,7 @@ export function createDockerClient(): EveryDockerClientShape {
     // signatures still match.
     const client: EveryDockerClientShape = {
         listContainers: (options) => listWithoutProbes((o) => dockerode.listContainers(o), options),
+        listNetworks: () => dockerode.listNetworks(),
         getContainer: (id) => dockerode.getContainer(id),
         getImage: (id) => dockerode.getImage(id),
         getNetwork: (name) => dockerode.getNetwork(name),

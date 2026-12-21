@@ -63,9 +63,9 @@
         v-if="webuiUrl"
         :href="webuiUrl"
         target="_blank"
-        rel="noopener"
+        rel="noopener noreferrer"
         class="icon-btn shrink-0 text-text"
-        :title="`Open WebUI for ${container.name}`"
+        :title="webuiTitle"
       ><IconGlobe :size="14" /></a>
       <span
         v-else
@@ -109,7 +109,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
-import { containerEditUrl, containerStatus, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal } from '@/utils/containerDisplay';
+import { containerEditUrl, containerStatus, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
 import { formatPercent } from '@/utils/format';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import { releaseIndexUrl } from '@/utils/updateUnits';
@@ -145,13 +145,19 @@ const isPaused = computed(() => props.container.state === 'paused');
 const isCompose = computed(() => !!props.container.labels?.['com.docker.compose.project']);
 const editUrl = computed(() => containerEditUrl(props.container));
 // Only while running, the same rule as the Folders page card: a stopped container serves no page.
-const webuiUrl = computed(() => (props.showWebui && isRunning.value ? containerWebuiUrl(props.container) : null));
+const webuiUrl = computed(() =>
+  props.showWebui && isRunning.value ? containerWebuiUrl(props.container, settingsStore.webuiUrlOptions) : null,
+);
+const webuiTitle = computed(() => {
+  const tsUrl = settingsStore.useTailscaleWebui ? resolveTailscaleWebuiUrl(props.container) : null;
+  return tsUrl && webuiUrl.value === tsUrl
+    ? `Open Tailscale WebUI for ${props.container.name}`
+    : `Open WebUI for ${props.container.name}`;
+});
 // The two reasons the icon is disabled need different wording, because "no
 // WebUI configured" is wrong for a configured container that is stopped.
 const webuiDisabledTitle = computed(() =>
-  containerWebuiUrl(props.container)
-    ? `${props.container.name} is not running, so its WebUI is unavailable.`
-    : "No WebUI configured. Set the WebUI field in the container's Unraid template to enable this.",
+  containerWebuiDisabledTitle(props.container, settingsStore.webuiUrlOptions),
 );
 
 // Stats are registered by WidgetApp for every running container, not per row:
