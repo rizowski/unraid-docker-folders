@@ -34,6 +34,9 @@ export interface TeardownOptions {
     timeoutMs: number;
 }
 
+/** The non-empty lines of a command's output. */
+const lines = (text: string): string[] => text.split(/\r?\n/).filter((line) => line.trim() !== '');
+
 interface DockerOut {
     success: boolean;
     output: string;
@@ -56,7 +59,6 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         if (run.timedOut) return { success: false, output: 'docker timed out after 120 seconds' };
         return { success: run.success, output: run.success ? run.stdout : `${run.stderr}\n${run.stdout}`.trim() };
     };
-    const lines = (text: string): string[] => text.split(/\r?\n/).filter((line) => line.trim() !== '');
     const projectIds = async (): Promise<string[] | null> => {
         const listed = await docker(['ps', '-a', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
         return listed.success ? lines(listed.output) : null;
@@ -93,11 +95,9 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     result.output = downOutput;
 
     let left = await projectIds();
-    let rmOutput = '';
     if (force && left !== null && left.length > 0) {
         const removed = await docker(['rm', '-f', ...left]);
-        rmOutput = removed.output.trim();
-        result.output = `${result.output}\n${rmOutput}`.trim();
+        result.output = `${result.output}\n${removed.output}`.trim();
         left = await projectIds();
     }
 
@@ -131,23 +131,10 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         // A failed down leads with its own error, which reads as the result of
         // a run that went on to succeed, so it is labelled as a note.
         if (!down.success) {
-            result.output = `${TEARDOWN_DOWN_FAILED_NOTE}\ndocker compose down said:\n${downOutput !== '' ? downOutput : 'no output'}\n${rmOutput}`.trim();
+            result.output = `${TEARDOWN_DOWN_FAILED_NOTE}\ndocker compose down said:\n${downOutput !== '' ? '' : 'no output\n'}${result.output}`.trim();
         }
-        // `docker compose down` removes the project's networks itself, so this
-        // only finds work when down failed or left containers behind. By the
-        // project label only, one id at a time; a network Docker refuses (one
-        // a container outside the stack joined, say) is kept and noted.
-        const networkNotes: string[] = [];
-        const listed = await docker(['network', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
-        if (!listed.success) {
-            networkNotes.push(`Could not list the stack's networks: ${listed.output.trim()}`);
-        } else {
-            for (const id of lines(listed.output)) {
-                const rm = await docker(['network', 'rm', id]);
-                if (!rm.success) networkNotes.push(`Network ${id} was kept: ${rm.output.trim() !== '' ? rm.output.trim() : 'Docker refused to remove it'}`);
-            }
-        }
-        if (networkNotes.length > 0) result.output = `${result.output}\n${networkNotes.join('\n')}`.trim();
+        const networkNotes = await removeProjectNetworks(docker, projectName);
+        result.output = `${result.output}\n${networkNotes.join('\n')}`.trim();
     }
 
     for (const [id, label] of images) {
@@ -182,4 +169,24 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     result.success = true;
     return result;
+}
+
+/**
+ * Remove the networks that carry the project label, one id at a time, once
+ * the stack's containers are gone. `docker compose down` does this itself, so
+ * this only finds work when down failed (a broken compose file, say) or left
+ * containers behind. Never removes by any other filter. A network Docker
+ * refuses, such as one a container outside the stack joined, is kept.
+ * Returns one note per network that was kept.
+ */
+async function removeProjectNetworks(docker: (args: string[]) => Promise<DockerOut>, projectName: string): Promise<string[]> {
+    const listed = await docker(['network', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
+    if (!listed.success) return [`Could not list the stack's networks: ${listed.output.trim()}`];
+    const notes: string[] = [];
+    for (const id of lines(listed.output)) {
+        const rm = await docker(['network', 'rm', id]);
+        const reason = rm.output.trim();
+        if (!rm.success) notes.push(`Network ${id} was kept: ${reason !== '' ? reason : 'Docker refused to remove it'}`);
+    }
+    return notes;
 }

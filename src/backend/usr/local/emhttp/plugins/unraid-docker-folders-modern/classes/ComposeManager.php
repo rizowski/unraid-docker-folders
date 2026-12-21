@@ -53,6 +53,8 @@ class ComposeManager
   const STACK_COMMAND_TIMEOUT = 600;
 
   /** First line of a force teardown's output when `docker compose down` failed. The plugin port uses the same text. */
+  const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
+
   const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, so force removal took the stack down directly.';
 
   // The answer of "docker compose version", or null before the first ask.
@@ -892,7 +894,7 @@ class ComposeManager
         $result['error'] = 'Cannot read the stack\'s containers: ' . trim($inspect['output']);
         return $result;
       }
-      foreach (preg_split('/\R/', trim($inspect['output'])) as $line) {
+      foreach (self::splitLines($inspect['output']) as $line) {
         $parts = explode('|', $line, 3);
         if (count($parts) !== 3) {
           continue;
@@ -912,11 +914,9 @@ class ComposeManager
     $result['output'] = $downOutput;
 
     $left = $this->projectContainerIds($projectName);
-    $rmOutput = '';
     if ($force && $left) {
       $rm = $this->dockerRun(array_merge(['rm', '-f'], $left));
-      $rmOutput = trim($rm['output']);
-      $result['output'] = trim($result['output'] . "\n" . $rmOutput);
+      $result['output'] = trim($result['output'] . "\n" . $rm['output']);
       $left = $this->projectContainerIds($projectName);
     }
 
@@ -937,7 +937,7 @@ class ComposeManager
       $confirmed = $read['success'];
       $leftNames = $read['success'] ? array_map(function ($n) {
         return ltrim($n, '/');
-      }, array_filter(preg_split('/\R/', trim($read['output'])))) : $left;
+      }, self::splitLines($read['output'])) : $left;
     }
     if ($result['error'] !== null && $leftNames) {
       $result['error'] .= ' Containers left: ' . implode(', ', $leftNames) . '.';
@@ -955,12 +955,9 @@ class ComposeManager
       // a run that went on to succeed, so it is labelled as a note.
       if (!$down['success']) {
         $result['output'] = trim(self::TEARDOWN_DOWN_FAILED_NOTE . "\ndocker compose down said:\n"
-          . ($downOutput !== '' ? $downOutput : 'no output') . "\n" . $rmOutput);
+          . ($downOutput !== '' ? '' : "no output\n") . $result['output']);
       }
-      $networkNotes = $this->removeProjectNetworks($projectName);
-      if ($networkNotes) {
-        $result['output'] = trim($result['output'] . "\n" . implode("\n", $networkNotes));
-      }
+      $result['output'] = trim($result['output'] . "\n" . implode("\n", $this->removeProjectNetworks($projectName)));
     }
 
     foreach ($images as $id => $label) {
@@ -1010,12 +1007,12 @@ class ComposeManager
    */
   private function removeProjectNetworks($projectName)
   {
-    $list = $this->dockerRun(['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=' . $projectName]);
+    $list = $this->dockerRun(['network', 'ls', '-q', '--filter', 'label=' . self::COMPOSE_PROJECT_LABEL . '=' . $projectName]);
     if (!$list['success']) {
       return ['Could not list the stack\'s networks: ' . trim($list['output'])];
     }
     $notes = [];
-    foreach (array_filter(preg_split('/\R/', trim($list['output']))) as $id) {
+    foreach (self::splitLines($list['output']) as $id) {
       $rm = $this->dockerRun(['network', 'rm', $id]);
       if (!$rm['success']) {
         $notes[] = 'Network ' . $id . ' was kept: ' . (trim($rm['output']) !== '' ? trim($rm['output']) : 'Docker refused to remove it');
@@ -1024,21 +1021,27 @@ class ComposeManager
     return $notes;
   }
 
+  /** @return string[] The non-empty lines of a command's output. */
+  private static function splitLines($text)
+  {
+    return array_values(array_filter(preg_split('/\R/', trim((string) $text))));
+  }
+
   /** Ids of every container, running or not, that carries the project label. Null when Docker does not answer. */
   private function projectContainerIds($projectName)
   {
-    $r = $this->dockerRun(['ps', '-a', '-q', '--filter', 'label=com.docker.compose.project=' . $projectName]);
+    $r = $this->dockerRun(['ps', '-a', '-q', '--filter', 'label=' . self::COMPOSE_PROJECT_LABEL . '=' . $projectName]);
     if (!$r['success']) {
       return null;
     }
-    return array_values(array_filter(preg_split('/\R/', trim($r['output']))));
+    return self::splitLines($r['output']);
   }
 
   /** Names of the containers (any state) created from an image. Null when Docker does not answer. */
   private function containersUsingImage($imageId)
   {
     $r = $this->dockerRun(['ps', '-a', '--filter', 'ancestor=' . $imageId, '--format', '{{.Names}}']);
-    return $r['success'] ? array_values(array_filter(preg_split('/\R/', trim($r['output'])))) : null;
+    return $r['success'] ? self::splitLines($r['output']) : null;
   }
 
   /** How many tags an image has. Null when it is not on disk. */
