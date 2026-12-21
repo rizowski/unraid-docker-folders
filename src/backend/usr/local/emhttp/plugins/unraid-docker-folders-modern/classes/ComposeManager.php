@@ -890,7 +890,7 @@ class ComposeManager
 
     // Names and images are read before anything is removed.
     $names = [];
-    $images = []; // image id => ['label' => display name, 'refs' => image names the stack's containers used]
+    $images = []; // image id => ['label' => display name, 'refs' => the stack's names for it, as tags]
     if ($ids) {
       $inspect = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}'], $ids));
       if (!$inspect['success']) {
@@ -904,7 +904,7 @@ class ComposeManager
         }
         $names[] = ltrim($parts[0], '/');
         $images[$parts[1]]['label'] = $parts[2] !== '' ? $parts[2] : $parts[1];
-        $images[$parts[1]]['refs'][] = $parts[2];
+        $images[$parts[1]]['refs'][] = self::normalizeImageRef($parts[2]);
       }
     }
 
@@ -981,19 +981,18 @@ class ComposeManager
         $result['images_kept'][] = ['image' => $label, 'reason' => 'Used by ' . implode(', ', $users)];
         continue;
       }
-      // Compose removes images by the tag in the compose file. The image a
-      // container ran can be an older build that a pull has since untagged,
-      // so it is removed by id, but only once it has no tag left: a tag still
-      // on it is a name the stack never used, and `rmi -f <id>` would delete
-      // that tag too. Soft mode's down already took the stack's tags off;
-      // force mode takes them off here, by tag, which only untags.
-      $own = $force ? array_values(array_intersect($tags, array_map([self::class, 'normalizeImageRef'], $image['refs']))) : [];
+      // An image is removed by id only once no tag is left on it: `rmi -f
+      // <id>` would delete a tag the stack never used too. Soft mode's down
+      // already took the stack's tags off; force untags them here.
+      $own = $force ? array_values(array_intersect($tags, $image['refs'])) : [];
       $others = array_values(array_diff($tags, $own));
       if ($others) {
-        $untag = $own ? $this->dockerRun(array_merge(['rmi'], $own)) : ['success' => true];
-        $result['images_kept'][] = ['image' => $label, 'reason' => $untag['success']
-          ? 'Other tags remain: ' . implode(', ', $others)
-          : (trim($untag['output']) !== '' ? trim($untag['output']) : 'Docker refused to untag it')];
+        $untag = $own ? $this->dockerRun(array_merge(['rmi'], $own)) : null;
+        $reason = 'Other tags remain: ' . implode(', ', $others);
+        if ($untag && !$untag['success']) {
+          $reason = trim($untag['output']) ?: 'Docker refused to untag it';
+        }
+        $result['images_kept'][] = ['image' => $label, 'reason' => $reason];
         continue;
       }
       $rmi = $this->dockerRun($force ? ['rmi', '-f', $id] : ['rmi', $id]);
@@ -1076,9 +1075,12 @@ class ComposeManager
   public static function normalizeImageRef($ref)
   {
     $ref = (string) $ref;
+    $hasTag = function ($name) {
+      return strpos(basename($name), ':') !== false;
+    };
     $at = strpos($ref, '@');
     if ($at !== false) {
-      if (strpos(basename(substr($ref, 0, $at)), ':') === false) {
+      if (!$hasTag(substr($ref, 0, $at))) {
         return $ref;
       }
       $ref = substr($ref, 0, $at);
@@ -1088,7 +1090,7 @@ class ComposeManager
     }
     $ref = preg_replace('#^(?:index\.|registry-1\.)?docker\.io/#', '', $ref);
     $ref = preg_replace('#^library/(?=[^/]+$)#', '', $ref);
-    return strpos(basename($ref), ':') === false ? $ref . ':latest' : $ref;
+    return $hasTag($ref) ? $ref : $ref . ':latest';
   }
 
   /** Run `docker <args>` without a shell, with a 120 second limit. */

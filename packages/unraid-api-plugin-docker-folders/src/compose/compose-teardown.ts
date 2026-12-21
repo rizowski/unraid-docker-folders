@@ -89,7 +89,7 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     // Names and images are read before anything is removed.
     const names: string[] = [];
-    // image id -> display name and the image names the stack's containers used
+    // image id -> display name and the stack's names for it, as tags
     const images = new Map<string, { label: string; refs: string[] }>();
     if (ids.length > 0) {
         const inspect = await docker(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}', ...ids]);
@@ -105,7 +105,7 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
             names.push(name.replace(/^\//, ''));
             const image = images.get(imageId) ?? { label: imageId, refs: [] };
             image.label = imageName !== '' ? imageName : imageId;
-            image.refs.push(imageName);
+            image.refs.push(normalizeImageRef(imageName));
             images.set(imageId, image);
         }
     }
@@ -176,19 +176,15 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
             result.imagesKept.push({ image: label, reason: `Used by ${usedBy.join(', ')}` });
             continue;
         }
-        // Compose removes images by the tag in the compose file. The image a
-        // container ran can be an older build that a pull has since untagged,
-        // so it is removed by id, but only once it has no tag left: a tag still
-        // on it is a name the stack never used, and `rmi -f <id>` would delete
-        // that tag too. Soft mode's down already took the stack's tags off;
-        // force mode takes them off here, by tag, which only untags.
-        const stackRefs = new Set(refs.map(normalizeImageRef));
-        const own = force ? tags.filter((tag) => stackRefs.has(tag)) : [];
+        // An image is removed by id only once no tag is left on it: `rmi -f
+        // <id>` would delete a tag the stack never used too. Soft mode's down
+        // already took the stack's tags off; force untags them here.
+        const own = force ? tags.filter((tag) => refs.includes(tag)) : [];
         const others = tags.filter((tag) => !own.includes(tag));
         if (others.length > 0) {
-            const untag = own.length > 0 ? await docker(['rmi', ...own]) : { success: true, output: '' };
-            const refused = untag.output.trim() !== '' ? untag.output.trim() : 'Docker refused to untag it';
-            result.imagesKept.push({ image: label, reason: untag.success ? `Other tags remain: ${others.join(', ')}` : refused });
+            const untag = own.length > 0 ? await docker(['rmi', ...own]) : null;
+            const reason = untag && !untag.success ? untag.output.trim() || 'Docker refused to untag it' : `Other tags remain: ${others.join(', ')}`;
+            result.imagesKept.push({ image: label, reason });
             continue;
         }
         const rmi = await docker(force ? ['rmi', '-f', id] : ['rmi', id]);
