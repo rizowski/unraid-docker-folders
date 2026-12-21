@@ -904,6 +904,10 @@ describe('ComposeService', () => {
             fake.setExec((args) =>
                 args.includes('config') ? { ...ok(), success: false, exitCode: 1, stderr: text } : ok()
             );
+        const timeOutCheck = () =>
+            fake.setExec((args) =>
+                args.includes('config') ? { ...ok(), success: false, exitCode: null, timedOut: true } : ok()
+            );
 
         beforeEach(() => {
             workingDir = mkdtempSync(join(tmpdir(), 'compose-preflight-'));
@@ -1003,18 +1007,14 @@ describe('ComposeService', () => {
         });
 
         it('goes ahead when the check times out', async () => {
-            fake.setExec((args) =>
-                args.includes('config') ? { ...ok(), success: false, exitCode: null, timedOut: true } : ok()
-            );
+            timeOutCheck();
 
             expect((await service.stackUp('demo')).success).toBe(true);
             expect(fake.calls.at(-1)?.args.slice(-2)).toEqual(['up', '-d']);
         });
 
         it('stops a restart before down when the check times out', async () => {
-            fake.setExec((args) =>
-                args.includes('config') ? { ...ok(), success: false, exitCode: null, timedOut: true } : ok()
-            );
+            timeOutCheck();
 
             const result = await service.stackRestart('demo');
             expect(result.success).toBe(false);

@@ -47,14 +47,8 @@ final class ComposePreflightTest extends TestCase
         file_put_contents($this->root . '/stack/.env', "A=1\n");
 
         // Records its argv; fails on `config` when the file FAIL_CONFIG exists.
-        $fake = "#!/bin/sh\n"
-            . "echo \"\$@\" >> " . escapeshellarg($this->root . '/calls.log') . "\n"
-            . "case \"\$*\" in *' config '*)\n"
-            . "  if [ -f " . escapeshellarg($this->root . '/FAIL_CONFIG') . " ]; then\n"
-            . "    echo 'no port specified: 192.0.2.1:/x.sock:/x.sock<empty>'; exit 1; fi;;\n"
-            . "esac\n"
-            . "echo ok\n";
-        file_put_contents($this->root . '/bin/docker', $fake);
+        $this->fakeConfig('if [ -f ' . escapeshellarg($this->root . '/FAIL_CONFIG') . " ]; then "
+            . "echo 'no port specified: 192.0.2.1:/x.sock:/x.sock<empty>'; exit 1; fi");
         chmod($this->root . '/bin/docker', 0755);
 
         $this->oldPath = (string) getenv('PATH');
@@ -195,7 +189,7 @@ final class ComposePreflightTest extends TestCase
         $this->assertSame(['The compose file could not be resolved.'], $lines);
     }
 
-    /** Replace the fake docker with one whose `config` runs $onConfig. Calls are still recorded. */
+    /** Write a fake docker that records its argv and runs $onConfig for `config`. */
     private function fakeConfig(string $onConfig): void
     {
         file_put_contents(
@@ -203,6 +197,15 @@ final class ComposePreflightTest extends TestCase
             "#!/bin/sh\necho \"\$@\" >> " . escapeshellarg($this->root . '/calls.log') . "\n"
             . "case \"\$*\" in *' config '*) $onConfig;; esac\necho ok\n"
         );
+    }
+
+    /** Make the check hang past a one second limit. */
+    private function timeOutCheck(): void
+    {
+        $this->fakeConfig('exec sleep 5');
+        $timeout = new ReflectionProperty(ComposeManager::class, 'preflightTimeout');
+        $timeout->setAccessible(true);
+        $timeout->setValue($this->manager, 1);
     }
 
     #[Test]
@@ -231,10 +234,7 @@ final class ComposePreflightTest extends TestCase
     #[Test]
     public function aCheckThatTimesOutDoesNotStopTheAction(): void
     {
-        $this->fakeConfig('exec sleep 5');
-        $timeout = new ReflectionProperty(ComposeManager::class, 'preflightTimeout');
-        $timeout->setAccessible(true);
-        $timeout->setValue($this->manager, 1);
+        $this->timeOutCheck();
 
         $this->assertTrue($this->manager->stackUp('web')['success']);
         $this->assertStringEndsWith('up -d', $this->calls()[1]);
@@ -243,10 +243,7 @@ final class ComposePreflightTest extends TestCase
     #[Test]
     public function aCheckThatTimesOutStopsARestartBeforeDown(): void
     {
-        $this->fakeConfig('exec sleep 5');
-        $timeout = new ReflectionProperty(ComposeManager::class, 'preflightTimeout');
-        $timeout->setAccessible(true);
-        $timeout->setValue($this->manager, 1);
+        $this->timeOutCheck();
 
         $result = $this->manager->stackRestart('web');
 
