@@ -1180,6 +1180,9 @@ if [ -d "${PLUGIN_DIR}" ]; then
   rm -rf "${PLUGIN_DIR}"
 fi
 
+# Host Tailscale/LAN status cache (and any half-written temp file) in /var/run.
+rm -f "/var/run/${PLUGIN_NAME}.tailscale-host.json" "/var/run/${PLUGIN_NAME}.tailscale-host.json."*.tmp
+
 # Clean up downloaded packages (keep backups)
 if [ -d "${CONFIG_DIR}" ]; then
   echo "Cleaning up old package files..."

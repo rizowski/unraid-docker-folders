@@ -16,8 +16,8 @@ class TailscaleStatus
   /** Unraid's native per-container tailscale status cache (Unraid 7+). */
   const CONTAINER_CACHE_PATH = '/var/lib/docker/unraid-tailscale-status.json';
 
-  /** Short-lived host status cache so 30-second settings polls don't fork on every hit. */
-  const HOST_CACHE_FILENAME = 'unraid-docker-tailscale-host.json';
+  /** Short-lived host status cache so the settings page and the container list don't fork on every hit. */
+  const HOST_CACHE_FILENAME = 'unraid-docker-folders-modern.tailscale-host.json';
   const HOST_CACHE_PATH = '/var/run/' . self::HOST_CACHE_FILENAME;
   const HOST_CACHE_TTL = 30;
 
@@ -53,6 +53,28 @@ class TailscaleStatus
       return self::HOST_CACHE_PATH;
     }
     return rtrim(sys_get_temp_dir(), '/') . '/' . self::HOST_CACHE_FILENAME;
+  }
+
+  /**
+   * Whether a value is usable as a DNS hostname in a URL authority: dot
+   * separated LDH labels, no userinfo, port, path or whitespace.
+   */
+  public static function isValidDnsHostname(string $name): bool
+  {
+    if ($name === '' || strlen($name) > 253) {
+      return false;
+    }
+    return preg_match('/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/', $name) === 1;
+  }
+
+  /**
+   * Normalize a Tailscale DNSName: trim, drop the trailing dot, and return null
+   * when empty or not a valid hostname.
+   */
+  private static function cleanDnsName(string $raw): ?string
+  {
+    $name = rtrim(trim($raw), '.');
+    return self::isValidDnsHostname($name) ? $name : null;
   }
 
   /**
@@ -115,7 +137,7 @@ class TailscaleStatus
         if (!is_array($peer)) continue;
         $hostName = is_string($peer['HostName'] ?? null) ? strtolower(trim($peer['HostName'])) : '';
         if ($hostName === '') continue;
-        $peerDns = is_string($peer['DNSName'] ?? null) ? rtrim(trim($peer['DNSName']), '.') : '';
+        $peerDns = is_string($peer['DNSName'] ?? null) ? self::cleanDnsName($peer['DNSName']) : null;
         $online = is_bool($peer['Online'] ?? null) ? $peer['Online'] : null;
 
         // Peer map order in Go is randomized; never let an offline/unknown stale
@@ -125,7 +147,7 @@ class TailscaleStatus
         }
 
         $peers[$hostName] = [
-          'dnsName' => $peerDns !== '' ? $peerDns : null,
+          'dnsName' => $peerDns,
           'magicDnsEnabled' => $magicDnsEnabled,
           'online' => $online,
         ];
@@ -183,6 +205,34 @@ class TailscaleStatus
   }
 
   /**
+   * Pick the LAN IPv4 from one `ip -br -4 addr show scope global` listing,
+   * using Unraid's interface order and preferring an UP interface over a DOWN one.
+   */
+  public static function pickLanIp(string $output): string
+  {
+    $byIface = [];
+    foreach (preg_split('/\r?\n/', $output) as $line) {
+      $line = trim($line);
+      if ($line === '') continue;
+      $name = explode('@', preg_split('/\s+/', $line)[0], 2)[0];
+      $byIface[$name] = ($byIface[$name] ?? '') . $line . "\n";
+    }
+    $downFallback = '';
+    foreach (self::LAN_INTERFACES as $iface) {
+      if (!isset($byIface[$iface])) continue;
+      $parsed = self::parseLanInterfaceFromIpBr($byIface[$iface]);
+      if ($parsed['ip'] === '') continue;
+      if ($parsed['up']) {
+        return $parsed['ip'];
+      }
+      if ($downFallback === '') {
+        $downFallback = $parsed['ip'];
+      }
+    }
+    return $downFallback;
+  }
+
+  /**
    * Extract the first non-link-local IPv4 address from `ip -br -4 addr show <iface> scope global`.
    */
   public static function parseLanIpFromIpBr(string $output): string
@@ -201,6 +251,11 @@ class TailscaleStatus
     if (!is_array($data) || array_is_list($data) || !is_array($data['containers'] ?? null)) {
       return ['valid' => false, 'map' => []];
     }
+    // Unraid serializes an empty map as `[]`, which is valid. A non-empty list is
+    // not a name-keyed map, so it is invalid (same rule as the GraphQL plugin).
+    if ($data['containers'] !== [] && array_is_list($data['containers'])) {
+      return ['valid' => false, 'map' => []];
+    }
 
     $map = [];
     foreach ($data['containers'] as $rawName => $entry) {
@@ -210,14 +265,13 @@ class TailscaleStatus
       if (!is_array($tsData)) continue;
 
       $self = is_array($tsData['Self'] ?? null) ? $tsData['Self'] : [];
-      $dnsRaw = is_string($self['DNSName'] ?? null) ? trim($self['DNSName']) : '';
-      $dnsName = rtrim($dnsRaw, '.');
+      $dnsName = is_string($self['DNSName'] ?? null) ? self::cleanDnsName($self['DNSName']) : null;
       $currentTailnet = is_array($tsData['CurrentTailnet'] ?? null) ? $tsData['CurrentTailnet'] : [];
       $magicDnsEnabled = !empty($currentTailnet['MagicDNSEnabled']);
       $online = is_bool($self['Online'] ?? null) ? $self['Online'] : null;
 
       $map[$name] = [
-        'dnsName' => $dnsName !== '' ? $dnsName : null,
+        'dnsName' => $dnsName,
         'magicDnsEnabled' => $magicDnsEnabled,
         'online' => $online,
       ];
@@ -271,16 +325,15 @@ class TailscaleStatus
     $labelHost = is_string($labels['net.unraid.docker.tailscale.hostname'] ?? null)
       ? trim($labels['net.unraid.docker.tailscale.hostname'])
       : '';
-    $labelWebui = is_string($labels['net.unraid.docker.tailscale.webui'] ?? null)
-      ? trim($labels['net.unraid.docker.tailscale.webui'])
-      : '';
 
-    if ($labelHost === '' && $labelWebui === '') {
+    // Only the explicit hostname label identifies a peer. A blank label must not
+    // fall back to the container name: that could link to an unrelated device.
+    if ($labelHost === '') {
       return null;
     }
 
     $peers = $loadHostPeers();
-    return self::matchHostPeer($labels, $peers, $containerName);
+    return self::matchHostPeer($labels, $peers);
   }
 
   /**
@@ -293,13 +346,13 @@ class TailscaleStatus
   public static function getHostNetworkInfo(?string $cachePath = '', ?callable $runner = null): array
   {
     $resolvedPath = $cachePath === '' ? self::defaultHostCachePath() : $cachePath;
-    $snapshot = self::getHostSnapshot($resolvedPath, $runner);
+    $snapshot = self::getHostSnapshot($resolvedPath, $runner, true);
     return [
       'tailscale_enabled' => $snapshot['enabled'] ? '1' : '0',
       'tailscale_host_fqdn' => $snapshot['hostFqdn'],
       'tailscale_host_ip' => $snapshot['hostIp'],
       'tailscale_magicdns' => $snapshot['magicDns'],
-      'server_lan_ip' => $snapshot['lanIp'],
+      'server_lan_ip' => (string) $snapshot['lanIp'],
     ];
   }
 
@@ -312,22 +365,20 @@ class TailscaleStatus
   public static function getHostPeers(?string $cachePath = '', ?callable $runner = null): array
   {
     $resolvedPath = $cachePath === '' ? self::defaultHostCachePath() : $cachePath;
-    $snapshot = self::getHostSnapshot($resolvedPath, $runner);
+    // The peer fallback needs no LAN address, so skip the `ip` call.
+    $snapshot = self::getHostSnapshot($resolvedPath, $runner, false);
     return $snapshot['peers'];
   }
 
   /**
-   * Match a container's `net.unraid.docker.tailscale.hostname` label (or container name
-   * when Unraid omitted the blank hostname label) against host peers.
+   * Match a container's explicit `net.unraid.docker.tailscale.hostname` label against
+   * host peers. A blank label never falls back to the container name.
    */
-  public static function matchHostPeer(array $labels, array $peers, string $containerName = ''): ?array
+  public static function matchHostPeer(array $labels, array $peers): ?array
   {
     $hostName = is_string($labels['net.unraid.docker.tailscale.hostname'] ?? null)
       ? strtolower(trim($labels['net.unraid.docker.tailscale.hostname']))
       : '';
-    if ($hostName === '' && $containerName !== '') {
-      $hostName = strtolower(trim($containerName));
-    }
     if ($hostName === '') {
       return null;
     }
@@ -342,14 +393,16 @@ class TailscaleStatus
       && is_string($cached['hostIp'] ?? null)
       && is_string($cached['magicDns'] ?? null)
       && is_bool($cached['magicDnsEnabled'] ?? null)
-      && is_string($cached['lanIp'] ?? null)
+      && (is_string($cached['lanIp'] ?? null) || ($cached['lanIp'] ?? false) === null)
       && is_array($cached['peers'] ?? null);
   }
 
   /**
-   * @return array{enabled: bool, hostFqdn: string, hostIp: string, magicDns: string, magicDnsEnabled: bool, lanIp: string, peers: array}
+   * @param bool $needLan Run the `ip` lookup. When false `lanIp` is null and a cached
+   *                      snapshot without a LAN address does not satisfy a later caller who needs it.
+   * @return array{enabled: bool, hostFqdn: string, hostIp: string, magicDns: string, magicDnsEnabled: bool, lanIp: ?string, peers: array}
    */
-  private static function getHostSnapshot(?string $cachePath, ?callable $runner): array
+  private static function getHostSnapshot(?string $cachePath, ?callable $runner, bool $needLan = true): array
   {
     if ($cachePath !== null && is_file($cachePath)) {
       clearstatcache(true, $cachePath);
@@ -358,7 +411,7 @@ class TailscaleStatus
         $age = time() - $mtime;
         if ($age >= 0 && $age < self::HOST_CACHE_TTL) {
           $cached = @json_decode((string) @file_get_contents($cachePath), true);
-          if (self::isValidSnapshot($cached)) {
+          if (self::isValidSnapshot($cached) && (!$needLan || $cached['lanIp'] !== null)) {
             return $cached;
           }
         }
@@ -372,7 +425,6 @@ class TailscaleStatus
     };
 
     $tsBin = $runner !== null ? 'tailscale' : self::resolveBinary(self::TAILSCALE_BINARIES, 'tailscale');
-    $ipBin = $runner !== null ? 'ip' : self::resolveBinary(self::IP_BINARIES, 'ip');
 
     $tsRes = $run([$tsBin, 'status', '--json']);
     $ts = ($tsRes !== null && ($tsRes['exit_code'] ?? -1) === 0 && !empty($tsRes['stdout']))
@@ -386,25 +438,14 @@ class TailscaleStatus
           'peers' => [],
         ];
 
-    $lanIp = '';
-    $downFallbackIp = '';
-    foreach (self::LAN_INTERFACES as $iface) {
-      $ipRes = $run([$ipBin, '-br', '-4', 'addr', 'show', $iface, 'scope', 'global']);
-      if ($ipRes !== null && ($ipRes['exit_code'] ?? -1) === 0 && !empty($ipRes['stdout'])) {
-        $parsedIface = self::parseLanInterfaceFromIpBr((string) $ipRes['stdout']);
-        if ($parsedIface['ip'] !== '') {
-          if ($parsedIface['up']) {
-            $lanIp = $parsedIface['ip'];
-            break;
-          }
-          if ($downFallbackIp === '') {
-            $downFallbackIp = $parsedIface['ip'];
-          }
-        }
-      }
-    }
-    if ($lanIp === '') {
-      $lanIp = $downFallbackIp;
+    $lanIp = null;
+    if ($needLan) {
+      $ipBin = $runner !== null ? 'ip' : self::resolveBinary(self::IP_BINARIES, 'ip');
+      // One call for every interface; the priority order is applied when parsing.
+      $ipRes = $run([$ipBin, '-br', '-4', 'addr', 'show', 'scope', 'global']);
+      $lanIp = ($ipRes !== null && ($ipRes['exit_code'] ?? -1) === 0 && !empty($ipRes['stdout']))
+        ? self::pickLanIp((string) $ipRes['stdout'])
+        : '';
     }
 
     $snapshot = [
@@ -421,7 +462,12 @@ class TailscaleStatus
       $encoded = json_encode($snapshot);
       if ($encoded !== false) {
         $tmp = $cachePath . '.' . bin2hex(random_bytes(6)) . '.tmp';
-        if (@file_put_contents($tmp, $encoded) !== false) {
+        // Create the file 0600 from the start: a umask of 077 means it is never
+        // readable by others, not even between the write and a later chmod.
+        $oldUmask = umask(0077);
+        $written = @file_put_contents($tmp, $encoded);
+        umask($oldUmask);
+        if ($written !== false) {
           @chmod($tmp, 0600);
           if (!@rename($tmp, $cachePath)) {
             @unlink($tmp);

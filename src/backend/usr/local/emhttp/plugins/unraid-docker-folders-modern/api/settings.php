@@ -72,7 +72,8 @@ function handleGet()
   $settings['server_timezone'] = date_default_timezone_get();
 
   // Synthetic, read-only: host Tailscale and LAN network facts, cached for
-  // 30s in /var/run so settings polls don't fork on every request.
+  // 30s in /var/run so repeated loads of the settings page and the container
+  // list don't run `tailscale` and `ip` on every request.
   foreach (TailscaleStatus::getHostNetworkInfo() as $tsKey => $tsValue) {
     $settings[$tsKey] = $tsValue;
   }

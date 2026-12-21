@@ -9,6 +9,7 @@ import {
     detectLanIp,
     getHostTailscalePeers,
     HOST_CACHE_TTL_MS,
+    isValidDnsHostname,
     matchHostPeer,
     parseContainerCacheJson,
     parseHostStatusJson,
@@ -286,7 +287,7 @@ describe('detectHostNetworkInfo, getHostTailscalePeers, and TTL/in-flight cachin
 });
 
 describe('resolveContainerTailscale & matchHostPeer', () => {
-    it('matches peer case-insensitively or by container name when hostname label is omitted', async () => {
+    it('matches peer case-insensitively by the explicit hostname label only', async () => {
         const peers = new Map([
             ['grafana', { dnsName: 'grafana.example.ts.net', magicDnsEnabled: true, online: true }],
             ['sonarr', { dnsName: 'sonarr.example.ts.net', magicDnsEnabled: true, online: true }],
@@ -298,7 +299,8 @@ describe('resolveContainerTailscale & matchHostPeer', () => {
             magicDnsEnabled: true,
             online: true,
         });
-        expect(matchHostPeer({}, peers, 'sonarr')?.dnsName).toBe('sonarr.example.ts.net');
+        expect(matchHostPeer({}, peers)).toBeNull();
+        expect(matchHostPeer({ 'net.unraid.docker.tailscale.hostname': '  ' }, peers)).toBeNull();
 
         // Cache hit suppresses loader
         const validCache = {
@@ -310,7 +312,8 @@ describe('resolveContainerTailscale & matchHostPeer', () => {
         );
         expect(loadHostPeers).not.toHaveBeenCalled();
 
-        // Invalid cache + webui label without hostname label falls back to container name
+        // Invalid cache + webui label without a hostname label must not match a
+        // tailnet peer that merely shares the container's name.
         const invalidCache = { valid: false, map: new Map() };
         const matched = await resolveContainerTailscale(
             'sonarr',
@@ -318,7 +321,27 @@ describe('resolveContainerTailscale & matchHostPeer', () => {
             invalidCache,
             loadHostPeers
         );
-        expect(matched?.dnsName).toBe('sonarr.example.ts.net');
-        expect(loadHostPeers).toHaveBeenCalledTimes(1);
+        expect(matched).toBeNull();
+        expect(loadHostPeers).not.toHaveBeenCalled();
+    });
+
+    it('rejects DNS names that are not hostnames', () => {
+        for (const bad of ['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', '']) {
+            expect(isValidDnsHostname(bad)).toBe(false);
+        }
+        expect(isValidDnsHostname('plex.example.ts.net')).toBe(true);
+
+        const cache = parseContainerCacheJson(
+            JSON.stringify({ containers: { x: { data: { Self: { DNSName: 'evil@host.example.' } } } } })
+        );
+        expect(cache.map.get('x')?.dnsName).toBeNull();
+
+        const host = parseHostStatusJson(
+            JSON.stringify({
+                BackendState: 'Running',
+                Peer: { p: { HostName: 'x', DNSName: 'x/evil.ts.net.' } },
+            })
+        );
+        expect(host.peers.get('x')?.dnsName).toBeNull();
     });
 });

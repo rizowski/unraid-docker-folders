@@ -163,7 +163,10 @@ describe('ContainerListService', () => {
                 Image: 'lscr.io/linuxserver/sonarr:latest',
                 State: 'running',
                 Status: 'Up 1 hour',
-                Labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+                Labels: {
+                    'net.unraid.docker.tailscale.hostname': 'sonarr',
+                    'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/',
+                },
             },
             {
                 Id: 'c3',
