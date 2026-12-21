@@ -982,6 +982,35 @@ describe('ComposeService', () => {
             }
         });
 
+        it('skips the warnings compose prints first when it picks the short error', async () => {
+            failCheck(
+                'time="2026-01-01T00:00:00Z" level=warning msg="The X variable is not set."\nWARN[0000] the attribute version is obsolete\ninvalid hostPort: abc'
+            );
+
+            const result = await service.stackUp('demo');
+            expect(result.error).toBe('the compose file did not pass its check: invalid hostPort: abc');
+            expect(result.output).toContain('level=warning');
+        });
+
+        it('lets a pull run when only a service env_file is missing, but not up or restart', async () => {
+            failCheck('env file /srv/web/missing.env not found: stat /srv/web/missing.env: no such file or directory');
+
+            expect((await service.stackPull('demo')).success).toBe(true);
+            fake.setStream(() => [{ type: 'result', success: true, exitCode: 0, timedOut: false }]);
+            expect((await collect(service.streamStackPull('demo'))).map((e) => e.type)).toContain('complete');
+            expect((await service.stackUp('demo')).success).toBe(false);
+            expect((await service.stackRestart('demo')).success).toBe(false);
+        });
+
+        it('goes ahead when the check times out', async () => {
+            fake.setExec((args) =>
+                args.includes('config') ? { ...ok(), success: false, exitCode: null, timedOut: true } : ok()
+            );
+
+            expect((await service.stackUp('demo')).success).toBe(true);
+            expect(fake.calls.at(-1)?.args.slice(-2)).toEqual(['up', '-d']);
+        });
+
         it('explains a failed real pull from the lines it printed', async () => {
             fake.setStream(() => [
                 { type: 'line', stream: 'err', line: "pull access denied for acme/app, repository does not exist" },

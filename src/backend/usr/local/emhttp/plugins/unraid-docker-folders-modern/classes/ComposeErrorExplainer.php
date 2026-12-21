@@ -30,6 +30,16 @@ class ComposeErrorExplainer
       'hint' => 'Another container or service uses the same host port. Choose a different host port in the ports entry, or stop the other one.',
       'env_vars' => false,
     ],
+    'build_failed' => [
+      'summary' => 'An image that the stack builds itself failed to build.',
+      'hint' => 'Read the build output in the log. The error is usually in the Dockerfile or in a file that it copies.',
+      'env_vars' => false,
+    ],
+    'command_not_found' => [
+      'summary' => 'A container could not start because its command does not exist inside the image.',
+      'hint' => 'Check the entrypoint and command entries in the compose file. The path is inside the image, not on this server.',
+      'env_vars' => false,
+    ],
     'image_access_denied' => [
       'summary' => 'Docker could not pull an image: access was denied or the repository does not exist.',
       'hint' => 'Check the image name for typos. For a private image, log in to its registry first. For an image you build yourself, build it instead of pulling it.',
@@ -57,8 +67,15 @@ class ComposeErrorExplainer
     ],
   ];
 
-  /** First match wins. Named group `subject` is the value to show. */
+  /**
+   * First match wins. Named group `subject` is the value to show.
+   *
+   * The image patterns skip a text where a build follows: compose tries to pull
+   * an image it is about to build, and that failed pull is harmless.
+   */
   const PATTERNS = [
+    ['code' => 'build_failed', 'regex' => 'failed to solve:'],
+    ['code' => 'command_not_found', 'regex' => 'OCI runtime create failed[^\\n]*exec: (?<subject>"[^"]*"): (?:stat \\S+: no such file or directory|executable file not found)'],
     ['code' => 'invalid_port', 'regex' => 'no port specified:\\s*(?<subject>[^\\s<]+)'],
     ['code' => 'invalid_port', 'regex' => 'invalid (?:container|host)?port:?\\s*(?<subject>"[^"]*"|\\S+)?'],
     ['code' => 'yaml_syntax', 'regex' => 'yaml: (?<subject>line \\d+)'],
@@ -66,9 +83,9 @@ class ComposeErrorExplainer
     ['code' => 'port_in_use', 'regex' => 'Bind for (?<subject>\\S+) failed: port is already allocated'],
     ['code' => 'port_in_use', 'regex' => 'listen \\w+ (?<subject>\\S+): bind: address already in use'],
     ['code' => 'port_in_use', 'regex' => 'port is already allocated|address already in use'],
-    ['code' => 'image_access_denied', 'regex' => 'pull access denied for (?<subject>[^,\\s]+)'],
-    ['code' => 'image_not_found', 'regex' => 'manifest for (?<subject>\\S+) not found'],
-    ['code' => 'image_not_found', 'regex' => 'manifest unknown'],
+    ['code' => 'image_access_denied', 'regex' => 'pull access denied for (?<subject>[^,\\s]+)(?![\\s\\S]*\\bBuilding\\b)'],
+    ['code' => 'image_not_found', 'regex' => 'manifest for (?<subject>\\S+) not found(?![\\s\\S]*\\bBuilding\\b)'],
+    ['code' => 'image_not_found', 'regex' => 'manifest unknown(?![\\s\\S]*\\bBuilding\\b)'],
     ['code' => 'network_not_found', 'regex' => 'network (?<subject>\\S+) declared as external, but could not be found'],
     ['code' => 'network_not_found', 'regex' => 'network (?<subject>\\S+) not found'],
     ['code' => 'missing_file', 'regex' => 'env file (?<subject>\\S+) not found'],

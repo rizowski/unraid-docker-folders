@@ -53,6 +53,9 @@ class ComposeManager
    */
   const STACK_COMMAND_TIMEOUT = 600;
 
+  /** Seconds preflight() waits. A property so a test can shorten it. */
+  private $preflightTimeout = 30;
+
   // The answer of "docker compose version", or null before the first ask.
   // See isComposeAvailable().
   private $composeAvailable = null;
@@ -1195,13 +1198,19 @@ class ComposeManager
    * Built on composeCmdFor(), as the actions are, so the check sees the same
    * files, project name, env file, working directory and environment.
    *
-   * @return array|null null when the file resolves, else a failed result:
-   *                    `output` holds compose's whole text, `error` its first line.
+   * A check that times out proves nothing about the file, so the action goes
+   * ahead and reports for itself.
+   *
+   * @param bool $forPull `pull` never reads a service's env_file, so a missing
+   *                      one does not stop it.
+   * @return array|null null when the action may run, else a failed result:
+   *                    `output` holds compose's whole text, `error` its error line.
    */
-  public function preflight($projectName)
+  public function preflight($projectName, $forPull = false)
   {
-    $result = $this->execCommand($this->composeCmdFor($projectName) . ' config --quiet 2>&1', 30);
-    if ($result['success']) {
+    $result = $this->execCommand($this->composeCmdFor($projectName) . ' config --quiet 2>&1', $this->preflightTimeout);
+    // -1 is execCommand()'s exit code for a timeout.
+    if ($result['success'] || ($result['exit_code'] ?? null) === -1) {
       return null;
     }
 
@@ -1210,14 +1219,29 @@ class ComposeManager
     if ($text === '') {
       $text = 'The compose file could not be resolved.';
     }
+    if ($forPull && preg_match('/env file .+ not found/i', $text)) {
+      return null;
+    }
 
     return [
       'success' => false,
       'output' => $text,
       // The batch update view shows only this message, with no log.
-      'error' => 'the compose file did not pass its check: ' . trim(strtok($text, "\n")),
+      'error' => 'the compose file did not pass its check: ' . self::errorLine($text),
       'exit_code' => $result['exit_code'] ?? 1,
     ];
+  }
+
+  /** The first line that is not one of the warnings compose prints before its error. */
+  private static function errorLine($text)
+  {
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $text)), 'strlen'));
+    foreach ($lines as $line) {
+      if (!preg_match('/^(?:time="[^"]*" )?level=warning\b|^WARN\[/', $line)) {
+        return $line;
+      }
+    }
+    return $lines[0] ?? '';
   }
 
   /**
@@ -1486,10 +1510,10 @@ class ComposeManager
    *
    * @return array|null
    */
-  private function preflightStreaming($projectName, $onPhase, $onLine)
+  private function preflightStreaming($projectName, $onPhase, $onLine, $forPull = false)
   {
     call_user_func($onPhase, 'checking', 'Checking the compose file...');
-    $blocked = $this->preflight($projectName);
+    $blocked = $this->preflight($projectName, $forPull);
     if ($blocked === null) {
       return null;
     }
@@ -1528,7 +1552,7 @@ class ComposeManager
    */
   public function stackPullStreaming($projectName, $onPhase, $onLine)
   {
-    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine);
+    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine, true);
     if ($blocked !== null) {
       return $blocked;
     }
@@ -1658,7 +1682,7 @@ class ComposeManager
    */
   public function stackPull($projectName)
   {
-    $blocked = $this->preflight($projectName);
+    $blocked = $this->preflight($projectName, true);
     if ($blocked !== null) {
       return $blocked;
     }

@@ -16,6 +16,16 @@
       "hint": "Another container or service uses the same host port. Choose a different host port in the ports entry, or stop the other one.",
       "env_vars": false
     },
+    "build_failed": {
+      "summary": "An image that the stack builds itself failed to build.",
+      "hint": "Read the build output in the log. The error is usually in the Dockerfile or in a file that it copies.",
+      "env_vars": false
+    },
+    "command_not_found": {
+      "summary": "A container could not start because its command does not exist inside the image.",
+      "hint": "Check the entrypoint and command entries in the compose file. The path is inside the image, not on this server.",
+      "env_vars": false
+    },
     "image_access_denied": {
       "summary": "Docker could not pull an image: access was denied or the repository does not exist.",
       "hint": "Check the image name for typos. For a private image, log in to its registry first. For an image you build yourself, build it instead of pulling it.",
@@ -43,6 +53,8 @@
     }
   },
   "patterns": [
+    { "code": "build_failed", "regex": "failed to solve:" },
+    { "code": "command_not_found", "regex": "OCI runtime create failed[^\\n]*exec: (?<subject>\"[^\"]*\"): (?:stat \\S+: no such file or directory|executable file not found)" },
     { "code": "invalid_port", "regex": "no port specified:\\s*(?<subject>[^\\s<]+)" },
     { "code": "invalid_port", "regex": "invalid (?:container|host)?port:?\\s*(?<subject>\"[^\"]*\"|\\S+)?" },
     { "code": "yaml_syntax", "regex": "yaml: (?<subject>line \\d+)" },
@@ -50,9 +62,9 @@
     { "code": "port_in_use", "regex": "Bind for (?<subject>\\S+) failed: port is already allocated" },
     { "code": "port_in_use", "regex": "listen \\w+ (?<subject>\\S+): bind: address already in use" },
     { "code": "port_in_use", "regex": "port is already allocated|address already in use" },
-    { "code": "image_access_denied", "regex": "pull access denied for (?<subject>[^,\\s]+)" },
-    { "code": "image_not_found", "regex": "manifest for (?<subject>\\S+) not found" },
-    { "code": "image_not_found", "regex": "manifest unknown" },
+    { "code": "image_access_denied", "regex": "pull access denied for (?<subject>[^,\\s]+)(?![\\s\\S]*\\bBuilding\\b)" },
+    { "code": "image_not_found", "regex": "manifest for (?<subject>\\S+) not found(?![\\s\\S]*\\bBuilding\\b)" },
+    { "code": "image_not_found", "regex": "manifest unknown(?![\\s\\S]*\\bBuilding\\b)" },
     { "code": "network_not_found", "regex": "network (?<subject>\\S+) declared as external, but could not be found" },
     { "code": "network_not_found", "regex": "network (?<subject>\\S+) not found" },
     { "code": "missing_file", "regex": "env file (?<subject>\\S+) not found" },
@@ -64,6 +76,31 @@
     "service [\"'](?<service>[A-Za-z0-9._-]+)[\"']"
   ],
   "cases": [
+    {
+      "name": "a failed build after the harmless pull attempt",
+      "text": " Image acme/app Pulling \n Image acme/app pull access denied for acme/app, repository does not exist or may require 'docker login' \n Image acme/app Building \nfailed to solve: failed to compute cache key: \"/nofile\": not found",
+      "expect": { "code": "build_failed", "subject": null, "service": null }
+    },
+    {
+      "name": "a failed build names a base image that could not be fetched",
+      "text": "failed to solve: acme/base:1: failed to resolve source metadata for docker.io/acme/base:1: pull access denied",
+      "expect": { "code": "build_failed", "subject": null, "service": null }
+    },
+    {
+      "name": "the pull attempt before a good build does not explain a later error",
+      "text": " Image acme/app Pulling \n Image acme/app pull access denied for acme/app, repository does not exist or may require 'docker login' \n Image acme/app Building \nsomething nobody has seen before",
+      "expect": null
+    },
+    {
+      "name": "entrypoint missing from the image",
+      "text": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"/entrypoint.sh\": stat /entrypoint.sh: no such file or directory",
+      "expect": { "code": "command_not_found", "subject": "/entrypoint.sh", "service": null }
+    },
+    {
+      "name": "command not on the image's PATH",
+      "text": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"nosuchcmd\": executable file not found in $PATH",
+      "expect": { "code": "command_not_found", "subject": "nosuchcmd", "service": null }
+    },
     {
       "name": "the reported inherited PORT failure",
       "text": "no port specified: 192.0.2.10:/var/run/unraid-api.sock:/var/run/unraid-api.sock<empty>",

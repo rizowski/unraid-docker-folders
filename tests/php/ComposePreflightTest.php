@@ -194,4 +194,49 @@ final class ComposePreflightTest extends TestCase
         $this->assertFalse($result['success']);
         $this->assertSame(['The compose file could not be resolved.'], $lines);
     }
+
+    /** Replace the fake docker with one whose `config` runs $onConfig. Calls are still recorded. */
+    private function fakeConfig(string $onConfig): void
+    {
+        file_put_contents(
+            $this->root . '/bin/docker',
+            "#!/bin/sh\necho \"\$@\" >> " . escapeshellarg($this->root . '/calls.log') . "\n"
+            . "case \"\$*\" in *' config '*) $onConfig;; esac\necho ok\n"
+        );
+    }
+
+    #[Test]
+    public function theShortErrorSkipsTheWarningsComposePrintsFirst(): void
+    {
+        $this->fakeConfig("echo 'time=\"2026-01-01T00:00:00Z\" level=warning msg=\"The X variable is not set.\"'; "
+            . "echo 'WARN[0000] the attribute version is obsolete'; echo 'invalid hostPort: abc'; exit 1");
+
+        $result = $this->manager->stackUp('web');
+
+        $this->assertSame('the compose file did not pass its check: invalid hostPort: abc', $result['error']);
+        $this->assertStringContainsString('level=warning', $result['output'], 'the log keeps the whole text');
+    }
+
+    #[Test]
+    public function aMissingServiceEnvFileStopsUpButNotPull(): void
+    {
+        $this->fakeConfig("echo 'env file /srv/web/missing.env not found: stat /srv/web/missing.env: no such file or directory'; exit 1");
+
+        $this->assertTrue($this->manager->stackPull('web')['success']);
+        $this->assertTrue($this->manager->stackPullStreaming('web', function () {}, function () {})['success']);
+        $this->assertFalse($this->manager->stackUp('web')['success']);
+        $this->assertFalse($this->manager->stackRestart('web')['success']);
+    }
+
+    #[Test]
+    public function aCheckThatTimesOutDoesNotStopTheAction(): void
+    {
+        $this->fakeConfig('exec sleep 5');
+        $timeout = new ReflectionProperty(ComposeManager::class, 'preflightTimeout');
+        $timeout->setAccessible(true);
+        $timeout->setValue($this->manager, 1);
+
+        $this->assertTrue($this->manager->stackUp('web')['success']);
+        $this->assertStringEndsWith('up -d', $this->calls()[1]);
+    }
 }

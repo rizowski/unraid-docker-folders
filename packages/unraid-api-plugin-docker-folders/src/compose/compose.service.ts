@@ -743,22 +743,28 @@ export class ComposeService {
      * before an action that changes things. Same argv prefix, cwd and
      * environment as the real command, so the check matches it.
      *
-     * @returns null when the file resolves, else a failed result: `output`
-     * holds compose's whole text, `error` its first line.
+     * A check that times out proves nothing about the file, so the action goes
+     * ahead and reports for itself.
+     *
+     * @param forPull `pull` never reads a service's env_file, so a missing one
+     * does not stop it.
+     * @returns null when the action may run, else a failed result: `output`
+     * holds compose's whole text, `error` its error line.
      */
-    private async preflight(projectName: string): Promise<DockerFoldersComposeActionResult | null> {
+    private async preflight(projectName: string, forPull = false): Promise<DockerFoldersComposeActionResult | null> {
         const { args, stack } = this.stackArgs(projectName);
         const timeoutMs = 30_000;
         const result = await this.runner.exec(['compose', ...args, 'config', '--quiet'], {
             cwd: this.cwdFor(stack),
             timeoutMs,
         });
-        if (result.success) return null;
+        if (result.success || result.timedOut) return null;
 
         const failed = this.toActionResult(result, timeoutMs);
-        const text = (result.timedOut ? failed.error : failed.output?.trim()) || 'The compose file could not be resolved.';
+        const text = failed.output?.trim() || 'The compose file could not be resolved.';
+        if (forPull && /env file .+ not found/i.test(text)) return null;
         // The batch update view shows only `error`, with no log.
-        return { ...failed, output: text, error: `the compose file did not pass its check: ${firstLine(text)}` };
+        return { ...failed, output: text, error: `the compose file did not pass its check: ${errorLine(text)}` };
     }
 
     async stackUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
@@ -809,7 +815,7 @@ export class ComposeService {
     }
 
     async stackPull(projectName: string): Promise<DockerFoldersComposeActionResult> {
-        const blocked = await this.preflight(projectName);
+        const blocked = await this.preflight(projectName, true);
         if (blocked) return blocked;
 
         const { args, stack } = this.stackArgs(projectName);
@@ -1164,7 +1170,7 @@ export class ComposeService {
         try {
             subscriber.next({ type: 'status', message: `Pulling images for ${projectName}...` });
 
-            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber)) return;
+            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber, true)) return;
 
             const { args, stack } = this.stackArgs(projectName);
             subscriber.next({ type: 'phase', phase: 'pulling', message: 'Pulling images...' });
@@ -1205,10 +1211,11 @@ export class ComposeService {
     private async preflightStreaming(
         projectName: string,
         failurePrefix: string,
-        subscriber: Subscriber<DockerFoldersComposeStreamEvent>
+        subscriber: Subscriber<DockerFoldersComposeStreamEvent>,
+        forPull = false
     ): Promise<boolean> {
         subscriber.next({ type: 'phase', phase: 'checking', message: 'Checking the compose file...' });
-        const blocked = await this.preflight(projectName);
+        const blocked = await this.preflight(projectName, forPull);
         if (blocked === null) return false;
 
         const text = blocked.output ?? '';
@@ -1738,8 +1745,10 @@ function mergeOutput(result: ComposeExecResult): string {
 }
 
 /** The first non-empty line of `text`, trimmed. */
-function firstLine(text: string): string {
-    return text.split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
+/** The first line that is not one of the warnings compose prints before its error. */
+function errorLine(text: string): string {
+    const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    return lines.find((line) => !/^(?:time="[^"]*" )?level=warning\b|^WARN\[/.test(line)) ?? lines[0] ?? '';
 }
 
 function describeFailure(result: { timedOut: boolean; exitCode: number | null }): string {

@@ -918,8 +918,10 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   stream, both backends) first run `docker compose config --quiet` with the
   same files, project name, env file, cwd and environment as the real command
   (`ComposeManager::preflight()`, `ComposeService.preflight()`). Restart runs
-  it once, before `down`. A failure stops the action. Its result has
-  compose's whole text in `output` and its first line in `error`, which the
+  it once, before `down`. A failure stops the action, with two exceptions: a
+  check that times out (30 s), and a missing service `env_file` before a pull,
+  which `pull` does not read. The result has compose's whole text in `output`
+  and its first line that is not a warning in `error`, which the
   stream's `error` message repeats for the batch update view, which has no
   log. The stream also writes the text to the log, and its `error` event
   carries `explanation` (`{code, summary, hint, subject, service, env_vars}`)
