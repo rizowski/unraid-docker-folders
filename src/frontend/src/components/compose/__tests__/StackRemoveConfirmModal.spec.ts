@@ -96,7 +96,7 @@ describe('StackRemoveConfirmModal with containers', () => {
     const props = mountFull().findComponent(ConfirmModal).props();
     expect(props.checkboxes).toEqual([
       { id: 'stop', label: 'Also stop and delete its containers and images', checked: true },
-      { id: 'force', label: 'Force: kill containers that do not stop and force-delete images' },
+      { id: 'force', label: 'Force: kill containers that do not stop and force-delete images that have no other tag' },
     ]);
   });
 

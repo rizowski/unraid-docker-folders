@@ -6,7 +6,7 @@ export interface StackRemoveChoice {
   deleteFiles: boolean;
   /** Stop and delete the stack's containers and images first. Volumes are kept. */
   stopContainers: boolean;
-  /** With stopContainers: kill what does not stop and force-delete the images. */
+  /** With stopContainers: kill what does not stop and force-delete the images that have no other tag. */
   force: boolean;
 }
 

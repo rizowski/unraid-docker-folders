@@ -23,16 +23,23 @@ final class ComposeStackTeardownTest extends TestCase
     private const FAKE_DOCKER = <<<'SH'
 #!/bin/sh
 # State lives in $FAKE_DOCKER_DIR. containers: "id name imageId imageName" per line.
-# networks: "id project" per line.
+# networks: "id project" per line. tags: "imageId tag" per line.
 D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/log"
 case "$1" in
   compose)
     if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; exit 1; fi
-    [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
+    # --rmi all: untag each tag the stack's containers name; an image goes once
+    # no tag is left. An image a pull untagged keeps (compose removes the newer one).
     case "$*" in
-      *--rmi*) : > "$D/images.new"; for i in $(cat "$D/images"); do { [ -f "$D/consumers_$i" ] || [ -f "$D/untagged_$i" ]; } && echo "$i" >> "$D/images.new"; done; mv "$D/images.new" "$D/images" ;;
+      *--rmi*) refs=$(awk '{print $4}' "$D/containers"); : > "$D/images.new"
+        for i in $(cat "$D/images"); do
+          if [ -f "$D/consumers_$i" ]; then echo "$i" >> "$D/images.new"; continue; fi
+          for r in $refs; do awk -v i="$i" -v r="$r" '!($1==i && $2==r)' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"; done
+          { [ -f "$D/untagged_$i" ] || grep -q "^$i " "$D/tags"; } && echo "$i" >> "$D/images.new"
+        done; mv "$D/images.new" "$D/images" ;;
     esac
+    [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
     exit 0 ;;
   ps)
     case "$*" in
@@ -52,7 +59,8 @@ case "$1" in
     if [ -f "$D/rm_fails" ]; then echo "cannot remove" >&2; exit 1; fi
     : > "$D/containers"; exit 0 ;;
   image)
-    grep -qx "$5" "$D/images" || exit 1; cat "$D/tags_$5" 2>/dev/null || echo 0; exit 0 ;;
+    grep -qx "$5" "$D/images" || exit 1
+    awk -v id="$5" 'BEGIN {printf "["} $1==id {printf "%s\"%s\"", (n++ ? "," : ""), $2} END {print "]"}' "$D/tags"; exit 0 ;;
   network)
     case "$2" in
       ls) [ -f "$D/network_ls_fails" ] && { echo "daemon not answering" >&2; exit 1; }; p=$(echo "$*" | sed 's/.*label=com.docker.compose.project=\([^ ]*\).*/\1/'); awk -v p="$p" '$2==p {print $1}' "$D/networks"; exit 0 ;;
@@ -61,9 +69,19 @@ case "$1" in
     esac
     exit 1 ;;
   rmi)
+    # By id: the image and all its tags go. By tag: only that tag goes (an untag).
     for img; do :; done
     if [ -f "$D/rmi_fails_$img" ]; then echo "conflict: image in use" >&2; exit 1; fi
-    grep -vx "$img" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"; exit 0 ;;
+    shift
+    for a; do
+      [ "$a" = "-f" ] && continue
+      if grep -qx "$a" "$D/images"; then
+        grep -vx "$a" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"
+        awk -v i="$a" '$1!=i' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"
+      else
+        awk -v t="$a" '$2!=t' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"
+      fi
+    done; exit 0 ;;
 esac
 exit 0
 SH;
@@ -109,6 +127,7 @@ SH;
         ]);
         file_put_contents($this->root . '/containers', "c1 shop-web-1 sha-web nginx:1\nc2 shop-db-1 sha-db postgres:16\n");
         file_put_contents($this->root . '/images', "sha-web\nsha-db\n");
+        file_put_contents($this->root . '/tags', "sha-web nginx:1\nsha-db postgres:16\n");
         file_put_contents($this->root . '/networks', "net-shop-default shop\nnet-shop-back shop\nnet-other other\n");
         file_put_contents($this->root . '/log', '');
     }
@@ -201,14 +220,14 @@ SH;
     #[Test]
     public function softTeardownKeepsAnImageThatStillHasAnotherTag(): void
     {
-        $this->flag('untagged_sha-web');
-        $this->flag('tags_sha-web', "1\n");
+        $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
 
         $result = $this->manager->teardownStack('shop', false);
 
         $this->assertTrue($result['success']);
         $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
-        $this->assertSame([['image' => 'nginx:1', 'reason' => 'It still has another tag']], $result['images_kept']);
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'Other tags remain: nginx:latest']], $result['images_kept']);
+        $this->assertSame("sha-web nginx:latest\n", file_get_contents($this->root . '/tags'));
     }
 
     #[Test]
@@ -345,14 +364,69 @@ SH;
     }
 
     #[Test]
-    public function forceTeardownKeepsAnImageARunningContainerOutsideTheStackUses(): void
+    public function forceTeardownOnlyUntagsAnImageThatCarriesAnotherTag(): void
     {
-        $this->flag('consumers_sha-web', "other-web\n");
+        $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
 
         $result = $this->manager->teardownStack('shop', true);
 
         $this->assertTrue($result['success']);
+        $rmi = array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi')));
+        $this->assertSame(['rmi nginx:1', 'rmi -f sha-db'], $rmi);
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'Other tags remain: nginx:latest']], $result['images_kept']);
+        $this->assertSame(['postgres:16'], $result['images_removed']);
+        $this->assertSame("sha-web\n", file_get_contents($this->root . '/images'));
+        $this->assertSame("sha-web nginx:latest\n", file_get_contents($this->root . '/tags'));
+    }
+
+    #[Test]
+    public function forceTeardownRemovesAnImageWhoseOnlyTagsAreTheStacks(): void
+    {
+        // Two services name the same image by two tags; both are the stack's.
+        $this->flag('containers', "c1 shop-web-1 sha-web nginx\nc2 shop-db-1 sha-web docker.io/library/nginx:1\n");
+        $this->flag('tags', "sha-web nginx:latest\nsha-web nginx:1\n");
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['rmi -f sha-web'], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
+        $this->assertSame([], $result['images_kept']);
+        $this->assertSame('', file_get_contents($this->root . '/tags'));
+    }
+
+    #[Test]
+    public function forceTeardownReportsAnUntagDockerRefused(): void
+    {
+        $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
+        $this->flag('rmi_fails_nginx:1');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'conflict: image in use']], $result['images_kept']);
         $this->assertNotContains('rmi -f sha-web', $this->log());
+    }
+
+    #[Test]
+    public function normalizeImageRefMatchesHowDockerListsTags(): void
+    {
+        $this->assertSame('nginx:latest', ComposeManager::normalizeImageRef('nginx'));
+        $this->assertSame('nginx:1', ComposeManager::normalizeImageRef('docker.io/library/nginx:1'));
+        $this->assertSame('me/app:latest', ComposeManager::normalizeImageRef('docker.io/me/app'));
+        $this->assertSame('reg:5000/app:latest', ComposeManager::normalizeImageRef('reg:5000/app'));
+        $this->assertSame('ghcr.io/library/app:2', ComposeManager::normalizeImageRef('ghcr.io/library/app:2'));
+        $this->assertSame('nginx@sha256:abc', ComposeManager::normalizeImageRef('nginx@sha256:abc'));
+    }
+
+    #[Test]
+    public function forceTeardownKeepsAnImageARunningContainerOutsideTheStackUses(): void
+    {
+        $this->flag('consumers_sha-web', "other-web\n");
+        $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['rmi -f sha-db'], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
         $this->assertSame([['image' => 'nginx:1', 'reason' => 'Used by other-web']], $result['images_kept']);
         $this->assertSame(['postgres:16'], $result['images_removed']);
     }

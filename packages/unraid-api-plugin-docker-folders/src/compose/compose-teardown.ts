@@ -34,6 +34,18 @@ export interface TeardownOptions {
     timeoutMs: number;
 }
 
+/**
+ * An image name as Docker lists it among an image's tags: Docker Hub's
+ * `docker.io/` and `library/` prefixes dropped, `:latest` added when the name
+ * has no tag. A digest reference is returned unchanged; it is not a tag.
+ * Same rules as `ComposeManager::normalizeImageRef`.
+ */
+export function normalizeImageRef(ref: string): string {
+    if (ref === '' || ref.includes('@')) return ref;
+    const name = ref.replace(/^(?:index\.)?docker\.io\//, '').replace(/^library\/(?=[^/]+$)/, '');
+    return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
+}
+
 /** The non-empty lines of a command's output. */
 const lines = (text: string): string[] => text.split(/\r?\n/).filter((line) => line.trim() !== '');
 
@@ -72,7 +84,8 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     // Names and images are read before anything is removed.
     const names: string[] = [];
-    const images = new Map<string, string>(); // image id -> display name
+    // image id -> display name and the image names the stack's containers used
+    const images = new Map<string, { label: string; refs: string[] }>();
     if (ids.length > 0) {
         const inspect = await docker(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}', ...ids]);
         if (!inspect.success) {
@@ -85,7 +98,10 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
             const [name, imageId, ...rest] = parts;
             const imageName = rest.join('|');
             names.push(name.replace(/^\//, ''));
-            images.set(imageId, imageName !== '' ? imageName : imageId);
+            const image = images.get(imageId) ?? { label: imageId, refs: [] };
+            image.label = imageName !== '' ? imageName : imageId;
+            image.refs.push(imageName);
+            images.set(imageId, image);
         }
     }
 
@@ -137,12 +153,13 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         result.output = `${result.output}\n${networkNotes.join('\n')}`.trim();
     }
 
-    for (const [id, label] of images) {
-        const present = await docker(['image', 'inspect', '--format', '{{len .RepoTags}}', id]);
+    for (const [id, { label, refs }] of images) {
+        const present = await docker(['image', 'inspect', '--format', '{{json .RepoTags}}', id]);
         if (!present.success) {
             result.imagesRemoved.push(label);
             continue;
         }
+        const tags = parseTags(present.output);
         const users = await docker(['ps', '-a', '--filter', `ancestor=${id}`, '--format', '{{.Names}}']);
         if (!users.success) {
             // Fail closed: an image whose users are unknown is never force-removed.
@@ -156,10 +173,17 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         }
         // Compose removes images by the tag in the compose file. The image a
         // container ran can be an older build that a pull has since untagged,
-        // so soft mode removes it by id, without -f, but only once it has no
-        // tag left: a tag still on it is a name the stack never used.
-        if (!force && Number.parseInt(present.output.trim(), 10) > 0) {
-            result.imagesKept.push({ image: label, reason: 'It still has another tag' });
+        // so it is removed by id, but only once it has no tag left: a tag still
+        // on it is a name the stack never used, and `rmi -f <id>` would delete
+        // that tag too. Soft mode's down already took the stack's tags off;
+        // force mode takes them off here, by tag, which only untags.
+        const stackRefs = new Set(refs.map(normalizeImageRef));
+        const own = force ? tags.filter((tag) => stackRefs.has(tag)) : [];
+        const others = tags.filter((tag) => !own.includes(tag));
+        if (others.length > 0) {
+            const untag = own.length > 0 ? await docker(['rmi', ...own]) : { success: true, output: '' };
+            const refused = untag.output.trim() !== '' ? untag.output.trim() : 'Docker refused to untag it';
+            result.imagesKept.push({ image: label, reason: untag.success ? `Other tags remain: ${others.join(', ')}` : refused });
             continue;
         }
         const rmi = await docker(force ? ['rmi', '-f', id] : ['rmi', id]);
@@ -169,6 +193,16 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     result.success = true;
     return result;
+}
+
+/** An image's tags from `{{json .RepoTags}}`, which prints `null` or `[]` for none. */
+function parseTags(output: string): string[] {
+    try {
+        const parsed: unknown = JSON.parse(output.trim());
+        return Array.isArray(parsed) ? parsed.filter((tag): tag is string => typeof tag === 'string') : [];
+    } catch {
+        return [];
+    }
 }
 
 /**

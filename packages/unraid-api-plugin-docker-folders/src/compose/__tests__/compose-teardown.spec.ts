@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { ComposeExecResult, ComposeRunOptions, ComposeRunner } from '../compose-runner.js';
-import { teardownComposeStack } from '../compose-teardown.js';
+import { normalizeImageRef, teardownComposeStack } from '../compose-teardown.js';
 
 const COMPOSE_ARGS = ['-p', 'shop', '-f', '/s/docker-compose.yml', '--env-file', '/s/.env'];
 
@@ -20,7 +20,11 @@ function fakeDocker() {
         rmiFails: new Set<string>(),
         ancestorFails: false,
         untagged: new Set<string>(),
-        tags: new Map<string, number>(),
+        /** image id -> its tags */
+        tags: new Map<string, string[]>([
+            ['sha-web', ['nginx:1']],
+            ['sha-db', ['postgres:16']],
+        ]),
         nameInspectFails: false,
         psFailsAfterDown: false,
         networks: [
@@ -41,12 +45,20 @@ function fakeDocker() {
             switch (args[0]) {
                 case 'compose':
                     if (state.downFails) return fail('container will not stop');
+                    // --rmi all untags each tag the stack's containers name; an image goes once no tag
+                    // is left. An image a pull untagged stays (compose removes the newer one).
+                    if (args.includes('--rmi')) {
+                        const refs = state.containers.map((c) => c.image);
+                        for (const id of [...state.images]) {
+                            if (state.consumers.has(id)) continue;
+                            const left = (state.tags.get(id) ?? []).filter((tag) => !refs.includes(tag));
+                            state.tags.set(id, left);
+                            if (left.length === 0 && !state.untagged.has(id)) state.images.delete(id);
+                        }
+                    }
                     if (!state.stuck) {
                         state.containers = [];
                         state.networks = state.networks.filter((n) => n.project !== 'shop');
-                    }
-                    if (args.includes('--rmi')) {
-                        for (const id of [...state.images]) if (!state.consumers.has(id) && !state.untagged.has(id)) state.images.delete(id);
                     }
                     return ok();
                 case 'ps': {
@@ -67,7 +79,7 @@ function fakeDocker() {
                     state.containers = [];
                     return ok();
                 case 'image':
-                    return state.images.has(args[4]) ? ok(String(state.tags.get(args[4]) ?? 0)) : fail('No such image');
+                    return state.images.has(args[4]) ? ok(JSON.stringify(state.tags.get(args[4]) ?? [])) : fail('No such image');
                 case 'network': {
                     if (args[1] === 'ls') {
                         if (state.networkLsFails) return fail('daemon not answering');
@@ -83,9 +95,12 @@ function fakeDocker() {
                     return fail('unexpected network command');
                 }
                 case 'rmi': {
-                    const id = args[args.length - 1];
-                    if (state.rmiFails.has(id)) return fail('conflict: image in use');
-                    state.images.delete(id);
+                    // By id: the image and all its tags go. By tag: only that tag goes (an untag).
+                    if (state.rmiFails.has(args[args.length - 1])) return fail('conflict: image in use');
+                    for (const ref of args.slice(1).filter((a) => a !== '-f')) {
+                        if (state.images.delete(ref)) state.tags.delete(ref);
+                        else for (const [id, tags] of state.tags) state.tags.set(id, tags.filter((tag) => tag !== ref));
+                    }
                     return ok();
                 }
             }
@@ -151,13 +166,13 @@ describe('teardownComposeStack', () => {
     });
 
     it('soft: keeps an image that still has another tag', async () => {
-        fake.state.untagged.add('sha-web');
-        fake.state.tags.set('sha-web', 1);
+        fake.state.tags.set('sha-web', ['nginx:1', 'nginx:latest']);
 
         const result = await teardownComposeStack(fake.runner, options(false));
 
         expect(fake.calls.some((c) => c.args[0] === 'rmi')).toBe(false);
-        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'It still has another tag' }]);
+        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'Other tags remain: nginx:latest' }]);
+        expect(fake.state.tags.get('sha-web')).toEqual(['nginx:latest']);
     });
 
     it('counts no container removed when it cannot tell which are left', async () => {
@@ -278,14 +293,64 @@ describe('teardownComposeStack', () => {
         expect(fake.calls.some((c) => c.args[0] === 'network')).toBe(false);
     });
 
+    it('force: only untags an image that carries another tag, and keeps it', async () => {
+        fake.state.tags.set('sha-web', ['nginx:1', 'nginx:latest']);
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.filter((c) => c.args[0] === 'rmi').map((c) => c.args)).toEqual([
+            ['rmi', 'nginx:1'],
+            ['rmi', '-f', 'sha-db'],
+        ]);
+        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'Other tags remain: nginx:latest' }]);
+        expect(result.imagesRemoved).toEqual(['postgres:16']);
+        expect([...fake.state.images]).toEqual(['sha-web']);
+        expect(fake.state.tags.get('sha-web')).toEqual(['nginx:latest']);
+    });
+
+    it('force: removes by id an image whose only tags are the stack\'s, however the services spell them', async () => {
+        fake.state.containers = [
+            { id: 'c1', name: 'shop-web-1', imageId: 'sha-web', image: 'nginx' },
+            { id: 'c2', name: 'shop-db-1', imageId: 'sha-web', image: 'docker.io/library/nginx:1' },
+        ];
+        fake.state.tags.set('sha-web', ['nginx:latest', 'nginx:1']);
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(fake.calls.filter((c) => c.args[0] === 'rmi').map((c) => c.args)).toEqual([['rmi', '-f', 'sha-web']]);
+        expect(result.imagesKept).toEqual([]);
+        expect(fake.state.images.has('sha-web')).toBe(false);
+    });
+
+    it('force: reports an untag Docker refused', async () => {
+        fake.state.tags.set('sha-web', ['nginx:1', 'nginx:latest']);
+        fake.state.rmiFails.add('nginx:1');
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.imagesKept).toEqual([{ image: 'nginx:1', reason: 'conflict: image in use' }]);
+        expect(fake.calls.some((c) => c.args.join(' ') === 'rmi -f sha-web')).toBe(false);
+    });
+
+    it('normalizeImageRef matches how Docker lists tags', () => {
+        expect(normalizeImageRef('nginx')).toBe('nginx:latest');
+        expect(normalizeImageRef('docker.io/library/nginx:1')).toBe('nginx:1');
+        expect(normalizeImageRef('docker.io/me/app')).toBe('me/app:latest');
+        expect(normalizeImageRef('reg:5000/app')).toBe('reg:5000/app:latest');
+        expect(normalizeImageRef('ghcr.io/library/app:2')).toBe('ghcr.io/library/app:2');
+        expect(normalizeImageRef('nginx@sha256:abc')).toBe('nginx@sha256:abc');
+    });
+
     it('force: keeps an image a container outside the stack uses and an image Docker refuses', async () => {
         fake.state.consumers.set('sha-web', ['other-web']);
+        fake.state.tags.set('sha-web', ['nginx:1', 'nginx:latest']);
         fake.state.rmiFails.add('sha-db');
 
         const result = await teardownComposeStack(fake.runner, options(true));
 
         expect(result.success).toBe(true);
-        expect(fake.calls.some((c) => c.args[0] === 'rmi' && c.args[2] === 'sha-web')).toBe(false);
+        expect(fake.calls.filter((c) => c.args[0] === 'rmi').map((c) => c.args)).toEqual([['rmi', '-f', 'sha-db']]);
         expect(result.imagesKept).toEqual([
             { image: 'nginx:1', reason: 'Used by other-web' },
             { image: 'postgres:16', reason: 'conflict: image in use' },

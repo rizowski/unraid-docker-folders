@@ -854,9 +854,12 @@ class ComposeManager
    * untagged, say) gets a plain `docker rmi <id>`.
    *
    * Force: `docker compose down -t 0` (kill) as a best effort, then
-   * `docker rm -f` on whatever still carries the project label, then
-   * `docker rmi -f` on each image the stack's containers used. An image that
-   * a container outside the stack still uses is kept, in either mode.
+   * `docker rm -f` on whatever still carries the project label, then, for
+   * each image the stack's containers used, the stack's own tags come off it
+   * (`docker rmi <tag>`, an untag) when it carries another tag too, and is
+   * kept; an image with no other tag gets `docker rmi -f <id>`. An image that
+   * a container outside the stack still uses is kept, in either mode, and so
+   * is one with a tag the stack never used.
    * Force also removes the networks that carry the project label, by id,
    * which a failed down leaves behind; a network Docker refuses is kept and
    * noted in the output. On a force success after a failed down, the output
@@ -887,7 +890,7 @@ class ComposeManager
 
     // Names and images are read before anything is removed.
     $names = [];
-    $images = []; // image id => display name
+    $images = []; // image id => ['label' => display name, 'refs' => image names the stack's containers used]
     if ($ids) {
       $inspect = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}'], $ids));
       if (!$inspect['success']) {
@@ -900,7 +903,8 @@ class ComposeManager
           continue;
         }
         $names[] = ltrim($parts[0], '/');
-        $images[$parts[1]] = $parts[2] !== '' ? $parts[2] : $parts[1];
+        $images[$parts[1]]['label'] = $parts[2] !== '' ? $parts[2] : $parts[1];
+        $images[$parts[1]]['refs'][] = $parts[2];
       }
     }
 
@@ -960,8 +964,9 @@ class ComposeManager
       $result['output'] = trim($result['output'] . "\n" . implode("\n", $this->removeProjectNetworks($projectName)));
     }
 
-    foreach ($images as $id => $label) {
-      $tags = $this->imageTagCount($id);
+    foreach ($images as $id => $image) {
+      $label = $image['label'];
+      $tags = $this->imageTags($id);
       if ($tags === null) {
         $result['images_removed'][] = $label;
         continue;
@@ -978,10 +983,17 @@ class ComposeManager
       }
       // Compose removes images by the tag in the compose file. The image a
       // container ran can be an older build that a pull has since untagged,
-      // so soft mode removes it by id, without -f, but only once it has no
-      // tag left: a tag still on it is a name the stack never used.
-      if (!$force && $tags > 0) {
-        $result['images_kept'][] = ['image' => $label, 'reason' => 'It still has another tag'];
+      // so it is removed by id, but only once it has no tag left: a tag still
+      // on it is a name the stack never used, and `rmi -f <id>` would delete
+      // that tag too. Soft mode's down already took the stack's tags off;
+      // force mode takes them off here, by tag, which only untags.
+      $own = $force ? array_values(array_intersect($tags, array_map([self::class, 'normalizeImageRef'], $image['refs']))) : [];
+      $others = array_values(array_diff($tags, $own));
+      if ($others) {
+        $untag = $own ? $this->dockerRun(array_merge(['rmi'], $own)) : ['success' => true];
+        $result['images_kept'][] = ['image' => $label, 'reason' => $untag['success']
+          ? 'Other tags remain: ' . implode(', ', $others)
+          : (trim($untag['output']) !== '' ? trim($untag['output']) : 'Docker refused to untag it')];
         continue;
       }
       $rmi = $this->dockerRun($force ? ['rmi', '-f', $id] : ['rmi', $id]);
@@ -1044,11 +1056,31 @@ class ComposeManager
     return $r['success'] ? self::splitLines($r['output']) : null;
   }
 
-  /** How many tags an image has. Null when it is not on disk. */
-  private function imageTagCount($imageId)
+  /** An image's tags, as `docker image inspect` lists them. Null when it is not on disk. */
+  private function imageTags($imageId)
   {
-    $r = $this->dockerRun(['image', 'inspect', '--format', '{{len .RepoTags}}', $imageId]);
-    return $r['success'] ? (int) trim($r['output']) : null;
+    $r = $this->dockerRun(['image', 'inspect', '--format', '{{json .RepoTags}}', $imageId]);
+    if (!$r['success']) {
+      return null;
+    }
+    $tags = json_decode(trim($r['output']), true);
+    return is_array($tags) ? array_values(array_filter($tags, 'is_string')) : [];
+  }
+
+  /**
+   * An image name as Docker lists it among an image's tags: Docker Hub's
+   * `docker.io/` and `library/` prefixes dropped, `:latest` added when the
+   * name has no tag. A digest reference is returned unchanged; it is not a tag.
+   */
+  public static function normalizeImageRef($ref)
+  {
+    $ref = (string) $ref;
+    if ($ref === '' || strpos($ref, '@') !== false) {
+      return $ref;
+    }
+    $ref = preg_replace('#^(?:index\.)?docker\.io/#', '', $ref);
+    $ref = preg_replace('#^library/(?=[^/]+$)#', '', $ref);
+    return strpos(basename($ref), ':') === false ? $ref . ':latest' : $ref;
   }
 
   /** Run `docker <args>` without a shell, with a 120 second limit. */

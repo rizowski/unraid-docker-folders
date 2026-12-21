@@ -288,7 +288,7 @@ export class DockerFoldersComposeRemoveInput {
 
     @Field(() => Boolean, {
         nullable: true,
-        description: 'With stopContainers: kill containers that do not stop and force-delete the images.',
+        description: 'With stopContainers: kill containers that do not stop and force-delete the images that have no other tag.',
     })
     @IsOptional()
     @IsBoolean()

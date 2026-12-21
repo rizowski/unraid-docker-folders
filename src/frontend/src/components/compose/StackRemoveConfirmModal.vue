@@ -53,7 +53,7 @@ const checkboxes: ConfirmCheckbox[] = [
   ...(canTearDown
     ? [
         { id: 'stop', label: 'Also stop and delete its containers and images', checked: true },
-        { id: 'force', label: 'Force: kill containers that do not stop and force-delete images' },
+        { id: 'force', label: 'Force: kill containers that do not stop and force-delete images that have no other tag' },
       ]
     : []),
   ...(ownFiles ? [{ id: 'files', label: 'Also delete the compose files Docker Folders keeps for this stack' }] : []),
@@ -66,7 +66,7 @@ function labelFor(values: Record<string, boolean>): string {
 
 const intro = `Remove "${props.project}" from Docker Folders? Its schedules and its folder are removed too.`;
 const message = canTearDown
-  ? `${intro} This stack still has containers. Stopping and deleting them also deletes the images its services use, except images other containers use. Volumes are kept. ` +
+  ? `${intro} This stack still has containers. Stopping and deleting them also deletes the images its services use, except images that other containers use or that have another tag. Volumes are kept. ` +
     'If you untick the first box, Remove is refused while the containers exist.'
   : `${intro} ${ownFiles ? 'Containers are not changed. Compose files are not changed unless you tick the box.' : 'Containers and compose files are not changed.'}` +
     (hasContainers
