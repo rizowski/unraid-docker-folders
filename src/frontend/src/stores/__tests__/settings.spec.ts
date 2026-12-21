@@ -475,26 +475,4 @@ describe('settings store – Tailscale WebUI routing', () => {
     expect(store.useTailscaleWebui).toBe(false);
     expect(store.webuiUrlOptions.tailscaleHost).toBeNull();
   });
-
-  it('persists useTailscaleWebui and nonTailscaleWebuiHost via settings API', async () => {
-    mockApiFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true }) } as Response);
-
-    const store = useSettingsStore();
-    await store.setUseTailscaleWebui(true);
-    await store.setUseTailscaleWebui(false);
-    await store.setNonTailscaleWebuiHost('lan');
-
-    expect(store.useTailscaleWebui).toBe(false);
-    expect(store.nonTailscaleWebuiHost).toBe('lan');
-
-    const parsePayload = (callIndex: number) => {
-      const [url, opts] = mockApiFetch.mock.calls[callIndex];
-      expect(String(url)).toContain('settings.php');
-      expect(opts?.method).toBe('POST');
-      return JSON.parse(String(opts?.body ?? '{}'));
-    };
-    expect(parsePayload(0)).toEqual({ key: 'use_tailscale_webui', value: '1' });
-    expect(parsePayload(1)).toEqual({ key: 'use_tailscale_webui', value: '0' });
-    expect(parsePayload(2)).toEqual({ key: 'non_tailscale_webui_host', value: 'lan' });
-  });
 });

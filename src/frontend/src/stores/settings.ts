@@ -382,26 +382,6 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  async function setUseTailscaleWebui(value: boolean) {
-    useTailscaleWebui.value = value;
-
-    try {
-      await useBackend().settings.set('use_tailscale_webui', value ? '1' : '0');
-    } catch (e) {
-      console.error('Error saving setting:', e);
-    }
-  }
-
-  async function setNonTailscaleWebuiHost(value: NonTailscaleWebuiHost) {
-    nonTailscaleWebuiHost.value = value;
-
-    try {
-      await useBackend().settings.set('non_tailscale_webui_host', value);
-    } catch (e) {
-      console.error('Error saving setting:', e);
-    }
-  }
-
   /** Render a unix timestamp in the server zone when it is known. */
   function formatServerTime(unixSeconds: number): string {
     return formatTimestamp(unixSeconds, serverTimezone.value);
@@ -461,7 +441,5 @@ export const useSettingsStore = defineStore('settings', () => {
     setBackupDestination,
     setDefaultRetentionCount,
     setReplaceDockerSection,
-    setUseTailscaleWebui,
-    setNonTailscaleWebuiHost,
   };
 });
