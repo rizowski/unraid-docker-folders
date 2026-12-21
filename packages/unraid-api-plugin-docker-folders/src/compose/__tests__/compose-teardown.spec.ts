@@ -23,6 +23,13 @@ function fakeDocker() {
         tags: new Map<string, number>(),
         nameInspectFails: false,
         psFailsAfterDown: false,
+        networks: [
+            { id: 'net-shop-default', project: 'shop' },
+            { id: 'net-shop-back', project: 'shop' },
+            { id: 'net-other', project: 'other' },
+        ],
+        networkLsFails: false,
+        networkRmFails: new Set<string>(),
     };
     const calls: { args: string[]; options?: ComposeRunOptions }[] = [];
     const ok = (stdout = ''): ComposeExecResult => ({ success: true, stdout, stderr: '', exitCode: 0, timedOut: false });
@@ -34,7 +41,10 @@ function fakeDocker() {
             switch (args[0]) {
                 case 'compose':
                     if (state.downFails) return fail('container will not stop');
-                    if (!state.stuck) state.containers = [];
+                    if (!state.stuck) {
+                        state.containers = [];
+                        state.networks = state.networks.filter((n) => n.project !== 'shop');
+                    }
                     if (args.includes('--rmi')) {
                         for (const id of [...state.images]) if (!state.consumers.has(id) && !state.untagged.has(id)) state.images.delete(id);
                     }
@@ -58,6 +68,20 @@ function fakeDocker() {
                     return ok();
                 case 'image':
                     return state.images.has(args[4]) ? ok(String(state.tags.get(args[4]) ?? 0)) : fail('No such image');
+                case 'network': {
+                    if (args[1] === 'ls') {
+                        if (state.networkLsFails) return fail('daemon not answering');
+                        const label = args.find((a) => a.startsWith('label=com.docker.compose.project='));
+                        const project = label?.split('=')[2];
+                        return ok(state.networks.filter((n) => n.project === project).map((n) => n.id).join('\n'));
+                    }
+                    if (args[1] === 'rm') {
+                        if (state.networkRmFails.has(args[2])) return fail(`error: network ${args[2]} has active endpoints`);
+                        state.networks = state.networks.filter((n) => n.id !== args[2]);
+                        return ok();
+                    }
+                    return fail('unexpected network command');
+                }
                 case 'rmi': {
                     const id = args[args.length - 1];
                     if (state.rmiFails.has(id)) return fail('conflict: image in use');
@@ -194,6 +218,64 @@ describe('teardownComposeStack', () => {
 
         expect(result.success).toBe(true);
         expect(fake.calls.some((c) => c.args[0] === 'rm')).toBe(true);
+    });
+
+    it('force fallback: removes the project networks by id, after the containers, by label only', async () => {
+        fake.state.downFails = true; // a broken compose file: down removes nothing, networks included
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        const rm = fake.calls.findIndex((c) => c.args[0] === 'rm');
+        const netRm = fake.calls.flatMap((c, i) => (c.args[0] === 'network' && c.args[1] === 'rm' ? [i] : []));
+        expect(netRm.map((i) => fake.calls[i].args)).toEqual([
+            ['network', 'rm', 'net-shop-default'],
+            ['network', 'rm', 'net-shop-back'],
+        ]);
+        expect(Math.min(...netRm)).toBeGreaterThan(rm);
+        expect(fake.state.networks).toEqual([{ id: 'net-other', project: 'other' }]);
+        for (const { args } of fake.calls.filter((c) => c.args[0] === 'network' && c.args[1] !== 'rm')) {
+            expect(args).toEqual(['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=shop']);
+        }
+    });
+
+    it('force fallback: a network still in use is a note in the output, not a failure', async () => {
+        fake.state.downFails = true;
+        fake.state.networkRmFails.add('net-shop-back');
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(result.error).toBeNull();
+        expect(fake.calls.some((c) => c.args.join(' ') === 'network rm net-shop-default')).toBe(true);
+        expect(result.output).toContain('Network net-shop-back was kept: error: network net-shop-back has active endpoints');
+        expect(result.imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+    });
+
+    it('force fallback: still succeeds when it cannot list networks', async () => {
+        fake.state.downFails = true;
+        fake.state.networkLsFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(fake.calls.some((c) => c.args[0] === 'network' && c.args[1] === 'rm')).toBe(false);
+    });
+
+    it('force fallback: a success labels the failed down instead of leading with its error', async () => {
+        fake.state.downFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.success).toBe(true);
+        expect(result.output.startsWith('Note: docker compose down failed, so force removal took the stack down directly.')).toBe(true);
+        expect(result.output).toContain('docker compose down said:\ncontainer will not stop');
+    });
+
+    it('soft: runs no network command', async () => {
+        await teardownComposeStack(fake.runner, options(false));
+
+        expect(fake.calls.some((c) => c.args[0] === 'network')).toBe(false);
     });
 
     it('force: keeps an image a container outside the stack uses and an image Docker refuses', async () => {

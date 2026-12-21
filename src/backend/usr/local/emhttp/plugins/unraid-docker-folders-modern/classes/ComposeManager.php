@@ -52,6 +52,9 @@ class ComposeManager
    */
   const STACK_COMMAND_TIMEOUT = 600;
 
+  /** First line of a force teardown's output when `docker compose down` failed. The plugin port uses the same text. */
+  const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, so force removal took the stack down directly.';
+
   // The answer of "docker compose version", or null before the first ask.
   // See isComposeAvailable().
   private $composeAvailable = null;
@@ -852,6 +855,10 @@ class ComposeManager
    * `docker rm -f` on whatever still carries the project label, then
    * `docker rmi -f` on each image the stack's containers used. An image that
    * a container outside the stack still uses is kept, in either mode.
+   * Force also removes the networks that carry the project label, by id,
+   * which a failed down leaves behind; a network Docker refuses is kept and
+   * noted in the output. On a force success after a failed down, the output
+   * starts with a note saying so, then the down's own text.
    *
    * @param string $projectName
    * @param bool $force
@@ -901,12 +908,15 @@ class ComposeManager
     }
     $cmd .= $force ? ' down -t 0 --remove-orphans 2>&1' : ' down --rmi all --remove-orphans 2>&1';
     $down = $this->execCommand($cmd, self::STACK_COMMAND_TIMEOUT);
-    $result['output'] = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
+    $downOutput = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
+    $result['output'] = $downOutput;
 
     $left = $this->projectContainerIds($projectName);
+    $rmOutput = '';
     if ($force && $left) {
       $rm = $this->dockerRun(array_merge(['rm', '-f'], $left));
-      $result['output'] = trim($result['output'] . "\n" . $rm['output']);
+      $rmOutput = trim($rm['output']);
+      $result['output'] = trim($result['output'] . "\n" . $rmOutput);
       $left = $this->projectContainerIds($projectName);
     }
 
@@ -938,6 +948,19 @@ class ComposeManager
     // A failed run leaves the images alone: the containers may still need them.
     if ($result['error'] !== null) {
       return $result;
+    }
+
+    if ($force) {
+      // A failed down leads with its own error, which reads as the result of
+      // a run that went on to succeed, so it is labelled as a note.
+      if (!$down['success']) {
+        $result['output'] = trim(self::TEARDOWN_DOWN_FAILED_NOTE . "\ndocker compose down said:\n"
+          . ($downOutput !== '' ? $downOutput : 'no output') . "\n" . $rmOutput);
+      }
+      $networkNotes = $this->removeProjectNetworks($projectName);
+      if ($networkNotes) {
+        $result['output'] = trim($result['output'] . "\n" . implode("\n", $networkNotes));
+      }
     }
 
     foreach ($images as $id => $label) {
@@ -974,6 +997,31 @@ class ComposeManager
 
     $result['success'] = true;
     return $result;
+  }
+
+  /**
+   * Remove the networks that carry the project label, one id at a time, once
+   * the stack's containers are gone. `docker compose down` does this itself,
+   * so this only finds work when down failed (a broken compose file, say) or
+   * left containers behind. Never removes by any other filter. A network
+   * Docker refuses, such as one a container outside the stack joined, is kept.
+   *
+   * @return string[] One note per network that was kept
+   */
+  private function removeProjectNetworks($projectName)
+  {
+    $list = $this->dockerRun(['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=' . $projectName]);
+    if (!$list['success']) {
+      return ['Could not list the stack\'s networks: ' . trim($list['output'])];
+    }
+    $notes = [];
+    foreach (array_filter(preg_split('/\R/', trim($list['output']))) as $id) {
+      $rm = $this->dockerRun(['network', 'rm', $id]);
+      if (!$rm['success']) {
+        $notes[] = 'Network ' . $id . ' was kept: ' . (trim($rm['output']) !== '' ? trim($rm['output']) : 'Docker refused to remove it');
+      }
+    }
+    return $notes;
   }
 
   /** Ids of every container, running or not, that carries the project label. Null when Docker does not answer. */

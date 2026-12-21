@@ -873,7 +873,11 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   (`stop_containers` alone) runs `docker compose down --rmi all --remove-orphans`
   with the stack's usual `-p`/`-f`/`--env-file`/cwd and the normal stop timeout.
   `force` (only with `stop_containers`) runs `down -t 0`, `docker rm -f` by the
-  project label, then `docker rmi -f` for each image the stack's containers used.
+  project label, then `docker rmi -f` for each image the stack's containers used,
+  then `docker network rm` by id for each network that carries the project label
+  (a failed down leaves them). A network Docker refuses is kept and noted in
+  `output`, not a failure. When down failed, a successful force run's `output`
+  starts with a note saying so instead of with the down's error.
   Soft then runs a plain `docker rmi <id>` on any image the containers ran that is
   still on disk with no tag left (a pull may have untagged it, so compose's by-tag
   removal missed it); one that still has another tag is kept. Volumes are always kept. An image a container outside the stack uses is

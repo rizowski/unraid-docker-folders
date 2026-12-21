@@ -7,6 +7,9 @@ import type { ComposeRunner } from './compose-runner.js';
  * Volumes are never touched. No shell runs: every command is an argv array.
  */
 
+/** First line of a force teardown's output when `docker compose down` failed. Same text as the PHP side. */
+export const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, so force removal took the stack down directly.';
+
 export interface TeardownImageKept {
     image: string;
     reason: string;
@@ -86,12 +89,15 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     const downArgs = force ? ['down', '-t', '0', '--remove-orphans'] : ['down', '--rmi', 'all', '--remove-orphans'];
     const down = await runner.exec(['compose', ...composeArgs, ...downArgs], { cwd, timeoutMs });
-    result.output = `${down.stdout}\n${down.stderr}`.trim();
+    const downOutput = `${down.stdout}\n${down.stderr}`.trim();
+    result.output = downOutput;
 
     let left = await projectIds();
+    let rmOutput = '';
     if (force && left !== null && left.length > 0) {
         const removed = await docker(['rm', '-f', ...left]);
-        result.output = `${result.output}\n${removed.output}`.trim();
+        rmOutput = removed.output.trim();
+        result.output = `${result.output}\n${rmOutput}`.trim();
         left = await projectIds();
     }
 
@@ -120,6 +126,29 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
 
     // A failed run leaves the images alone: the containers may still need them.
     if (result.error !== null) return result;
+
+    if (force) {
+        // A failed down leads with its own error, which reads as the result of
+        // a run that went on to succeed, so it is labelled as a note.
+        if (!down.success) {
+            result.output = `${TEARDOWN_DOWN_FAILED_NOTE}\ndocker compose down said:\n${downOutput !== '' ? downOutput : 'no output'}\n${rmOutput}`.trim();
+        }
+        // `docker compose down` removes the project's networks itself, so this
+        // only finds work when down failed or left containers behind. By the
+        // project label only, one id at a time; a network Docker refuses (one
+        // a container outside the stack joined, say) is kept and noted.
+        const networkNotes: string[] = [];
+        const listed = await docker(['network', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
+        if (!listed.success) {
+            networkNotes.push(`Could not list the stack's networks: ${listed.output.trim()}`);
+        } else {
+            for (const id of lines(listed.output)) {
+                const rm = await docker(['network', 'rm', id]);
+                if (!rm.success) networkNotes.push(`Network ${id} was kept: ${rm.output.trim() !== '' ? rm.output.trim() : 'Docker refused to remove it'}`);
+            }
+        }
+        if (networkNotes.length > 0) result.output = `${result.output}\n${networkNotes.join('\n')}`.trim();
+    }
 
     for (const [id, label] of images) {
         const present = await docker(['image', 'inspect', '--format', '{{len .RepoTags}}', id]);

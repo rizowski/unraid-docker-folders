@@ -23,12 +23,13 @@ final class ComposeStackTeardownTest extends TestCase
     private const FAKE_DOCKER = <<<'SH'
 #!/bin/sh
 # State lives in $FAKE_DOCKER_DIR. containers: "id name imageId imageName" per line.
+# networks: "id project" per line.
 D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/log"
 case "$1" in
   compose)
     if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; exit 1; fi
-    [ -f "$D/stuck" ] || : > "$D/containers"
+    [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
     case "$*" in
       *--rmi*) : > "$D/images.new"; for i in $(cat "$D/images"); do { [ -f "$D/consumers_$i" ] || [ -f "$D/untagged_$i" ]; } && echo "$i" >> "$D/images.new"; done; mv "$D/images.new" "$D/images" ;;
     esac
@@ -52,6 +53,13 @@ case "$1" in
     : > "$D/containers"; exit 0 ;;
   image)
     grep -qx "$5" "$D/images" || exit 1; cat "$D/tags_$5" 2>/dev/null || echo 0; exit 0 ;;
+  network)
+    case "$2" in
+      ls) [ -f "$D/network_ls_fails" ] && { echo "daemon not answering" >&2; exit 1; }; p=$(echo "$*" | sed 's/.*label=com.docker.compose.project=\([^ ]*\).*/\1/'); awk -v p="$p" '$2==p {print $1}' "$D/networks"; exit 0 ;;
+      rm) if [ -f "$D/network_rm_fails_$3" ]; then echo "error: network $3 has active endpoints" >&2; exit 1; fi
+          awk -v id="$3" '$1!=id' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; exit 0 ;;
+    esac
+    exit 1 ;;
   rmi)
     for img; do :; done
     if [ -f "$D/rmi_fails_$img" ]; then echo "conflict: image in use" >&2; exit 1; fi
@@ -101,6 +109,7 @@ SH;
         ]);
         file_put_contents($this->root . '/containers', "c1 shop-web-1 sha-web nginx:1\nc2 shop-db-1 sha-db postgres:16\n");
         file_put_contents($this->root . '/images', "sha-web\nsha-db\n");
+        file_put_contents($this->root . '/networks', "net-shop-default shop\nnet-shop-back shop\nnet-other other\n");
         file_put_contents($this->root . '/log', '');
     }
 
@@ -264,6 +273,75 @@ SH;
 
         $this->assertTrue($result['success']);
         $this->assertContains('rm -f c1 c2', $this->log());
+    }
+
+    #[Test]
+    public function forceFallbackRemovesTheProjectsNetworksByIdAfterTheContainers(): void
+    {
+        $this->flag('down_fails'); // a broken compose file: down removes nothing, networks included
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $log = $this->log();
+        $rm = array_search('rm -f c1 c2', $log, true);
+        $this->assertIsInt($rm);
+        $netRm = array_keys(array_filter($log, fn ($l) => str_starts_with($l, 'network rm')));
+        $this->assertSame(['network rm net-shop-default', 'network rm net-shop-back'], array_values(array_map(fn ($i) => $log[$i], $netRm)));
+        $this->assertGreaterThan($rm, min($netRm));
+        $this->assertSame("net-other other\n", file_get_contents($this->root . '/networks'));
+        foreach ($log as $line) {
+            if (str_starts_with($line, 'network ') && !str_starts_with($line, 'network rm ')) {
+                $this->assertSame('network ls -q --filter label=com.docker.compose.project=shop', $line);
+            }
+        }
+    }
+
+    #[Test]
+    public function forceFallbackTreatsANetworkStillInUseAsANoteNotAFailure(): void
+    {
+        $this->flag('down_fails');
+        $this->flag('network_rm_fails_net-shop-back');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertNull($result['error']);
+        $this->assertContains('network rm net-shop-default', $this->log());
+        $this->assertStringContainsString('Network net-shop-back was kept: error: network net-shop-back has active endpoints', $result['output']);
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+    }
+
+    #[Test]
+    public function forceFallbackStillSucceedsWhenItCannotListNetworks(): void
+    {
+        $this->flag('down_fails');
+        $this->flag('network_ls_fails');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'network rm'))));
+    }
+
+    #[Test]
+    public function forceFallbackSuccessLabelsTheFailedDownInsteadOfLeadingWithItsError(): void
+    {
+        $this->flag('down_fails');
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertTrue($result['success']);
+        $this->assertStringStartsWith('Note: docker compose down failed, so force removal took the stack down directly.', $result['output']);
+        $this->assertStringContainsString("docker compose down said:\ncontainer will not stop", $result['output']);
+    }
+
+    #[Test]
+    public function softTeardownRunsNoNetworkCommand(): void
+    {
+        $this->manager->teardownStack('shop', false);
+
+        $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'network'))));
     }
 
     #[Test]
