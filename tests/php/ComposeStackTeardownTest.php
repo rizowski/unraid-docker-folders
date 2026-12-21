@@ -415,6 +415,9 @@ SH;
         $this->assertSame('reg:5000/app:latest', ComposeManager::normalizeImageRef('reg:5000/app'));
         $this->assertSame('ghcr.io/library/app:2', ComposeManager::normalizeImageRef('ghcr.io/library/app:2'));
         $this->assertSame('nginx@sha256:abc', ComposeManager::normalizeImageRef('nginx@sha256:abc'));
+        $this->assertSame('nginx:1.25', ComposeManager::normalizeImageRef('nginx:1.25@sha256:abc'));
+        $this->assertSame('reg:5000/app@sha256:abc', ComposeManager::normalizeImageRef('reg:5000/app@sha256:abc'));
+        $this->assertSame('me/app:3', ComposeManager::normalizeImageRef('registry-1.docker.io/me/app:3'));
     }
 
     #[Test]

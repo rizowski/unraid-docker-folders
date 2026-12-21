@@ -340,6 +340,9 @@ describe('teardownComposeStack', () => {
         expect(normalizeImageRef('reg:5000/app')).toBe('reg:5000/app:latest');
         expect(normalizeImageRef('ghcr.io/library/app:2')).toBe('ghcr.io/library/app:2');
         expect(normalizeImageRef('nginx@sha256:abc')).toBe('nginx@sha256:abc');
+        expect(normalizeImageRef('nginx:1.25@sha256:abc')).toBe('nginx:1.25');
+        expect(normalizeImageRef('reg:5000/app@sha256:abc')).toBe('reg:5000/app@sha256:abc');
+        expect(normalizeImageRef('registry-1.docker.io/me/app:3')).toBe('me/app:3');
     });
 
     it('force: keeps an image a container outside the stack uses and an image Docker refuses', async () => {

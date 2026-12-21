@@ -37,13 +37,18 @@ export interface TeardownOptions {
 /**
  * An image name as Docker lists it among an image's tags: Docker Hub's
  * `docker.io/` and `library/` prefixes dropped, `:latest` added when the name
- * has no tag. A digest reference is returned unchanged; it is not a tag.
+ * has no tag. `name:tag@digest` gives its `name:tag`. A reference by digest
+ * alone is returned unchanged; it names no tag.
  * Same rules as `ComposeManager::normalizeImageRef`.
  */
 export function normalizeImageRef(ref: string): string {
-    if (ref === '' || ref.includes('@')) return ref;
-    const name = ref.replace(/^(?:index\.)?docker\.io\//, '').replace(/^library\/(?=[^/]+$)/, '');
-    return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
+    const hasTag = (name: string) => name.slice(name.lastIndexOf('/') + 1).includes(':');
+    const at = ref.indexOf('@');
+    if (at !== -1 && !hasTag(ref.slice(0, at))) return ref;
+    const named = at === -1 ? ref : ref.slice(0, at);
+    if (named === '') return named;
+    const name = named.replace(/^(?:index\.|registry-1\.)?docker\.io\//, '').replace(/^library\/(?=[^/]+$)/, '');
+    return hasTag(name) ? name : `${name}:latest`;
 }
 
 /** The non-empty lines of a command's output. */

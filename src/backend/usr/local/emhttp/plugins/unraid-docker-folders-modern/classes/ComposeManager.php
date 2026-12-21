@@ -1070,15 +1070,23 @@ class ComposeManager
   /**
    * An image name as Docker lists it among an image's tags: Docker Hub's
    * `docker.io/` and `library/` prefixes dropped, `:latest` added when the
-   * name has no tag. A digest reference is returned unchanged; it is not a tag.
+   * name has no tag. `name:tag@digest` gives its `name:tag`. A reference by
+   * digest alone is returned unchanged; it names no tag.
    */
   public static function normalizeImageRef($ref)
   {
     $ref = (string) $ref;
-    if ($ref === '' || strpos($ref, '@') !== false) {
+    $at = strpos($ref, '@');
+    if ($at !== false) {
+      if (strpos(basename(substr($ref, 0, $at)), ':') === false) {
+        return $ref;
+      }
+      $ref = substr($ref, 0, $at);
+    }
+    if ($ref === '') {
       return $ref;
     }
-    $ref = preg_replace('#^(?:index\.)?docker\.io/#', '', $ref);
+    $ref = preg_replace('#^(?:index\.|registry-1\.)?docker\.io/#', '', $ref);
     $ref = preg_replace('#^library/(?=[^/]+$)#', '', $ref);
     return strpos(basename($ref), ':') === false ? $ref . ':latest' : $ref;
   }
