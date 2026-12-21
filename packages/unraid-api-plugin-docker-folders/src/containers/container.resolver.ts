@@ -52,12 +52,13 @@ export class ContainerResolver {
     @UsePermissions({ action: AuthAction.DELETE_ANY, resource: Resource.DOCKER })
     @Mutation(() => Boolean, {
         description:
-            'Remove a stopped container and its folder membership, and optionally its image.',
+            'Remove a stopped container and its folder membership, and optionally its image. Its schedules are switched off, or deleted with deleteSchedules.',
     })
     public removeDockerContainer(
         @Args('id') id: string,
-        @Args('removeImage', { type: () => Boolean, nullable: true }) removeImage?: boolean
+        @Args('removeImage', { type: () => Boolean, nullable: true }) removeImage?: boolean,
+        @Args('deleteSchedules', { type: () => Boolean, nullable: true }) deleteSchedules?: boolean
     ): Promise<boolean> {
-        return this.containers.remove(id, removeImage === true);
+        return this.containers.remove(id, removeImage === true, deleteSchedules === true);
     }
 }

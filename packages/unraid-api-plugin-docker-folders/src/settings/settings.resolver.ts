@@ -28,9 +28,9 @@ export class SettingsResolver {
     @UsePermissions({ action: AuthAction.READ_ANY, resource: Resource.DOCKER })
     @Query(() => [DockerFoldersSetting], {
         description:
-            'Every stored plugin setting, plus the read-only server_timezone entry.',
+            'Every stored plugin setting, plus synthetic read-only host entries (timezone, Tailscale, LAN IP).',
     })
-    public dockerFoldersSettings(): DockerFoldersSetting[] {
+    public async dockerFoldersSettings(): Promise<DockerFoldersSetting[]> {
         return this.settingsService.getAll();
     }
 

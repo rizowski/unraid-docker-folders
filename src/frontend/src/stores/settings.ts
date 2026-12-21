@@ -3,9 +3,14 @@
  */
 
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useBackend } from '@/backends';
 import { SORT_MODE_OPTIONS, type SortMode } from '@/types/folder';
+import {
+  parseNonTailscaleWebuiHost,
+  type NonTailscaleWebuiHost,
+  type WebuiUrlOptions,
+} from '@/utils/containerDisplay';
 import { formatTimestamp } from '@/utils/format';
 import { parseMemoryPercentBasis, type MemoryPercentBasis } from '@/utils/memoryPercent';
 
@@ -36,6 +41,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const enableSecurityAdvisor = ref(true);
   /** Whether each destructive stack action asks first. Both default on. */
   const confirmStackActions = ref<Record<DestructiveStackAction, boolean>>({ down: true, recompose: true });
+  /** Turn a schedule back on when its missing container returns. Off by default. Set on the settings page. */
+  const schedulesReenableOnReturn = ref(false);
   const logRefreshInterval = ref(10);
   /** Seconds between live stats pushes when the backend streams them (GraphQL mode). */
   const statsRefreshInterval = ref(DEFAULT_STATS_REFRESH_INTERVAL);
@@ -50,7 +57,25 @@ export const useSettingsStore = defineStore('settings', () => {
   const defaultRetentionCount = ref(7);
   /** Read-only: the timezone the backend PHP process is actually running in. */
   const serverTimezone = ref<string | null>(null);
+  /** Prefer each container's Tailscale Serve/Funnel URL when available. Default off. */
+  const useTailscaleWebui = ref(false);
+  /** Host substituted for `[IP]` on non-Serve containers. Default auto (browser hostname). */
+  const nonTailscaleWebuiHost = ref<NonTailscaleWebuiHost>('auto');
+  /** Read-only host network facts auto-detected by the backend. */
+  const tailscaleEnabled = ref(false);
+  const tailscaleHostFqdn = ref<string | null>(null);
+  const tailscaleHostIp = ref<string | null>(null);
+  const tailscaleMagicDns = ref<string | null>(null);
+  const serverLanIp = ref<string | null>(null);
   const loaded = ref(false);
+
+  const webuiUrlOptions = computed<WebuiUrlOptions>(() => ({
+    useTailscaleWebui: useTailscaleWebui.value,
+    nonTailscaleHost: nonTailscaleWebuiHost.value,
+    // Prefer MagicDNS FQDN, falling back to Tailscale IPv4, only while host Tailscale is active.
+    tailscaleHost: tailscaleEnabled.value ? (tailscaleHostFqdn.value || tailscaleHostIp.value || null) : null,
+    lanIp: serverLanIp.value,
+  }));
 
   async function fetchSettings() {
     try {
@@ -93,6 +118,9 @@ export const useSettingsStore = defineStore('settings', () => {
       for (const [action, key] of Object.entries(CONFIRM_SETTING_KEYS) as [DestructiveStackAction, string][]) {
         if (key in settings) confirmStackActions.value[action] = settings[key] !== '0';
       }
+      if ('schedules_reenable_on_return' in settings) {
+        schedulesReenableOnReturn.value = settings.schedules_reenable_on_return === '1';
+      }
       if ('log_refresh_interval' in settings) {
         const parsed = parseInt(settings.log_refresh_interval, 10);
         logRefreshInterval.value = Number.isNaN(parsed) ? 10 : parsed;
@@ -129,6 +157,27 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       if ('server_timezone' in settings) {
         serverTimezone.value = settings.server_timezone || null;
+      }
+      if ('use_tailscale_webui' in settings) {
+        useTailscaleWebui.value = settings.use_tailscale_webui === '1';
+      }
+      if ('non_tailscale_webui_host' in settings) {
+        nonTailscaleWebuiHost.value = parseNonTailscaleWebuiHost(settings.non_tailscale_webui_host);
+      }
+      if ('tailscale_enabled' in settings) {
+        tailscaleEnabled.value = settings.tailscale_enabled === '1';
+      }
+      if ('tailscale_host_fqdn' in settings) {
+        tailscaleHostFqdn.value = settings.tailscale_host_fqdn || null;
+      }
+      if ('tailscale_host_ip' in settings) {
+        tailscaleHostIp.value = settings.tailscale_host_ip || null;
+      }
+      if ('tailscale_magicdns' in settings) {
+        tailscaleMagicDns.value = settings.tailscale_magicdns || null;
+      }
+      if ('server_lan_ip' in settings) {
+        serverLanIp.value = settings.server_lan_ip || null;
       }
 
       loaded.value = true;
@@ -352,6 +401,7 @@ export const useSettingsStore = defineStore('settings', () => {
     enableSecurityAdvisor,
     confirmStackActions,
     setConfirmStackAction,
+    schedulesReenableOnReturn,
     logRefreshInterval,
     statsRefreshInterval,
     enableUpdateChecks,
@@ -364,6 +414,14 @@ export const useSettingsStore = defineStore('settings', () => {
     defaultRetentionCount,
     serverTimezone,
     formatServerTime,
+    useTailscaleWebui,
+    nonTailscaleWebuiHost,
+    tailscaleEnabled,
+    tailscaleHostFqdn,
+    tailscaleHostIp,
+    tailscaleMagicDns,
+    serverLanIp,
+    webuiUrlOptions,
     loaded,
     fetchSettings,
     setDistinguishHealthy,

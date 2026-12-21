@@ -365,3 +365,114 @@ describe('settings store – confirmStackActions', () => {
     expect(store.confirmStackActions.down).toBe(true);
   });
 });
+
+describe('settings store – schedulesReenableOnReturn', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mockApiFetch.mockReset();
+  });
+
+  it('is off by default', () => {
+    expect(useSettingsStore().schedulesReenableOnReturn).toBe(false);
+  });
+
+  it('fetchSettings reads schedules_reenable_on_return', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ settings: { schedules_reenable_on_return: '1' } }),
+    } as Response);
+    const store = useSettingsStore();
+    await store.fetchSettings();
+    expect(store.schedulesReenableOnReturn).toBe(true);
+  });
+});
+
+describe('settings store – Tailscale WebUI routing', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mockApiFetch.mockReset();
+  });
+
+  it('defaults useTailscaleWebui to false and nonTailscaleWebuiHost to auto', () => {
+    const store = useSettingsStore();
+    expect(store.useTailscaleWebui).toBe(false);
+    expect(store.nonTailscaleWebuiHost).toBe('auto');
+    expect(store.tailscaleEnabled).toBe(false);
+    expect(store.webuiUrlOptions).toEqual({
+      useTailscaleWebui: false,
+      nonTailscaleHost: 'auto',
+      tailscaleHost: null,
+      lanIp: null,
+    });
+  });
+
+  it('hydrates persisted and synthetic Tailscale keys and prefers MagicDNS FQDN over IPv4', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        settings: {
+          use_tailscale_webui: '1',
+          non_tailscale_webui_host: 'tailscale',
+          tailscale_enabled: '1',
+          tailscale_host_fqdn: 'tower.tailnet.ts.net',
+          tailscale_host_ip: '100.64.0.10',
+          tailscale_magicdns: 'tailnet.ts.net',
+          server_lan_ip: '192.168.1.10',
+        },
+      }),
+    } as Response);
+
+    const store = useSettingsStore();
+    await store.fetchSettings();
+
+    expect(store.useTailscaleWebui).toBe(true);
+    expect(store.nonTailscaleWebuiHost).toBe('tailscale');
+    expect(store.tailscaleEnabled).toBe(true);
+    expect(store.tailscaleMagicDns).toBe('tailnet.ts.net');
+    expect(store.webuiUrlOptions).toEqual({
+      useTailscaleWebui: true,
+      nonTailscaleHost: 'tailscale',
+      tailscaleHost: 'tower.tailnet.ts.net',
+      lanIp: '192.168.1.10',
+    });
+  });
+
+  it('falls back to Tailscale IPv4 when FQDN is empty, and clears tailscaleHost when host Tailscale is disabled', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        settings: {
+          tailscale_enabled: '1',
+          tailscale_host_fqdn: '',
+          tailscale_host_ip: '100.64.0.10',
+          non_tailscale_webui_host: 'invalid-mode',
+          server_lan_ip: '',
+        },
+      }),
+    } as Response);
+
+    const store = useSettingsStore();
+    await store.fetchSettings();
+
+    expect(store.webuiUrlOptions.tailscaleHost).toBe('100.64.0.10');
+    expect(store.nonTailscaleWebuiHost).toBe('auto');
+    expect(store.webuiUrlOptions.lanIp).toBeNull();
+
+    // Turning tailscale_enabled off gates tailscaleHost to null
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        settings: {
+          use_tailscale_webui: '0',
+          tailscale_enabled: '0',
+          tailscale_host_fqdn: 'stale.ts.net',
+          tailscale_host_ip: '100.64.0.10',
+        },
+      }),
+    } as Response);
+    await store.fetchSettings();
+
+    expect(store.useTailscaleWebui).toBe(false);
+    expect(store.webuiUrlOptions.tailscaleHost).toBeNull();
+  });
+});
