@@ -5,11 +5,15 @@ import {
   containerStatus,
   containerEditUrl,
   containerExitCode,
+  containerWebuiDisabledTitle,
   containerWebuiUrl,
   isAliveContainer,
   isCrashedContainer,
   isShownWhenHidingStopped,
   openContainerTerminal,
+  parseNonTailscaleWebuiHost,
+  resolveLocalWebuiUrl,
+  resolveTailscaleWebuiUrl,
 } from '../containerDisplay';
 
 describe('containerStatus', () => {
@@ -162,6 +166,285 @@ describe('containerWebuiUrl', () => {
 
   it('returns null without a WebUI template', () => {
     expect(containerWebuiUrl({ webui: null, ports: [] })).toBeNull();
+  });
+
+  it('resolves Tailscale Serve/Funnel URLs when useTailscaleWebui is enabled', () => {
+    const serveContainer = {
+      webui: 'http://[IP]:[PORT:3000]/dash',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 3000, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/dash' },
+      tailscale: { dnsName: 'grafana.tailnet.ts.net.', magicDnsEnabled: true, online: true },
+    };
+
+    expect(resolveTailscaleWebuiUrl(serveContainer)).toBe('https://grafana.tailnet.ts.net/dash');
+    expect(containerWebuiUrl(serveContainer, { useTailscaleWebui: true })).toBe(
+      'https://grafana.tailnet.ts.net/dash',
+    );
+    expect(containerWebuiUrl(serveContainer, { useTailscaleWebui: false })).toBe(
+      `http://${window.location.hostname}:3000/dash`,
+    );
+  });
+
+  it('keeps the normal WebUI as the primary link while the Tailscale node is offline', () => {
+    const base = {
+      webui: 'http://[IP]:[PORT:3000]/dash',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 3000, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/dash' },
+    };
+    const opts = { useTailscaleWebui: true };
+    const offline = { ...base, tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: false } };
+    expect(containerWebuiUrl(offline, opts)).toBe(`http://${window.location.hostname}:3000/dash`);
+    // The Tailscale URL itself is still resolvable for the menu item.
+    expect(resolveTailscaleWebuiUrl(offline)).toBe('https://grafana.tailnet.ts.net/dash');
+    // Unknown status (null) still counts as usable.
+    const unknown = { ...base, tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: null } };
+    expect(containerWebuiUrl(unknown, opts)).toBe('https://grafana.tailnet.ts.net/dash');
+  });
+
+  it('rejects Tailscale DNS names that are not hostnames', () => {
+    for (const dnsName of ['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net']) {
+      expect(
+        resolveTailscaleWebuiUrl({
+          webui: 'http://[IP]:80/',
+          ports: [],
+          labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+          tailscale: { dnsName, magicDnsEnabled: true, online: true },
+        }),
+      ).toBeNull();
+    }
+    // Valid MagicDNS names: trailing dot, punycode, leading digits.
+    for (const [dnsName, host] of [
+      ['plex.tail1234.ts.net.', 'plex.tail1234.ts.net'],
+      ['xn--bcher-kva.tail1234.ts.net', 'xn--bcher-kva.tail1234.ts.net'],
+      ['1password.tail-scale.ts.net', '1password.tail-scale.ts.net'],
+    ]) {
+      expect(
+        resolveTailscaleWebuiUrl({
+          webui: 'http://[IP]:80/',
+          ports: [],
+          labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+          tailscale: { dnsName, magicDnsEnabled: true, online: true },
+        }),
+      ).toBe(`https://${host}/`);
+    }
+  });
+
+  it('substitutes [IP] and [PORT:n] -> 443 in Serve/Funnel templates', () => {
+    const serveContainer = {
+      webui: 'http://[IP]:[PORT:8080]/',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 8080, PublicPort: 9090, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]:[PORT:8080]/?host=[IP]' },
+      tailscale: { dnsName: 'app.tailnet.ts.net', magicDnsEnabled: true, online: true },
+    };
+    expect(resolveTailscaleWebuiUrl(serveContainer)).toBe('https://app.tailnet.ts.net:443/?host=app.tailnet.ts.net');
+
+    // Trims surrounding whitespace on the Tailscale WebUI label and ignores whitespace-only webui.
+    expect(
+      resolveTailscaleWebuiUrl({
+        ...serveContainer,
+        labels: { 'net.unraid.docker.tailscale.webui': '  https://[hostname][magicdns]/app  ' },
+      }),
+    ).toBe('https://app.tailnet.ts.net/app');
+    expect(resolveTailscaleWebuiUrl({ ...serveContainer, webui: '   ' })).toBeNull();
+  });
+
+  it('ignores [noserve] containers so they fall through to nonTailscaleHost', () => {
+    const noServeContainer = {
+      webui: 'http://[IP]:[PORT:8080]/',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 8080, PublicPort: 8080, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'http://[noserve]:8080/' },
+      tailscale: { dnsName: 'app.tailnet.ts.net', magicDnsEnabled: true, online: true },
+    };
+
+    expect(resolveTailscaleWebuiUrl(noServeContainer)).toBeNull();
+    expect(
+      containerWebuiUrl(noServeContainer, {
+        useTailscaleWebui: true,
+        nonTailscaleHost: 'tailscale',
+        tailscaleHost: 'tower.tailnet.ts.net',
+      }),
+    ).toBe('http://tower.tailnet.ts.net:8080/');
+  });
+
+  it('falls back to local WebUI when MagicDNS is disabled or dnsName is empty', () => {
+    const base = {
+      webui: 'http://[IP]:[PORT:3000]/',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 3000, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+    };
+
+    expect(
+      containerWebuiUrl(
+        { ...base, tailscale: { dnsName: '', magicDnsEnabled: true, online: false } },
+        { useTailscaleWebui: true, nonTailscaleHost: 'lan', lanIp: '192.168.1.10' },
+      ),
+    ).toBe('http://192.168.1.10:3000/');
+
+    expect(
+      containerWebuiUrl(
+        { ...base, tailscale: { dnsName: 'app.tailnet.ts.net', magicDnsEnabled: false, online: true } },
+        { useTailscaleWebui: true, nonTailscaleHost: 'lan', lanIp: '192.168.1.10' },
+      ),
+    ).toBe('http://192.168.1.10:3000/');
+  });
+
+  it('routes non-Serve containers through tailscale, lan, or auto host', () => {
+    const container = {
+      webui: 'http://[IP]:[PORT:80]/admin',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8080, Type: 'tcp' }],
+    };
+
+    expect(
+      resolveLocalWebuiUrl(container, { nonTailscaleHost: 'tailscale', tailscaleHost: 'tower.tailnet.ts.net' }),
+    ).toBe('http://tower.tailnet.ts.net:8080/admin');
+
+    expect(resolveLocalWebuiUrl(container, { nonTailscaleHost: 'lan', lanIp: '192.168.1.10' })).toBe(
+      'http://192.168.1.10:8080/admin',
+    );
+
+    expect(resolveLocalWebuiUrl(container, { nonTailscaleHost: 'auto', lanIp: '192.168.1.10' })).toBe(
+      `http://${window.location.hostname}:8080/admin`,
+    );
+
+    // Falls back to window.location.hostname when the requested host is unavailable.
+    expect(resolveLocalWebuiUrl(container, { nonTailscaleHost: 'tailscale', tailscaleHost: null })).toBe(
+      `http://${window.location.hostname}:8080/admin`,
+    );
+  });
+
+  it('default path (no options, setting off): macvlan/ipvlan containers link to their own IP, every [IP] is replaced, published TCP port wins', () => {
+    for (const networkDriver of ['macvlan', 'ipvlan'] as const) {
+      const container = {
+        webui: 'http://[IP]:[PORT:80]/?self=[IP]',
+        ports: [
+          { IP: '', PrivatePort: 80, PublicPort: 0, Type: 'tcp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 5353, Type: 'udp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8081, Type: 'tcp' },
+        ],
+        networkMode: 'br0',
+        networkDriver,
+        networkSettings: { br0: { IPAddress: '192.168.1.53' } },
+      };
+      expect(containerWebuiUrl(container)).toBe('http://192.168.1.53:8081/?self=192.168.1.53');
+    }
+    // Non-http(s) templates show no link.
+    expect(containerWebuiUrl({ webui: 'ftp://[IP]:21/', ports: [] })).toBeNull();
+  });
+
+  it('preserves dedicated L2 (macvlan/ipvlan) container IP, does not misclassify custom bridges, and keeps container: sidecar WebUIs', () => {
+    for (const networkDriver of ['macvlan', 'ipvlan'] as const) {
+      const br0Container = {
+        webui: 'http://[IP]:[PORT:53]/admin',
+        ports: [{ IP: '', PrivatePort: 53, PublicPort: 0, Type: 'tcp' }],
+        networkMode: 'br0',
+        networkDriver,
+        networkSettings: { br0: { IPAddress: '192.168.1.53' } },
+      };
+      expect(
+        resolveLocalWebuiUrl(br0Container, { nonTailscaleHost: 'tailscale', tailscaleHost: 'tower.tailnet.ts.net' }),
+      ).toBe('http://192.168.1.53:53/admin');
+    }
+
+    // User-created custom Docker bridge with no published host ports uses internal NAT IP;
+    // it must NOT be treated as a dedicated L2 IP.
+    const customBridge = {
+      webui: 'http://[IP]:[PORT:8080]/',
+      ports: [{ IP: '', PrivatePort: 8080, PublicPort: 0, Type: 'tcp' }],
+      networkMode: 'proxynet',
+      networkDriver: 'bridge',
+      networkSettings: { proxynet: { IPAddress: '172.18.0.5' } },
+    };
+    expect(
+      resolveLocalWebuiUrl(customBridge, { nonTailscaleHost: 'tailscale', tailscaleHost: 'tower.tailnet.ts.net' }),
+    ).toBe('http://tower.tailnet.ts.net:8080/');
+
+    // VPN sidecar (container:gluetun) preserves both templated and literal WebUI URLs
+    expect(
+      resolveLocalWebuiUrl(
+        { webui: 'http://[IP]:[PORT:8080]/', ports: [], networkMode: 'container:gluetun', networkDriver: '' },
+        { nonTailscaleHost: 'lan', lanIp: '192.168.1.10' },
+      ),
+    ).toBe('http://192.168.1.10:8080/');
+
+    expect(
+      resolveLocalWebuiUrl(
+        { webui: 'https://qbit.example.com/', ports: [], networkMode: 'container:gluetun', networkDriver: '' },
+        { nonTailscaleHost: 'lan', lanIp: '192.168.1.10' },
+      ),
+    ).toBe('https://qbit.example.com/');
+  });
+
+  it('rejects unsafe URL schemes, incomplete Tailscale placeholders, and missing webui', () => {
+    expect(resolveLocalWebuiUrl({ webui: 'javascript:alert(1)', ports: [] })).toBeNull();
+    expect(resolveLocalWebuiUrl({ webui: 'data:text/html,<h1>x</h1>', ports: [] })).toBeNull();
+    expect(resolveLocalWebuiUrl({ webui: '[IP]:8080', ports: [] })).toBeNull();
+
+    const validTs = { dnsName: 'app.tailnet.ts.net', magicDnsEnabled: true, online: true };
+    expect(
+      resolveTailscaleWebuiUrl({
+        webui: 'http://[IP]:8080/',
+        ports: [],
+        labels: { 'net.unraid.docker.tailscale.webui': 'javascript:void(0)//[hostname][magicdns]' },
+        tailscale: validTs,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveTailscaleWebuiUrl({
+        webui: 'http://[IP]:8080/',
+        ports: [],
+        labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname]:8443/' },
+        tailscale: validTs,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveTailscaleWebuiUrl({
+        webui: null,
+        ports: [],
+        labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+        tailscale: validTs,
+      }),
+    ).toBeNull();
+  });
+
+  it('brackets bare IPv6 hosts and prefers published TCP port over unpublished entries', () => {
+    expect(
+      resolveLocalWebuiUrl(
+        { webui: 'http://[IP]:[PORT:8080]/', ports: [] },
+        { nonTailscaleHost: 'tailscale', tailscaleHost: 'fd7a:115c:a1e0::1' },
+      ),
+    ).toBe('http://[fd7a:115c:a1e0::1]:8080/');
+
+    // Unpublished port sorted first (as withStableOrder does) must not mask published TCP port
+    const ports = [
+      { IP: '', PrivatePort: 80, PublicPort: 0, Type: 'tcp' },
+      { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8081, Type: 'udp' },
+      { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8080, Type: 'tcp' },
+    ];
+    expect(resolveLocalWebuiUrl({ webui: 'http://[IP]:[PORT:80]/', ports }, { nonTailscaleHost: 'lan', lanIp: '192.168.1.10' })).toBe(
+      'http://192.168.1.10:8080/',
+    );
+
+    // Falls back to window.location.hostname when lanIp is blank/whitespace
+    expect(resolveLocalWebuiUrl({ webui: 'http://[IP]:8080/', ports: [] }, { nonTailscaleHost: 'lan', lanIp: '   ' })).toBe(
+      `http://${window.location.hostname}:8080/`,
+    );
+  });
+
+  it('computes disabled WebUI tooltip for stopped vs unconfigured containers', () => {
+    expect(containerWebuiDisabledTitle({ name: 'radarr', webui: 'http://[IP]:7878', ports: [] })).toBe(
+      'radarr is not running, so its WebUI is unavailable.',
+    );
+    expect(containerWebuiDisabledTitle({ name: 'postgres', webui: null, ports: [] })).toContain('No WebUI configured');
+  });
+
+  it('parses nonTailscaleWebuiHost values safely', () => {
+    expect(parseNonTailscaleWebuiHost('tailscale')).toBe('tailscale');
+    expect(parseNonTailscaleWebuiHost('lan')).toBe('lan');
+    expect(parseNonTailscaleWebuiHost('auto')).toBe('auto');
+    expect(parseNonTailscaleWebuiHost('bogus')).toBe('auto');
+    expect(parseNonTailscaleWebuiHost(undefined)).toBe('auto');
   });
 });
 

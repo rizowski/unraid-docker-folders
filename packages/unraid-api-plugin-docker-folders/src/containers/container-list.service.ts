@@ -16,6 +16,12 @@ import { readAutostartMap } from './unraid-templates.js';
 import { statusAgeUpperBound } from './docker-status.js';
 import { ContainerWatchService } from './container-watch.service.js';
 import { nowSeconds } from '../util/time.js';
+import {
+    getHostTailscalePeers,
+    readContainerTailscaleMap,
+    resolveContainerTailscale,
+    type ContainerTailscaleInfo,
+} from '../util/tailscale.js';
 
 /**
  * The container list, ported from `DockerClient::listContainers`.
@@ -136,50 +142,87 @@ export class ContainerListService {
         const raw = await this.docker.listContainers({ all: true });
 
         const autostart = readAutostartMap();
-        const [facts, oom] = await Promise.all([this.factsFor(raw.map((container) => container.Id)), this.oomFor(raw)]);
+        const tsCache = readContainerTailscaleMap();
+        let hostPeersPromise: Promise<Map<string, ContainerTailscaleInfo>> | null = null;
+        const loadHostPeers = (): Promise<Map<string, ContainerTailscaleInfo>> => {
+            if (!hostPeersPromise) {
+                hostPeersPromise = getHostTailscalePeers();
+            }
+            return hostPeersPromise;
+        };
+
+        const [facts, oom, networkDrivers] = await Promise.all([
+            this.factsFor(raw.map((container) => container.Id)),
+            this.oomFor(raw),
+            this.networkDriversMap(),
+        ]);
 
         const now = nowSeconds();
-        return raw.map((container) => {
-            const name = stripLeadingSlash(container.Names?.[0] ?? '');
-            const labels = container.Labels ?? {};
-            const known = facts.get(container.Id);
-            const listImage = container.Image ?? '';
-            const configImage = known?.configImage ?? '';
+        return Promise.all(
+            raw.map(async (container) => {
+                const name = stripLeadingSlash(container.Names?.[0] ?? '');
+                const labels = container.Labels ?? {};
+                const known = facts.get(container.Id);
+                const listImage = container.Image ?? '';
+                const configImage = known?.configImage ?? '';
+                const networkMode = container.HostConfig?.NetworkMode ?? 'bridge';
+                const tailscale = await resolveContainerTailscale(name, labels, tsCache, loadHostPeers);
 
-            return {
-                id: container.Id,
-                name,
-                image: resolveImageTag(listImage, name, configImage),
-                imageOutdated: isImageOutdated(listImage, configImage),
-                state: container.State ?? '',
-                status: container.Status ?? '',
-                command: container.Command ?? '',
-                created: container.Created ?? 0,
-                ports: mapPorts(container),
-                mounts: mapMounts(container),
-                networkSettings: mapNetworks(container),
-                networkMode: container.HostConfig?.NetworkMode ?? 'bridge',
-                ipcMode: known?.ipcMode ?? '',
-                pidMode: known?.pidMode ?? '',
-                labels: mapLabels(labels),
-                icon: labels['net.unraid.docker.icon'] ?? null,
-                managed: labels['net.unraid.docker.managed'] ?? null,
-                webui: labels['net.unraid.docker.webui'] ?? null,
-                autostart: autostart.get(name)?.autostart ?? false,
-                autostartDelay: autostart.get(name)?.autostartDelay ?? 0,
-                hostPorts: known?.ports ?? ([] as DockerFoldersHostPort[]),
-                privileged: known?.privileged ?? false,
-                capAdd: known?.capAdd ?? [],
-                exposedPorts: known?.exposedPorts ?? [],
-                user: known?.user ?? '',
-                imageUser: known?.imageUser ?? '',
-                puid: known?.puid ?? '',
-                pgid: known?.pgid ?? '',
-                umask: known?.umask ?? '',
-                oomKilled: oom.get(container.Id)?.oom ?? false,
-                ...this.watch.findings(container, now),
-            };
-        });
+                return {
+                    id: container.Id,
+                    name,
+                    image: resolveImageTag(listImage, name, configImage),
+                    imageOutdated: isImageOutdated(listImage, configImage),
+                    state: container.State ?? '',
+                    status: container.Status ?? '',
+                    command: container.Command ?? '',
+                    created: container.Created ?? 0,
+                    ports: mapPorts(container),
+                    mounts: mapMounts(container),
+                    networkSettings: mapNetworks(container),
+                    networkMode,
+                    networkDriver: networkDrivers.get(networkMode) ?? '',
+                    ipcMode: known?.ipcMode ?? '',
+                    pidMode: known?.pidMode ?? '',
+                    labels: mapLabels(labels),
+                    icon: labels['net.unraid.docker.icon'] ?? null,
+                    managed: labels['net.unraid.docker.managed'] ?? null,
+                    webui: labels['net.unraid.docker.webui'] ?? null,
+                    autostart: autostart.get(name)?.autostart ?? false,
+                    autostartDelay: autostart.get(name)?.autostartDelay ?? 0,
+                    tailscale,
+                    hostPorts: known?.ports ?? ([] as DockerFoldersHostPort[]),
+                    privileged: known?.privileged ?? false,
+                    capAdd: known?.capAdd ?? [],
+                    exposedPorts: known?.exposedPorts ?? [],
+                    user: known?.user ?? '',
+                    imageUser: known?.imageUser ?? '',
+                    puid: known?.puid ?? '',
+                    pgid: known?.pgid ?? '',
+                    umask: known?.umask ?? '',
+                    oomKilled: oom.get(container.Id)?.oom ?? false,
+                    ...this.watch.findings(container, now),
+                };
+            })
+        );
+    }
+
+    private async networkDriversMap(): Promise<Map<string, string>> {
+        const map = new Map<string, string>();
+        if (!this.docker.listNetworks) return map;
+        try {
+            const networks = await this.docker.listNetworks();
+            for (const net of networks) {
+                const name = typeof net.Name === 'string' ? net.Name : '';
+                const driver = typeof net.Driver === 'string' ? net.Driver : '';
+                if (name && driver) {
+                    map.set(name, driver);
+                }
+            }
+        } catch (error) {
+            this.logger.warn(`Could not list Docker networks: ${String(error)}`);
+        }
+        return map;
     }
 
     private async oomFor(raw: DockerListContainer[]): Promise<Map<string, OomAnswer>> {

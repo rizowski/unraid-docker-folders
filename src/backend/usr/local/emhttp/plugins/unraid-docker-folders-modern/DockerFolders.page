@@ -7,6 +7,7 @@ Markdown="false"
 <?php
 require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
 require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/Database.php';
+require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/TailscaleStatus.php';
 
 $db = Database::getInstance();
 $rows = $db->fetchAll('SELECT key, value FROM settings');
@@ -20,6 +21,31 @@ $memoryCalculation = ($settings['memory_calculation'] ?? '') === 'raw' ? 'raw' :
 $memoryCalculationOptions = ['docker' => 'Docker CLI (excludes page cache)', 'raw' => 'Raw cgroup (includes page cache)'];
 $memoryPercentBasis = ($settings['memory_percent_basis'] ?? '') === 'host' ? 'host' : 'limit';
 $memoryPercentBasisOptions = ['limit' => 'Container limit', 'host' => 'Total host memory'];
+$useTailscaleWebui = ($settings['use_tailscale_webui'] ?? '0') === '1';
+$nonTailscaleWebuiHost = dfmIsValidNonTailscaleWebuiHost($settings['non_tailscale_webui_host'] ?? '')
+  ? $settings['non_tailscale_webui_host']
+  : 'auto';
+$hostNetInfo = TailscaleStatus::getHostNetworkInfo();
+$tailscaleDetected = $hostNetInfo['tailscale_enabled'] === '1';
+$tailscaleHostPreferred = $hostNetInfo['tailscale_host_fqdn'] !== ''
+  ? $hostNetInfo['tailscale_host_fqdn']
+  : $hostNetInfo['tailscale_host_ip'];
+$tailscaleHostAvailable = $tailscaleDetected && $tailscaleHostPreferred !== '';
+$tailscaleHostSelectable = $tailscaleHostAvailable || $nonTailscaleWebuiHost === 'tailscale';
+$serverLanIp = $hostNetInfo['server_lan_ip'];
+$lanIpAvailable = $serverLanIp !== '';
+$lanIpSelectable = $lanIpAvailable || $nonTailscaleWebuiHost === 'lan';
+$nonTailscaleWebuiHostOptions = [
+  'auto' => 'Automatic (match browser)',
+  'tailscale' => $tailscaleHostAvailable ? 'Server Tailscale address' : 'Server Tailscale address (not detected)',
+  'lan' => $lanIpAvailable ? 'Server LAN IP' : 'Server LAN IP (not detected)',
+];
+$storedHostUnavailableNote = '';
+if ($nonTailscaleWebuiHost === 'tailscale' && !$tailscaleHostAvailable) {
+  $storedHostUnavailableNote = 'Server Tailscale is currently not detected, so links fall back to the browser address until it returns.';
+} elseif ($nonTailscaleWebuiHost === 'lan' && !$lanIpAvailable) {
+  $storedHostUnavailableNote = 'Server LAN IP is currently not detected, so links fall back to the browser address until it is available.';
+}
 $replaceDockerSection = ($settings['replace_docker_section'] ?? '1') === '1';
 $showLegacyContainers = ($settings['show_legacy_containers'] ?? '0') === '1';
 $showLegacyButtons = ($settings['show_legacy_buttons'] ?? '0') === '1';
@@ -291,11 +317,45 @@ if (file_exists($changelogPath)) {
   color: var(--text-color, #333);
   cursor: pointer;
   min-width: 160px;
+  max-width: 240px;
 }
 
 .setting-control select option {
   background: var(--background-color, white);
   color: var(--text-color, #333);
+}
+
+.setting-control select option:disabled {
+  color: color-mix(in srgb, var(--text-color, #333) 45%, transparent);
+}
+
+.tailscale-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-color, #e0e0e0);
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text-color, #333) 70%, transparent);
+}
+
+.tailscale-status strong {
+  color: var(--text-color, #333);
+}
+
+.tailscale-status code {
+  background: color-mix(in srgb, var(--text-color, #1a1a1a) 8%, transparent);
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+}
+
+.tailscale-fallback-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text-color, #333) 75%, transparent);
 }
 
 .update-settings {
@@ -802,6 +862,59 @@ if (file_exists($changelogPath)) {
     </div>
   </div>
 
+  <!-- Tailscale -->
+  <div class="settings-section">
+    <h3>Tailscale</h3>
+
+    <div class="tailscale-status">
+      <div>
+        <strong>Host Tailscale:</strong>
+        <?php if ($tailscaleDetected): ?>
+          Active<?php if ($hostNetInfo['tailscale_host_fqdn'] !== ''): ?> &mdash; <code><?= htmlspecialchars($hostNetInfo['tailscale_host_fqdn']) ?></code><?php endif; ?><?php if ($hostNetInfo['tailscale_host_ip'] !== ''): ?> (<code><?= htmlspecialchars($hostNetInfo['tailscale_host_ip']) ?></code>)<?php endif; ?>
+        <?php else: ?>
+          Not detected on host (per-container Tailscale Serve links still work via Unraid's container status cache)
+        <?php endif; ?>
+      </div>
+      <div>
+        <strong>Server LAN IP:</strong>
+        <?php if ($serverLanIp !== ''): ?>
+          <code><?= htmlspecialchars($serverLanIp) ?></code>
+        <?php else: ?>
+          Not detected (falls back to browser address)
+        <?php endif; ?>
+      </div>
+    </div>
+
+    <div class="setting-row">
+      <div class="setting-info">
+        <label for="use-tailscale-webui">Open Tailscale Serve/Funnel WebUIs when available</label>
+        <div class="description">When enabled, containers configured with Unraid's Tailscale Serve or Funnel integration open their <code>https://&lt;container&gt;.&lt;tailnet&gt;.ts.net</code> URL from the WebUI icon and container icon. Both the Tailscale and regular WebUI links remain available in the container menu. Containers without Serve/Funnel (including Tailscale no-serve) use the Non-Serve WebUI host setting below. <strong>Default: Off</strong></div>
+      </div>
+      <div class="setting-control">
+        <input type="checkbox" id="use-tailscale-webui" <?= $useTailscaleWebui ? 'checked' : '' ?> onchange="saveSetting('use_tailscale_webui', this.checked ? '1' : '0')" />
+        <span id="save-status-use-tailscale-webui" class="save-status">Saved</span>
+      </div>
+    </div>
+
+    <div class="setting-row">
+      <div class="setting-info">
+        <label for="non-tailscale-webui-host">Non-Serve WebUI host</label>
+        <div class="description">Host substituted for <code>[IP]</code> on containers without a Tailscale Serve/Funnel URL. Automatic matches whichever address you opened Unraid with. Server Tailscale address prefers the host's MagicDNS name and falls back to its Tailscale IPv4; direct port access over the host Tailscale address requires kernel networking (not host userspace mode). Containers on dedicated L2 networks (<code>macvlan</code>/<code>ipvlan</code>, such as <code>br0</code>) keep their own IP. <strong>Default: Automatic</strong></div>
+        <?php if ($storedHostUnavailableNote !== ''): ?>
+        <div id="tailscale-fallback-note" class="tailscale-fallback-note" data-for="<?= htmlspecialchars($nonTailscaleWebuiHost) ?>"><?= htmlspecialchars($storedHostUnavailableNote) ?></div>
+        <?php endif; ?>
+      </div>
+      <div class="setting-control">
+        <select id="non-tailscale-webui-host" onchange="onNonTailscaleHostChange(this)">
+          <?php foreach ($nonTailscaleWebuiHostOptions as $hostOptValue => $hostOptLabel): ?>
+          <option value="<?= $hostOptValue ?>" <?= $nonTailscaleWebuiHost === $hostOptValue ? 'selected' : '' ?> <?= (($hostOptValue === 'tailscale' && !$tailscaleHostSelectable) || ($hostOptValue === 'lan' && !$lanIpSelectable)) ? 'disabled' : '' ?>><?= htmlspecialchars($hostOptLabel) ?></option>
+          <?php endforeach; ?>
+        </select>
+        <span id="save-status-non-tailscale-webui-host" class="save-status">Saved</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Image Updates -->
   <div class="settings-section">
     <h3>Image Updates</h3>
@@ -1132,6 +1245,14 @@ if (file_exists($changelogPath)) {
 </div>
 
 <script>
+function onNonTailscaleHostChange(select) {
+  saveSetting('non_tailscale_webui_host', select.value);
+  var note = document.getElementById('tailscale-fallback-note');
+  if (note) {
+    note.style.display = select.value === note.getAttribute('data-for') ? '' : 'none';
+  }
+}
+
 function saveSetting(key, value) {
   var statusEl = document.getElementById('save-status-' + key.replace(/_/g, '-'));
   var csrfToken = (typeof window.csrf_token === 'string') ? window.csrf_token : '';

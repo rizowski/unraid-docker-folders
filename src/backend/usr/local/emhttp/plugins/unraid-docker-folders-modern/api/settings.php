@@ -13,6 +13,7 @@ require_once dirname(__DIR__) . '/classes/Database.php';
 require_once dirname(__DIR__) . '/classes/CronManager.php';
 require_once dirname(__DIR__) . '/classes/ComposeManager.php';
 require_once dirname(__DIR__) . '/classes/DockerClient.php';
+require_once dirname(__DIR__) . '/classes/TailscaleStatus.php';
 
 header('Content-Type: application/json');
 
@@ -70,6 +71,13 @@ function handleGet()
   // cannot be overwritten by a client.
   $settings['server_timezone'] = date_default_timezone_get();
 
+  // Synthetic, read-only: host Tailscale and LAN network facts, cached for
+  // 30s in /var/run so repeated loads of the settings page and the container
+  // list don't run `tailscale` and `ip` on every request.
+  foreach (TailscaleStatus::getHostNetworkInfo() as $tsKey => $tsValue) {
+    $settings[$tsKey] = $tsValue;
+  }
+
   jsonResponse(['settings' => $settings]);
 }
 
@@ -115,6 +123,8 @@ function handlePost()
     'default_retention_count',
     'sort_mode', 'sort_folders',
     'backend_mode',
+    'use_tailscale_webui',
+    'non_tailscale_webui_host',
     'memory_calculation',
     'schedules_reenable_on_return',
     'memory_percent_basis',
@@ -135,7 +145,7 @@ function handlePost()
   // deletes the flash copy of a setting that then reads as on. For the
   // confirm settings, the settings page reads only '1' as on and the Vue app
   // anything but '0', so any other value would show the two disagreeing.
-  $checkboxKeys = ['compose_auto_install', 'confirm_stack_down', 'confirm_recompose', 'schedules_reenable_on_return'];
+  $checkboxKeys = ['compose_auto_install', 'confirm_stack_down', 'confirm_recompose', 'schedules_reenable_on_return', 'use_tailscale_webui'];
   if (in_array($key, $checkboxKeys, true) && !in_array($value, ['0', '1'], true)) {
     errorResponse($key . ' must be "0" or "1"', 400);
   }
@@ -151,6 +161,10 @@ function handlePost()
 
   if ($key === 'memory_percent_basis' && !dfmIsValidMemoryPercentBasis($value)) {
     errorResponse('Invalid memory_percent_basis', 400);
+  }
+
+  if ($key === 'non_tailscale_webui_host' && !dfmIsValidNonTailscaleWebuiHost($value)) {
+    errorResponse('Invalid non_tailscale_webui_host', 400);
   }
 
   // Validate value length

@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "unraid-docker-folders-modern">
 <!ENTITY author "rizowski">
-<!ENTITY version "2026.12.19-dev2">
-<!ENTITY md5 "b2ef4b442ec089f1a6788a3062920786">
+<!ENTITY version "2026.12.21-dev4">
+<!ENTITY md5 "03533aa15cd72b078d5dfa7887a8929a">
 <!ENTITY launch "Docker">
 <!ENTITY plugdir "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github "rizowski/unraid-docker-folders">
@@ -174,6 +174,22 @@
 
 
 
+
+
+
+
+###2026.12.21-dev4
+- Fixed: Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)
+###2026.12.21-dev3
+- New: Container cards and dashboard widget rows show quick action buttons for your most-used actions. (#41, #61)
+- New: A picker lets you choose which quick actions appear, or keep automatic ranking. (#41, #61)
+- New: The dashboard widget asks for confirmation before stopping or restarting a container. (#41, #61)
+- Improved: Unavailable quick actions stay in place greyed out, with the reason in a tooltip. (#41, #61)
+- Fixed: Cards no longer overflow on narrow screens or squeeze the Pull Update button. (#41, #61)
+###2026.12.21-dev2
+- Fixed: Updating and checking private images now uses your saved registry login instead of failing. (#69, #70)
+###2026.12.21-dev1
+- New: Container WebUI links can open through Tailscale, with a setting to choose the preferred host. (#67)
 ###2026.12.19-dev2
 - Fixed: Compose stacks no longer pick up wrong port or folder values when pulling or starting. (#65)
 ###2026.12.19-dev1
@@ -1179,6 +1195,11 @@ if [ -d "${PLUGIN_DIR}" ]; then
   echo "Cleaning up plugin directory..."
   rm -rf "${PLUGIN_DIR}"
 fi
+
+# Host Tailscale/LAN status cache (and any half-written temp file) in /var/run.
+rm -f "/var/run/${PLUGIN_NAME}.tailscale-host.json" "/var/run/${PLUGIN_NAME}.tailscale-host.json."*.tmp
+# The name a dev build used before the cache was renamed.
+rm -f /var/run/unraid-docker-tailscale-host.json /var/run/unraid-docker-tailscale-host.json.*.tmp
 
 # Clean up downloaded packages (keep backups)
 if [ -d "${CONFIG_DIR}" ]; then

@@ -204,8 +204,25 @@ Dashboard. It does not render HTML directly. It sets
 `$mytiles['unraid-docker-folders-modern']['column2']`, which the dashboard's
 `DashStats.page` echoes with `customTiles()` (Unraid 6.12 and later). The tile
 body is an iframe of `assets/widget.html`, a second Vite entry
-(`src/frontend/src/widget/`) with search, folder collapse, and a
-Start/Stop/Edit/Logs kebab menu per container. A cog in the tile header posts
+(`src/frontend/src/widget/`) with search, folder collapse, three quick
+buttons per container, and a kebab menu that lists those three first, then a
+divider, then the rest. Use counts, shared with the Folders tab, decide which
+actions get a slot, but never where it sits: an action keeps its slot until a
+more used one takes that slot, so a click never reorders the row. The slot
+order is stored per surface (`docker-folders-quick-actions-order`), because
+the widget ranks only the actions it can run: Start/Stop, Restart, Edit, Logs
+and Console. Every row shows the same action in the same slot; one that does
+not fit the container (Restart on a stopped one) stays as a greyed-out button
+rather than being filled from the counts. A hand-picked set (up to three)
+overrides the counts and is not filled from them. The WebUI button is extra,
+outside the three. Below 360px the tile shows only the first two slots, and the
+kebab still lists all three.
+Stop and Restart, from a button or the kebab, ask first with an inline
+confirm line under the row (same wording as the card's dialog, counted only
+once confirmed). The Folders page confirm dialog is drawn by `Folders.page` in
+the parent window, and the dashboard tile has no handler for it. Start does
+not ask.
+A cog in the tile header posts
 a message to the frame, which opens the widget settings panel. Those settings
 (`widget/widgetSettings.ts`) save in localStorage, per browser. Rules for this file:
 - The tile string is a nowdoc (`<<<'EOT'`), because a heredoc would interpolate
@@ -854,6 +871,34 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `utils/memoryPercent.ts`; stats responses are unchanged and already carry
   `hostMemory`. On `host` the bar color still follows the container's own limit.
   A folder's memory is always a share of the host.
+- Tailscale settings (`GET|POST /api/settings.php`, mirrored by the plugin's
+  `settings.get`/`settings.set`). Two are writable: `use_tailscale_webui`
+  (checkbox, default `0`) makes a Serve/Funnel container's
+  `https://<container>.<tailnet>.ts.net` URL its primary WebUI link, and
+  `non_tailscale_webui_host` (`auto` default, `tailscale`, `lan`) picks what
+  replaces `[IP]` for every other container. Five read-only keys are detected
+  on each GET and cannot be written: `tailscale_enabled` (`1`/`0`),
+  `tailscale_host_fqdn`, `tailscale_host_ip`, `tailscale_magicdns` and
+  `server_lan_ip`. PHP runs `tailscale status --json` and one
+  `ip -br -4 addr show scope global` (2s timeouts each) and caches the result
+  for 30s in `/var/run/unraid-docker-folders-modern.tailscale-host.json`
+  (created 0600, removed on uninstall). The plugin reads
+  `os.networkInterfaces()` and keeps its cache in memory. Per-container info
+  comes from Unraid's `/var/lib/docker/unraid-tailscale-status.json`; only if
+  that file is absent or invalid does the host peer list stand in, and then a
+  peer matches only the container's explicit
+  `net.unraid.docker.tailscale.hostname` label, never its name. A Tailscale
+  `dnsName`, host FQDN or MagicDNS suffix that is not a valid hostname is
+  dropped (backend and frontend). An
+  offline Tailscale node (`online === false`) is never the primary link. Only
+  a host peer entry's `Online` sets that flag. A `Self` entry, the server's or
+  a container's in Unraid's cache, always gives `online: null`, because older
+  Tailscale versions report their own `Self.Online` as false while connected.
+  PR #67 also changed the default path, with the setting off: `macvlan` and
+  `ipvlan` containers link to their own IP, every `[IP]` in the template is
+  replaced, a published TCP port is preferred for `[PORT:n]`, a WebUI template
+  that is not http(s) shows no link, and a Serve container always shows a
+  "Tailscale WebUI" item in its menu.
 - `GET /api/stats.php?ids=id1,id2` - Get live resource stats for containers
 - `GET /api/updates.php` - Image update availability
 - `POST /api/pull.php` - Pull updated images (supports batches). `containers=`
