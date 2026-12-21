@@ -12,7 +12,7 @@
  * a greyed-out button. Remove, Pull Update, Adopt, Autostart and WebUI are
  * fixed, not quick.
  */
-import { ref } from 'vue';
+import { computed, ref, type ComputedRef } from 'vue';
 import { safeLocalStorageGetJson, safeLocalStorageSet } from '@/utils/safeStorage';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { CONSOLE_ICON, DOWNLOAD_ICON, EDIT_ICON, HALT_ICON, LOGS_ICON, REFRESH_ICON, RESTART_ICON, SCHEDULE_ICON, START_ICON } from '@/utils/menuIcons';
@@ -111,8 +111,8 @@ export function coreQuickUnavailable(ctx: { running: boolean; compose: boolean; 
   const why: Partial<Record<CoreQuickActionId, string>> = {};
   if (ctx.editHint) why.edit = ctx.editHint;
   if (!ctx.running) why.restart = NOT_RUNNING_HINT;
-  if (ctx.compose) why.logs = COMPOSE_HINT;
-  if (ctx.compose || !ctx.running) why.console = ctx.compose ? COMPOSE_HINT : NOT_RUNNING_HINT;
+  if (ctx.compose) why.logs = why.console = COMPOSE_HINT;
+  else if (!ctx.running) why.console = NOT_RUNNING_HINT;
   return why;
 }
 
@@ -308,11 +308,16 @@ export function resetQuickActions(): void {
  * (reconcileSlots). It never applies the narrow limit; a widget row does that
  * (visibleQuickIds).
  */
-export function resolveQuickActions(scope: QuickScope): QuickActionId[] {
-  const candidates = QUICK_SCOPE_CANDIDATES[scope];
-  if (chosen.value) return chosen.value.filter((id) => candidates.includes(id));
-  return reconcileSlots(order.value[scope], counts.value, candidates);
-}
+export const resolveQuickActions = (scope: QuickScope): QuickActionId[] => slots[scope].value;
+
+// One computed per surface, shared by every row, so a change settles the slots once.
+const slotsFor = (scope: QuickScope) =>
+  computed(() => {
+    const candidates = QUICK_SCOPE_CANDIDATES[scope];
+    if (chosen.value) return chosen.value.filter((id) => candidates.includes(id));
+    return reconcileSlots(order.value[scope], counts.value, candidates);
+  });
+const slots: Record<QuickScope, ComputedRef<QuickActionId[]>> = { folders: slotsFor('folders'), widget: slotsFor('widget') };
 
 export function useQuickActions() {
   return { counts, chosen, record: recordQuickAction, setChosen: setChosenQuickActions, reset: resetQuickActions, resolve: resolveQuickActions };

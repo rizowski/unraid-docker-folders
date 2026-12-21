@@ -1,36 +1,28 @@
 <template>
-  <template v-for="item in items" :key="item.id">
-    <!-- An action that does not fit this container keeps its slot, greyed out
-         like the disabled WebUI and Autostart icons, so every row shows the
-         same action in the same column. A span: it has nothing to run. -->
-    <span
-      v-if="item.unavailable"
-      :class="[unavailableClass ?? CARD_BOX_CLASS, extraClass, hideOnPhone ? 'hidden sm:flex' : 'flex', 'text-text-secondary opacity-30 cursor-not-allowed']"
-      :title="`${item.label}: ${item.unavailable}`"
-      role="img"
-      :aria-label="`${item.label} ${containerName} (unavailable)`"
-      data-quick-action
-      data-unavailable
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path v-for="(d, i) in item.icon.split('|')" :key="i" :d="d" />
-      </svg>
-    </span>
-    <component
-      :is="item.href ? 'a' : 'button'"
-      v-else
-      v-bind="item.href && !disabled ? { href: item.href } : item.href ? { 'aria-disabled': 'true' } : { type: 'button', disabled }"
-      :class="[buttonClass ?? CARD_BUTTON_CLASS, tone(item), extraClass, hideOnPhone ? 'hidden sm:flex' : 'flex', disabled ? 'opacity-50 cursor-not-allowed pointer-events-none' : '']"
-      :title="item.label"
-      :aria-label="`${item.label} ${containerName}`"
-      data-quick-action
-      @click.stop="emit('run', item.id)"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" :fill="item.solid ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path v-for="(d, i) in item.icon.split('|')" :key="i" :d="d" />
-      </svg>
-    </component>
-  </template>
+  <!-- An action that does not fit this container keeps its slot as a span,
+       greyed out like the disabled WebUI and Autostart icons, so every row
+       shows the same action in the same column. -->
+  <component
+    :is="item.unavailable ? 'span' : item.href ? 'a' : 'button'"
+    v-for="item in items"
+    :key="item.id"
+    v-bind="attrsFor(item)"
+    :class="[
+      item.unavailable ? (unavailableClass ?? CARD_BOX_CLASS) : (buttonClass ?? CARD_BUTTON_CLASS),
+      item.unavailable ? 'text-text-secondary opacity-30 cursor-not-allowed' : tone(item),
+      extraClass,
+      hideOnPhone ? 'hidden sm:flex' : 'flex',
+      disabled && !item.unavailable ? 'opacity-50 cursor-not-allowed pointer-events-none' : '',
+    ]"
+    :title="item.unavailable ? `${item.label}: ${item.unavailable}` : item.label"
+    :aria-label="`${item.label} ${containerName}${item.unavailable ? ' (unavailable)' : ''}`"
+    data-quick-action
+    @click.stop="!item.unavailable && emit('run', item.id)"
+  >
+    <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" :fill="item.solid ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path v-for="(d, i) in item.icon.split('|')" :key="i" :d="d" />
+    </svg>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -56,6 +48,13 @@ const props = withDefaults(defineProps<{
 }>(), { size: 20, hideOnPhone: false, disabled: false });
 
 const emit = defineEmits<{ run: [id: QuickActionId] }>();
+
+/** The element's own attributes: a greyed-out span, a link, or a button. */
+const attrsFor = (item: QuickActionButton) => {
+  if (item.unavailable) return { role: 'img', 'data-unavailable': '' };
+  if (item.href) return props.disabled ? { 'aria-disabled': 'true' } : { href: item.href };
+  return { type: 'button', disabled: props.disabled };
+};
 
 const CARD_BOX_CLASS = 'items-center justify-center w-8 h-8 rounded';
 const CARD_BUTTON_CLASS = `${CARD_BOX_CLASS} border-none cursor-pointer transition no-underline`;
