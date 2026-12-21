@@ -241,7 +241,7 @@ class TailscaleStatus
   /**
    * Parse `/var/lib/docker/unraid-tailscale-status.json` into a container-name map.
    *
-   * @return array{valid: bool, map: array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: ?bool}>}
+   * @return array{valid: bool, map: array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: null}>}
    */
   public static function parseContainerCacheJson(string $json): array
   {
@@ -285,7 +285,7 @@ class TailscaleStatus
    * host-peer fallback can still run if Unraid was mid-write.
    *
    * @param string $cacheFile Overridable for tests
-   * @return array{valid: bool, map: array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: ?bool}>}
+   * @return array{valid: bool, map: array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: null}>}
    */
   public static function readContainerTailscaleMap(string $cacheFile = self::CONTAINER_CACHE_PATH): array
   {
