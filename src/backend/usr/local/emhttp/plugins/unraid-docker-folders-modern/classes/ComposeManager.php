@@ -53,9 +53,6 @@ class ComposeManager
    */
   const STACK_COMMAND_TIMEOUT = 600;
 
-  /** Seconds preflight() waits. A property so a test can shorten it. */
-  private $preflightTimeout = 30;
-
   // The answer of "docker compose version", or null before the first ask.
   // See isComposeAvailable().
   private $composeAvailable = null;
@@ -1190,6 +1187,9 @@ class ComposeManager
 
     return $result;
   }
+
+  /** Seconds preflight() waits. A property so a test can shorten it. */
+  private $preflightTimeout = 30;
 
   /**
    * Check the stack's compose file with `docker compose config --quiet` before
