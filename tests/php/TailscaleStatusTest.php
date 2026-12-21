@@ -140,8 +140,6 @@ final class TailscaleStatusTest extends TestCase
 
         $apipa = TailscaleStatus::parseLanInterfaceFromIpBr("eth0             UP             169.254.12.34/16\n");
         $this->assertSame(['ip' => '', 'up' => false], $apipa);
-
-        $this->assertSame('', TailscaleStatus::parseLanIpFromIpBr(''));
     }
 
     #[Test]
@@ -396,7 +394,7 @@ final class TailscaleStatusTest extends TestCase
     }
 
     #[Test]
-    public function hostSnapshotRunsOneIpCommandAndPeerFallbackRunsNone(): void
+    public function hostSnapshotRunsOneIpCommandAndServesBothCallers(): void
     {
         $ipCalls = 0;
         $tsCalls = 0;
@@ -413,23 +411,19 @@ final class TailscaleStatusTest extends TestCase
             return ['exit_code' => 0, 'stdout' => "lo UNKNOWN 127.0.0.1/8\nbr0 UP 192.168.1.2/24\neth0 UP 10.0.0.9/24\n", 'stderr' => '', 'timed_out' => false];
         };
 
-        // Peers only: no ip call, and the cached snapshot does not claim a LAN address.
-        $peersPath = $this->tempPath('_peers.json');
-        $peers = TailscaleStatus::getHostPeers($peersPath, $runner);
+        // The first call runs tailscale and one ip command, br0 first.
+        $path = $this->tempPath('_peers.json');
+        $peers = TailscaleStatus::getHostPeers($path, $runner);
         $this->assertSame('plex.example.ts.net', $peers['plex']['dnsName']);
-        $this->assertSame(0, $ipCalls);
+        $this->assertSame(1, $ipCalls);
+        $this->assertSame(1, $tsCalls);
 
-        // A later caller that needs the LAN address refreshes, with exactly one ip call, br0 first.
-        $info = TailscaleStatus::getHostNetworkInfo($peersPath, $runner);
+        // The cached snapshot serves both callers: nobody runs anything.
+        $info = TailscaleStatus::getHostNetworkInfo($path, $runner);
         $this->assertSame('192.168.1.2', $info['server_lan_ip']);
+        TailscaleStatus::getHostPeers($path, $runner);
         $this->assertSame(1, $ipCalls);
-        $this->assertSame(2, $tsCalls);
-
-        // Now cached with a LAN address: nobody runs anything.
-        TailscaleStatus::getHostNetworkInfo($peersPath, $runner);
-        TailscaleStatus::getHostPeers($peersPath, $runner);
-        $this->assertSame(1, $ipCalls);
-        $this->assertSame(2, $tsCalls);
+        $this->assertSame(1, $tsCalls);
     }
 
     #[Test]
