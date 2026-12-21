@@ -82,6 +82,8 @@ export interface KebabMenuItem {
   href?: string;
   target?: string;
   action?: string;
+  /** Reported through the `track` event when the item is picked, link or not. */
+  track?: string;
   class?: string;
   divider?: boolean;
   /**
@@ -124,6 +126,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   select: [action: string];
+  track: [id: string];
   /** `bottom` is the page y of the open menu's lower edge plus EDGE_GAP, or 0 when closed. */
   'open-change': [open: boolean, bottom: number];
 }>();
@@ -227,6 +230,7 @@ function fitToViewport() {
 function onSelect(item: KebabMenuItem) {
   if (item.disabled) return;
   menuOpen.value = false;
+  if (item.track) emit('track', item.track);
   // Links navigate on their own; only action items report a selection.
   if (!item.href) emit('select', item.action!);
 }

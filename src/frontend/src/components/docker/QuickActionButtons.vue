@@ -1,0 +1,72 @@
+<template>
+  <!-- An action that does not fit this container keeps its slot as a span,
+       greyed out like the disabled WebUI and Autostart icons, so every row
+       shows the same action in the same column. -->
+  <component
+    :is="item.unavailable ? 'span' : item.href ? 'a' : 'button'"
+    v-for="item in items"
+    :key="item.id"
+    v-bind="attrsFor(item)"
+    :class="[
+      item.unavailable ? (unavailableClass ?? CARD_BOX_CLASS) : (buttonClass ?? CARD_BUTTON_CLASS),
+      item.unavailable ? 'text-text-secondary opacity-30 cursor-not-allowed' : tone(item),
+      extraClass,
+      hideOnPhone ? 'hidden sm:flex' : 'flex',
+      disabled && !item.unavailable ? 'opacity-50 cursor-not-allowed pointer-events-none' : '',
+    ]"
+    :title="item.unavailable ? `${item.label}: ${item.unavailable}` : item.label"
+    :aria-label="`${item.label} ${containerName}${item.unavailable ? ' (unavailable)' : ''}`"
+    data-quick-action
+    @click.stop="!item.unavailable && emit('run', item.id)"
+  >
+    <svg xmlns="http://www.w3.org/2000/svg" :width="size" :height="size" viewBox="0 0 24 24" :fill="item.solid ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path v-for="(d, i) in item.icon.split('|')" :key="i" :d="d" />
+    </svg>
+  </component>
+</template>
+
+<script setup lang="ts">
+import type { QuickActionButton, QuickActionId, QuickActionTone } from '@/utils/quickActions';
+
+const props = withDefaults(defineProps<{
+  items: QuickActionButton[];
+  containerName: string;
+  size?: number;
+  /** List rows hide these below the sm breakpoint. */
+  hideOnPhone?: boolean;
+  /** Replaces the default card button box. Colour still comes from the component. */
+  buttonClass?: string;
+  /**
+   * Box of a greyed-out slot. Needed with a buttonClass such as `.icon-btn`,
+   * which styles only a and button, so a span must repeat its box.
+   */
+  unavailableClass?: string;
+  /** Added to the button, such as the list row's `action-btn` tint. */
+  extraClass?: string;
+  /** While the container runs an action, like the other card buttons. */
+  disabled?: boolean;
+}>(), { size: 20, hideOnPhone: false, disabled: false });
+
+const emit = defineEmits<{ run: [id: QuickActionId] }>();
+
+/** The element's own attributes: a greyed-out span, a link, or a button. */
+const attrsFor = (item: QuickActionButton) => {
+  if (item.unavailable) return { role: 'img', 'data-unavailable': '' };
+  if (item.href) return props.disabled ? { 'aria-disabled': 'true' } : { href: item.href };
+  return { type: 'button', disabled: props.disabled };
+};
+
+const CARD_BOX_CLASS = 'items-center justify-center w-8 h-8 rounded';
+const CARD_BUTTON_CLASS = `${CARD_BOX_CLASS} border-none cursor-pointer transition no-underline`;
+
+// Start, Stop, Resume and Restart keep the colour of the buttons they replace.
+// A card fills the button on hover; a row (custom buttonClass) only colours the icon.
+const TONE_TEXT: Record<QuickActionTone, string> = { success: 'text-success', error: 'text-error', primary: 'text-primary' };
+const TONE_CARD: Record<QuickActionTone, string> = {
+  success: 'text-success hover:bg-success hover:text-white',
+  error: 'text-error hover:bg-error hover:text-white',
+  primary: 'text-primary hover:bg-primary hover:text-primary-text',
+};
+const tone = (item: QuickActionButton) =>
+  item.tone ? (props.buttonClass ? TONE_TEXT : TONE_CARD)[item.tone] : 'text-text-secondary hover:text-text';
+</script>

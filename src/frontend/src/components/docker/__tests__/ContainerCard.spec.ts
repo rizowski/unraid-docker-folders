@@ -57,10 +57,11 @@ async function openSubmenu(wrapper: CardWrapper, label: string) {
   if (parent.attributes('aria-expanded') !== 'true') await parent.trigger('click');
 }
 
-/** Labels in every submenu, gathered by opening each one in turn. */
+/** Labels at the top of the menu and in every submenu, gathered by opening each one in turn. */
 async function allMenuLabels(wrapper: CardWrapper): Promise<string[]> {
   await openKebab(wrapper);
-  const labels: string[] = [];
+  // The top quick actions sit above the submenu parents.
+  const labels: string[] = wrapper.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim());
   const parents = wrapper.findAll('button[aria-haspopup="menu"]').map((el) => el.text().trim());
   for (const parent of parents) {
     await openSubmenu(wrapper, parent);
@@ -255,7 +256,7 @@ describe('ContainerCard', () => {
     it('does not expand when a footer action button is clicked', async () => {
       const wrapper = mountCard({ state: 'running' });
 
-      const restart = wrapper.findAll('button').find((b) => b.attributes('title') === 'Restart')!;
+      const restart = wrapper.findAll('button').find((b) => b.attributes('title') === 'Stop')!;
       expect(restart).toBeTruthy();
       await restart.trigger('click');
 
@@ -1198,14 +1199,22 @@ describe('ContainerCard', () => {
       return wrapper.findAll('.kebab-menu-item').find((el) => el.text().trim().startsWith(label));
     }
 
+    // Edit is a top quick action when it can run (a template or a compose
+    // file), and sits under Actions, disabled, when it cannot.
+    async function findEditEntry(wrapper: ReturnType<typeof mountCard>) {
+      await openKebab(wrapper);
+      if (!findEntry(wrapper, 'Edit')) await openSubmenu(wrapper, 'Actions');
+      return findEntry(wrapper, 'Edit');
+    }
+
     // Most tests here only need the entry. A test that also asserts on the
     // emitted event mounts through mountCard directly, so the setup stays in
     // one place rather than drifting between two copies.
     async function menuEntry(container: Partial<Container>, label: string, enableAdopt = true) {
       const wrapper = mountCard(container, enableAdopt);
 
-      // Edit lives under Actions; the autostart entries have their own submenu.
-      await openSubmenu(wrapper, label === 'Edit' ? 'Actions' : 'Autostart');
+      if (label === 'Edit') return findEditEntry(wrapper);
+      await openSubmenu(wrapper, 'Autostart');
       return findEntry(wrapper, label);
     }
 
@@ -1240,8 +1249,7 @@ describe('ContainerCard', () => {
         labels: { 'com.docker.compose.project': 'db-stack' },
       });
 
-      await openSubmenu(wrapper, 'Actions');
-      await findEntry(wrapper, 'Edit')!.trigger('click');
+      await (await findEditEntry(wrapper))!.trigger('click');
 
       // The project name, not the container name: the editor is keyed by stack.
       expect(wrapper.emitted('edit-compose')).toEqual([['db-stack']]);
