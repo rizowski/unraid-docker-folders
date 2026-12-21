@@ -743,26 +743,30 @@ export class ComposeService {
      * before an action that changes things. Same argv prefix, cwd and
      * environment as the real command, so the check matches it.
      *
-     * A check that times out proves nothing about the file, so the action goes
-     * ahead and reports for itself.
+     * A check that times out proves nothing about the file, so `up` and `pull`
+     * go ahead and report for themselves. A restart stops: its `down` can work
+     * where its `up` fails, and that leaves the stack down.
      *
-     * @param forPull `pull` never reads a service's env_file, so a missing one
+     * @param action `pull` never reads a service's env_file, so a missing one
      * does not stop it.
      * @returns null when the action may run, else a failed result: `output`
      * holds compose's whole text, `error` its error line.
      */
-    private async preflight(projectName: string, forPull = false): Promise<DockerFoldersComposeActionResult | null> {
+    private async preflight(
+        projectName: string,
+        action: PreflightAction = 'up'
+    ): Promise<DockerFoldersComposeActionResult | null> {
         const { args, stack } = this.stackArgs(projectName);
         const timeoutMs = 30_000;
         const result = await this.runner.exec(['compose', ...args, 'config', '--quiet'], {
             cwd: this.cwdFor(stack),
             timeoutMs,
         });
-        if (result.success || result.timedOut) return null;
+        if (result.success || (result.timedOut && action !== 'restart')) return null;
 
         const failed = this.toActionResult(result, timeoutMs);
-        const text = failed.output?.trim() || 'The compose file could not be resolved.';
-        if (forPull && /env file .+ not found/i.test(text)) return null;
+        const text = (result.timedOut ? failed.error : failed.output?.trim()) || 'The compose file could not be resolved.';
+        if (action === 'pull' && /env file .+ not found/i.test(text)) return null;
         // The batch update view shows only `error`, with no log.
         return { ...failed, output: text, error: `the compose file did not pass its check: ${errorLine(text)}` };
     }
@@ -803,7 +807,7 @@ export class ComposeService {
     /** `ComposeManager::stackRestart`: down, then (only if down succeeded) up, outputs joined with "\n". */
     async stackRestart(projectName: string): Promise<DockerFoldersComposeActionResult> {
         // Check before down, so a broken file never leaves the stack torn down.
-        const blocked = await this.preflight(projectName);
+        const blocked = await this.preflight(projectName, 'restart');
         if (blocked) return blocked;
 
         const downResult = await this.stackDown(projectName);
@@ -815,7 +819,7 @@ export class ComposeService {
     }
 
     async stackPull(projectName: string): Promise<DockerFoldersComposeActionResult> {
-        const blocked = await this.preflight(projectName, true);
+        const blocked = await this.preflight(projectName, 'pull');
         if (blocked) return blocked;
 
         const { args, stack } = this.stackArgs(projectName);
@@ -1170,7 +1174,7 @@ export class ComposeService {
         try {
             subscriber.next({ type: 'status', message: `Pulling images for ${projectName}...` });
 
-            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber, true)) return;
+            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber, 'pull')) return;
 
             const { args, stack } = this.stackArgs(projectName);
             subscriber.next({ type: 'phase', phase: 'pulling', message: 'Pulling images...' });
@@ -1212,10 +1216,10 @@ export class ComposeService {
         projectName: string,
         failurePrefix: string,
         subscriber: Subscriber<DockerFoldersComposeStreamEvent>,
-        forPull = false
+        action: PreflightAction = 'up'
     ): Promise<boolean> {
         subscriber.next({ type: 'phase', phase: 'checking', message: 'Checking the compose file...' });
-        const blocked = await this.preflight(projectName, forPull);
+        const blocked = await this.preflight(projectName, action);
         if (blocked === null) return false;
 
         const text = blocked.output ?? '';
@@ -1739,12 +1743,14 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+/** The action a compose file check runs for. See `ComposeService.preflight`. */
+type PreflightAction = 'up' | 'pull' | 'restart';
+
 /** See `toActionResult` for why this exists instead of trusting PHP's `2>&1`. */
 function mergeOutput(result: ComposeExecResult): string {
     return [result.stdout, result.stderr].filter((part) => part !== '').join('\n');
 }
 
-/** The first non-empty line of `text`, trimmed. */
 /** The first line that is not one of the warnings compose prints before its error. */
 function errorLine(text: string): string {
     const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');

@@ -1011,6 +1011,17 @@ describe('ComposeService', () => {
             expect(fake.calls.at(-1)?.args.slice(-2)).toEqual(['up', '-d']);
         });
 
+        it('stops a restart before down when the check times out', async () => {
+            fake.setExec((args) =>
+                args.includes('config') ? { ...ok(), success: false, exitCode: null, timedOut: true } : ok()
+            );
+
+            const result = await service.stackRestart('demo');
+            expect(result.success).toBe(false);
+            expect(result.error).toContain('timed out after 30 seconds');
+            expect(fake.calls).toHaveLength(1);
+        });
+
         it('explains a failed real pull from the lines it printed', async () => {
             fake.setStream(() => [
                 { type: 'line', stream: 'err', line: "pull access denied for acme/app, repository does not exist" },

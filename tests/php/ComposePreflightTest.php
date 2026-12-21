@@ -239,4 +239,19 @@ final class ComposePreflightTest extends TestCase
         $this->assertTrue($this->manager->stackUp('web')['success']);
         $this->assertStringEndsWith('up -d', $this->calls()[1]);
     }
+
+    #[Test]
+    public function aCheckThatTimesOutStopsARestartBeforeDown(): void
+    {
+        $this->fakeConfig('exec sleep 5');
+        $timeout = new ReflectionProperty(ComposeManager::class, 'preflightTimeout');
+        $timeout->setAccessible(true);
+        $timeout->setValue($this->manager, 1);
+
+        $result = $this->manager->stackRestart('web');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('timed out after 1 seconds', $result['error']);
+        $this->assertCount(1, $this->calls(), 'only the check ran, so the stack is still up');
+    }
 }

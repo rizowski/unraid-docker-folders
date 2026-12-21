@@ -1198,28 +1198,30 @@ class ComposeManager
    * Built on composeCmdFor(), as the actions are, so the check sees the same
    * files, project name, env file, working directory and environment.
    *
-   * A check that times out proves nothing about the file, so the action goes
-   * ahead and reports for itself.
+   * A check that times out proves nothing about the file, so `up` and `pull`
+   * go ahead and report for themselves. A restart stops: its `down` can work
+   * where its `up` fails, and that leaves the stack down.
    *
-   * @param bool $forPull `pull` never reads a service's env_file, so a missing
-   *                      one does not stop it.
+   * @param string $action 'up', 'pull' or 'restart'. `pull` never reads a
+   *                       service's env_file, so a missing one does not stop it.
    * @return array|null null when the action may run, else a failed result:
    *                    `output` holds compose's whole text, `error` its error line.
    */
-  public function preflight($projectName, $forPull = false)
+  public function preflight($projectName, $action = 'up')
   {
     $result = $this->execCommand($this->composeCmdFor($projectName) . ' config --quiet 2>&1', $this->preflightTimeout);
     // -1 is execCommand()'s exit code for a timeout.
-    if ($result['success'] || ($result['exit_code'] ?? null) === -1) {
+    $timedOut = ($result['exit_code'] ?? null) === -1;
+    if ($result['success'] || ($timedOut && $action !== 'restart')) {
       return null;
     }
 
     // The streamed actions log `output` and point the user at it, so it is never empty.
-    $text = trim($result['output'] . "\n" . ($result['error'] ?? ''));
+    $text = trim($timedOut ? $result['error'] : $result['output'] . "\n" . ($result['error'] ?? ''));
     if ($text === '') {
       $text = 'The compose file could not be resolved.';
     }
-    if ($forPull && preg_match('/env file .+ not found/i', $text)) {
+    if ($action === 'pull' && preg_match('/env file .+ not found/i', $text)) {
       return null;
     }
 
@@ -1510,10 +1512,10 @@ class ComposeManager
    *
    * @return array|null
    */
-  private function preflightStreaming($projectName, $onPhase, $onLine, $forPull = false)
+  private function preflightStreaming($projectName, $onPhase, $onLine, $action = 'up')
   {
     call_user_func($onPhase, 'checking', 'Checking the compose file...');
-    $blocked = $this->preflight($projectName, $forPull);
+    $blocked = $this->preflight($projectName, $action);
     if ($blocked === null) {
       return null;
     }
@@ -1552,7 +1554,7 @@ class ComposeManager
    */
   public function stackPullStreaming($projectName, $onPhase, $onLine)
   {
-    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine, true);
+    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine, 'pull');
     if ($blocked !== null) {
       return $blocked;
     }
@@ -1661,7 +1663,7 @@ class ComposeManager
   public function stackRestart($projectName)
   {
     // Check before down, so a broken file never leaves the stack torn down.
-    $blocked = $this->preflight($projectName);
+    $blocked = $this->preflight($projectName, 'restart');
     if ($blocked !== null) {
       return $blocked;
     }
@@ -1682,7 +1684,7 @@ class ComposeManager
    */
   public function stackPull($projectName)
   {
-    $blocked = $this->preflight($projectName, true);
+    $blocked = $this->preflight($projectName, 'pull');
     if ($blocked !== null) {
       return $blocked;
     }
