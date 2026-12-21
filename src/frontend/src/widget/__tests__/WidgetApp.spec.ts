@@ -311,7 +311,7 @@ describe('WidgetApp', () => {
     expect(dockerStore.startContainer).toHaveBeenCalledWith('c2');
   });
 
-  it('disables Edit for unmanaged containers and hides Logs for compose ones', async () => {
+  it('disables Edit for unmanaged containers and Logs for compose ones, each in its slot', async () => {
     const compose = makeContainer({
       id: 'c9',
       name: 'app',
@@ -320,9 +320,11 @@ describe('WidgetApp', () => {
     });
     const { wrapper } = await mountWidget([compose], []);
     const items = await openMenu(wrapper, 'app');
-    // Edit keeps its slot at the top, disabled; Logs and Console are hidden for compose.
-    expect(items.map((i) => i.text())).toEqual(['Edit', 'Stop', 'Restart']);
+    // Edit and Logs keep their slots at the top, disabled; Console is hidden for compose.
+    expect(items.map((i) => i.text())).toEqual(['Edit', 'Stop', 'Logs', 'Restart']);
     expect(items[0].attributes('disabled')).toBeDefined();
+    expect(items[2].attributes('disabled')).toBeDefined();
+    expect(items[2].attributes('title')).toBe('Not available for Compose containers.');
   });
 
   describe('stats', () => {

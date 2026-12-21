@@ -259,6 +259,11 @@ describe('menu split', () => {
     expect(topMenuItems(FIRST_USE, byId)).toEqual([...FIRST_USE.map(entry), { divider: true }]);
   });
 
+  it('keeps an unavailable slot as a disabled entry with the reason', () => {
+    const hidden = { ...byId, restart: { label: 'restart', track: 'restart', show: false } };
+    expect(topMenuItems(['restart'], hidden, { restart: 'why' })[0]).toEqual({ label: 'restart', track: 'restart', show: true, disabled: true, title: 'why' });
+  });
+
   it('lists nothing for an empty chosen set', () => {
     expect(topMenuItems([], byId)).toEqual([]);
   });

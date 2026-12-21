@@ -217,7 +217,7 @@ const quickMenuItems = computed(() =>
 const menuItems = computed<KebabMenuItem[]>(() => {
   const q = quickMenuItems.value;
   return [
-    ...topMenuItems(quickIds.value, q),
+    ...topMenuItems(quickIds.value, q, quickUnavailable.value),
     ...withoutTop(WIDGET_QUICK_ACTIONS.map((id) => q[id]), quickIds.value),
   ];
 });

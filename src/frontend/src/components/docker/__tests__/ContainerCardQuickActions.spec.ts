@@ -49,6 +49,17 @@ describe('ContainerCard quick actions', () => {
     }
   });
 
+  it('the kebab keeps an unavailable slot at the top, disabled, with the reason', async () => {
+    setChosenQuickActions(['restart', 'console', 'logs']);
+    const w = mountCard({ name: 'web', state: 'exited' });
+    await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
+    const top = w.findAll('.kebab-menu-item:not([aria-haspopup])');
+    expect(top.map((el) => el.text().trim())).toEqual(['Restart', 'Console', 'Logs']);
+    expect(top[0].attributes('disabled')).toBeDefined();
+    expect(top[0].attributes('title')).toBe('Only available while the container runs.');
+    expect(top[2].attributes('disabled')).toBeUndefined();
+  });
+
   it('greys out Edit with the reason when the container cannot be edited', () => {
     const w = mountCard({ name: 'web', managed: null, labels: {} });
     const edit = w.get('[data-unavailable]');

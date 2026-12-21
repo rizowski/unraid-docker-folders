@@ -172,10 +172,17 @@ export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: s
 
 /**
  * Menu entries for the slot ids in slot order, then a divider. KebabMenu drops
- * the divider when nothing else follows it.
+ * the divider when nothing else follows it. A slot in `unavailable` stays, as a
+ * disabled entry with the reason, the way its button stays greyed out.
  */
-export function topMenuItems(topIds: readonly QuickActionId[], byId: Partial<Record<QuickActionId, KebabMenuItem>>): KebabMenuItem[] {
-  const items = topIds.map((id) => byId[id]).filter((i): i is KebabMenuItem => !!i);
+export function topMenuItems(topIds: readonly QuickActionId[], byId: Partial<Record<QuickActionId, KebabMenuItem>>, unavailable: QuickUnavailable = {}): KebabMenuItem[] {
+  const items = topIds
+    .map((id) => {
+      const item = byId[id];
+      const why = unavailable[id];
+      return item && why ? { ...item, show: true, disabled: true, title: why } : item;
+    })
+    .filter((i): i is KebabMenuItem => !!i);
   return items.length ? [...items, { divider: true }] : [];
 }
 
