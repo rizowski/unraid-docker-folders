@@ -873,7 +873,10 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `net.unraid.docker.tailscale.hostname` label, never its name. A Tailscale
   `dnsName`, host FQDN or MagicDNS suffix that is not a valid hostname is
   dropped (backend and frontend). An
-  offline Tailscale node (`online === false`) is never the primary link.
+  offline Tailscale node (`online === false`) is never the primary link. Only
+  a host peer entry's `Online` sets that flag. A `Self` entry, the server's or
+  a container's in Unraid's cache, always gives `online: null`, because older
+  Tailscale versions report their own `Self.Online` as false while connected.
   PR #67 also changed the default path, with the setting off: `macvlan` and
   `ipvlan` containers link to their own IP, every `[IP]` in the template is
   replaced, a published TCP port is preferred for `[PORT:n]`, a WebUI template

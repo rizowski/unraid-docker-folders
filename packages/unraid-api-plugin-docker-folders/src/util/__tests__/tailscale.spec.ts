@@ -46,8 +46,15 @@ describe('parseHostStatusJson', () => {
                 Self: {
                     DNSName: 'tower.example.ts.net.',
                     TailscaleIPs: ['fd7a:115c:a1e0::1', '100.64.0.10'],
+                    // Older Tailscale versions report Self as offline while connected.
+                    Online: false,
                 },
                 Peer: {
+                    down: {
+                        HostName: 'offlinebox',
+                        DNSName: 'offlinebox.example.ts.net.',
+                        Online: false,
+                    },
                     active: {
                         HostName: 'Grafana',
                         DNSName: 'grafana.example.ts.net.',
@@ -77,6 +84,7 @@ describe('parseHostStatusJson', () => {
             online: true,
         });
         expect(parsed.peers.get('nullonline')?.online).toBeNull();
+        expect(parsed.peers.get('offlinebox')?.online).toBe(false);
     });
 
     it('clears hostFqdn and magicDns when MagicDNSEnabled is explicitly false', () => {
@@ -165,20 +173,33 @@ describe('parseContainerCacheJson & readContainerTailscaleMap', () => {
                             Self: { DNSName: '', Online: false },
                         },
                     },
+                    // Older Tailscale versions report Self as offline while connected.
+                    oldclient: {
+                        data: {
+                            CurrentTailnet: { MagicDNSEnabled: true },
+                            Self: { DNSName: 'oldclient.example.ts.net.', Online: false },
+                        },
+                    },
                 },
             })
         );
 
         expect(parsed.valid).toBe(true);
+        // A container's own Self.Online never gates the link: it is always unknown.
         expect(parsed.map.get('grafana')).toEqual({
             dnsName: 'grafana.example.ts.net',
             magicDnsEnabled: true,
-            online: true,
+            online: null,
         });
         expect(parsed.map.get('authenticating')).toEqual({
             dnsName: null,
             magicDnsEnabled: true,
-            online: false,
+            online: null,
+        });
+        expect(parsed.map.get('oldclient')).toEqual({
+            dnsName: 'oldclient.example.ts.net',
+            magicDnsEnabled: true,
+            online: null,
         });
         expect(parseContainerCacheJson('{"containers":[]}')).toEqual({ valid: true, map: new Map() });
         expect(parseContainerCacheJson('{corrupt').valid).toBe(false);

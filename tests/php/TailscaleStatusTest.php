@@ -44,8 +44,15 @@ final class TailscaleStatusTest extends TestCase
             'Self' => [
                 'DNSName' => 'tower.example.ts.net.',
                 'TailscaleIPs' => ['fd7a:115c:a1e0::1', '100.64.0.10'],
+                // Older Tailscale versions report Self as offline while connected.
+                'Online' => false,
             ],
             'Peer' => [
+                'down' => [
+                    'HostName' => 'offlinebox',
+                    'DNSName' => 'offlinebox.example.ts.net.',
+                    'Online' => false,
+                ],
                 'active' => [
                     'HostName' => 'Grafana',
                     'DNSName' => 'grafana.example.ts.net.',
@@ -82,7 +89,8 @@ final class TailscaleStatusTest extends TestCase
             'online' => true,
         ], $parsed['peers']['grafana']);
         $this->assertNull($parsed['peers']['nullonline']['online']);
-        $this->assertCount(2, $parsed['peers']);
+        $this->assertFalse($parsed['peers']['offlinebox']['online']);
+        $this->assertCount(3, $parsed['peers']);
     }
 
     #[Test]
@@ -165,6 +173,16 @@ final class TailscaleStatusTest extends TestCase
                         ],
                     ],
                 ],
+                // Older Tailscale versions report Self as offline while connected.
+                'oldclient' => [
+                    'data' => [
+                        'CurrentTailnet' => ['MagicDNSEnabled' => true],
+                        'Self' => [
+                            'DNSName' => 'oldclient.example.ts.net.',
+                            'Online' => false,
+                        ],
+                    ],
+                ],
                 '8080' => [
                     'data' => [
                         'CurrentTailnet' => ['MagicDNSEnabled' => true],
@@ -180,11 +198,17 @@ final class TailscaleStatusTest extends TestCase
         $parsed = TailscaleStatus::parseContainerCacheJson((string) $json);
         $this->assertTrue($parsed['valid']);
 
+        // A container's own Self.Online never gates the link: it is always unknown.
         $this->assertSame([
             'dnsName' => 'grafana.example.ts.net',
             'magicDnsEnabled' => true,
-            'online' => true,
+            'online' => null,
         ], $parsed['map']['grafana']);
+        $this->assertSame([
+            'dnsName' => 'oldclient.example.ts.net',
+            'magicDnsEnabled' => true,
+            'online' => null,
+        ], $parsed['map']['oldclient']);
 
         $this->assertSame([
             'dnsName' => null,

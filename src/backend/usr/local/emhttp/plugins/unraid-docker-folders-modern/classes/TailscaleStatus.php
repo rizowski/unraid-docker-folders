@@ -264,12 +264,14 @@ class TailscaleStatus
       $dnsName = is_string($self['DNSName'] ?? null) ? self::cleanDnsName($self['DNSName']) : null;
       $currentTailnet = is_array($tsData['CurrentTailnet'] ?? null) ? $tsData['CurrentTailnet'] : [];
       $magicDnsEnabled = !empty($currentTailnet['MagicDNSEnabled']);
-      $online = is_bool($self['Online'] ?? null) ? $self['Online'] : null;
 
+      // Self.Online is not used: older Tailscale versions report the node's own
+      // Self as offline while it is connected. Only a peer entry's Online can
+      // mark a node offline, so a Self entry is always unknown (null).
       $map[$name] = [
         'dnsName' => $dnsName,
         'magicDnsEnabled' => $magicDnsEnabled,
-        'online' => $online,
+        'online' => null,
       ];
     }
 

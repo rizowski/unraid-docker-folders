@@ -251,12 +251,14 @@ export function parseContainerCacheJson(json: string): ContainerTailscaleCache {
         const dnsName = cleanDnsName(self?.DNSName);
         const currentTailnet = asRecord(tsData.CurrentTailnet);
         const magicDnsEnabled = Boolean(currentTailnet?.MagicDNSEnabled);
-        const online = typeof self?.Online === 'boolean' ? self.Online : null;
 
+        // Self.Online is not used: older Tailscale versions report the node's own
+        // Self as offline while it is connected. Only a peer entry's Online can
+        // mark a node offline, so a Self entry is always unknown (null).
         map.set(name, {
             dnsName,
             magicDnsEnabled,
-            online,
+            online: null,
         });
     }
 
