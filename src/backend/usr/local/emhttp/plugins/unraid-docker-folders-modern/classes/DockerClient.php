@@ -16,6 +16,9 @@ require_once __DIR__ . '/TailscaleStatus.php';
 require_once dirname(__DIR__) . '/include/unraidUpdateStatus.php';
 // Retry for a registry rate limit, used by pullImage(). Declares functions only.
 require_once dirname(__DIR__) . '/include/pullRateLimit.php';
+// X-Registry-Auth from the docker CLI config, for private images. Functions only;
+// needs dfmImageRegistry() from pullRateLimit.php above.
+require_once dirname(__DIR__) . '/include/registryAuth.php';
 // normalizePath() and safeProjectName() for the Compose label paths. Functions only.
 require_once dirname(__DIR__) . '/include/paths.php';
 
@@ -30,6 +33,10 @@ class DockerClient
   private $lastErrorReason = '';
   // The "Digest: sha256:..." line of the last pullImage() stream, or null.
   private $lastPullDigest = null;
+  /** The docker CLI config that registry credentials are read from. Tests point it elsewhere. */
+  protected $dockerConfigPath = DFM_DOCKER_CONFIG_PATH;
+  /** Headers for the next request() only, such as X-Registry-Auth. */
+  protected $nextRequestHeaders = [];
   private $imageInfoCache = [];
   /** Cached result of readHostMemoryTotal(), null until first read. */
   private $hostMemoryTotal = null;
@@ -1673,18 +1680,30 @@ class DockerClient
   /**
    * Get remote image digest via Docker distribution API
    *
-   * Uses the Docker daemon's /distribution endpoint which leverages
-   * the daemon's configured registry credentials.
+   * Uses the Docker daemon's /distribution endpoint. The daemon holds no
+   * registry credentials of its own, so the docker CLI login for the image's
+   * registry goes with the request as X-Registry-Auth (see registryAuth.php).
    *
    * @param string $imageName Full image reference (e.g. linuxserver/plex:latest)
    * @return string|null Remote digest or null on error
    */
   public function getRemoteImageDigest($imageName)
   {
+    $auth = $this->registryAuthHeader($imageName);
+    $this->nextRequestHeaders = $auth !== null ? [$auth] : [];
     $response = $this->request('GET', "/distribution/{$imageName}/json", null, 15);
     if (!$response) return null;
 
     return $response['Descriptor']['digest'] ?? null;
+  }
+
+  /**
+   * The X-Registry-Auth header for an image, or null when the docker CLI
+   * config holds no login for its registry.
+   */
+  protected function registryAuthHeader($imageName)
+  {
+    return dfmRegistryAuthHeader($imageName, $this->dockerConfigPath);
   }
 
   /** The bare "sha256:..." part of a RepoDigest "name@sha256:..."; the input when it has no '@'. */
@@ -3515,6 +3534,12 @@ class DockerClient
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
     curl_setopt($ch, CURLOPT_HEADER, false);
     curl_setopt($ch, CURLOPT_TIMEOUT, 600); // 10 minute timeout
+    // The daemon has no registry login of its own; without this a private
+    // image fails with 401 (issue #69).
+    $auth = $this->registryAuthHeader($imageName);
+    if ($auth !== null) {
+      curl_setopt($ch, CURLOPT_HTTPHEADER, [$auth]);
+    }
 
     // Docker answers 200 as soon as the pull starts, then streams progress.
     // A pull that fails after that, such as "manifest unknown", arrives as a
@@ -4040,6 +4065,9 @@ class DockerClient
     $this->lastError = '';
     $this->lastErrorCode = 0;
     $this->lastErrorReason = '';
+    // Set by the caller for this one request; never carried to the next.
+    $extraHeaders = $this->nextRequestHeaders;
+    $this->nextRequestHeaders = [];
 
     if (!file_exists($this->socketPath)) {
       $this->lastError = "Docker socket not found: {$this->socketPath}";
@@ -4060,7 +4088,9 @@ class DockerClient
     if ($data !== null) {
       $json = json_encode($data);
       curl_setopt($ch, CURLOPT_POSTFIELDS, $json);
-      curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json', 'Content-Length: ' . strlen($json)]);
+      curl_setopt($ch, CURLOPT_HTTPHEADER, array_merge(['Content-Type: application/json', 'Content-Length: ' . strlen($json)], $extraHeaders));
+    } elseif ($extraHeaders) {
+      curl_setopt($ch, CURLOPT_HTTPHEADER, $extraHeaders);
     }
 
     $response = curl_exec($ch);
