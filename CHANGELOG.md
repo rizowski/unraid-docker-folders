@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.21-dev4
+### Fixed
+- Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)
+
 ## 2026.12.21-dev3
 ### New
 - Container cards and dashboard widget rows show quick action buttons for your most-used actions. (#41, #61)

@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "unraid-docker-folders-modern">
 <!ENTITY author "rizowski">
-<!ENTITY version "2026.12.21-dev3">
-<!ENTITY md5 "1c42aa403d2339aa638d163559835b9e">
+<!ENTITY version "2026.12.21-dev4">
+<!ENTITY md5 "03533aa15cd72b078d5dfa7887a8929a">
 <!ENTITY launch "Docker">
 <!ENTITY plugdir "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github "rizowski/unraid-docker-folders">
@@ -177,6 +177,9 @@
 
 
 
+
+###2026.12.21-dev4
+- Fixed: Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)
 ###2026.12.21-dev3
 - New: Container cards and dashboard widget rows show quick action buttons for your most-used actions. (#41, #61)
 - New: A picker lets you choose which quick actions appear, or keep automatic ranking. (#41, #61)
