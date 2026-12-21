@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026.12.21-dev3
+### New
+- Container cards and dashboard widget rows show quick action buttons for your most-used actions. (#41, #61)
+- A picker lets you choose which quick actions appear, or keep automatic ranking. (#41, #61)
+- The dashboard widget asks for confirmation before stopping or restarting a container. (#41, #61)
+
+### Improved
+- Unavailable quick actions stay in place greyed out, with the reason in a tooltip. (#41, #61)
+
+### Fixed
+- Cards no longer overflow on narrow screens or squeeze the Pull Update button. (#41, #61)
+
 ## 2026.12.21-dev2
 ### Fixed
 - Updating and checking private images now uses your saved registry login instead of failing. (#69, #70)
