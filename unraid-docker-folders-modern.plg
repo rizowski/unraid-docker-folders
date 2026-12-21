@@ -1182,6 +1182,8 @@ fi
 
 # Host Tailscale/LAN status cache (and any half-written temp file) in /var/run.
 rm -f "/var/run/${PLUGIN_NAME}.tailscale-host.json" "/var/run/${PLUGIN_NAME}.tailscale-host.json."*.tmp
+# The name a dev build used before the cache was renamed.
+rm -f /var/run/unraid-docker-tailscale-host.json /var/run/unraid-docker-tailscale-host.json.*.tmp
 
 # Clean up downloaded packages (keep backups)
 if [ -d "${CONFIG_DIR}" ]; then

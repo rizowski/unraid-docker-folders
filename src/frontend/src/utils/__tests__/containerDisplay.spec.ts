@@ -212,6 +212,21 @@ describe('containerWebuiUrl', () => {
         }),
       ).toBeNull();
     }
+    // Valid MagicDNS names: trailing dot, punycode, leading digits.
+    for (const [dnsName, host] of [
+      ['plex.tail1234.ts.net.', 'plex.tail1234.ts.net'],
+      ['xn--bcher-kva.tail1234.ts.net', 'xn--bcher-kva.tail1234.ts.net'],
+      ['1password.tail-scale.ts.net', '1password.tail-scale.ts.net'],
+    ]) {
+      expect(
+        resolveTailscaleWebuiUrl({
+          webui: 'http://[IP]:80/',
+          ports: [],
+          labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+          tailscale: { dnsName, magicDnsEnabled: true, online: true },
+        }),
+      ).toBe(`https://${host}/`);
+    }
   });
 
   it('substitutes [IP] and [PORT:n] -> 443 in Serve/Funnel templates', () => {

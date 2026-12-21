@@ -453,10 +453,12 @@ final class TailscaleStatusTest extends TestCase
     #[Test]
     public function rejectsDnsNamesThatAreNotHostnames(): void
     {
-        foreach (['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', ''] as $bad) {
+        foreach (['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', '', "plex.ts.net\n", 'a..b.ts.net'] as $bad) {
             $this->assertFalse(TailscaleStatus::isValidDnsHostname($bad), $bad);
         }
-        $this->assertTrue(TailscaleStatus::isValidDnsHostname('plex.example.ts.net'));
+        foreach (['plex.example.ts.net', 'xn--bcher-kva.tail1234.ts.net', '1password.tail-scale.ts.net', '123'] as $good) {
+            $this->assertTrue(TailscaleStatus::isValidDnsHostname($good), $good);
+        }
 
         $cache = TailscaleStatus::parseContainerCacheJson((string) json_encode(['containers' => [
             'x' => ['data' => ['Self' => ['DNSName' => 'evil@host.example.']]],
@@ -468,6 +470,24 @@ final class TailscaleStatusTest extends TestCase
             'Peer' => ['p' => ['HostName' => 'x', 'DNSName' => 'x/evil.ts.net.']],
         ]));
         $this->assertNull($host['peers']['x']['dnsName']);
+
+        // A newline before the trailing dot survives trim + rtrim('.'): it must still fail.
+        $host = TailscaleStatus::parseHostStatusJson((string) json_encode([
+            'BackendState' => 'Running',
+            'Peer' => ['p' => ['HostName' => 'x', 'DNSName' => "plex.ts.net\n."]],
+        ]));
+        $this->assertNull($host['peers']['x']['dnsName']);
+
+        // The host's own name replaces [IP] in every link, so it is checked too.
+        $host = TailscaleStatus::parseHostStatusJson((string) json_encode([
+            'BackendState' => 'Running',
+            'Self' => ['DNSName' => 'evil@attacker.example.', 'TailscaleIPs' => ['100.64.0.1']],
+            'MagicDNSSuffix' => 'evil/x',
+            'CurrentTailnet' => ['MagicDNSEnabled' => true],
+        ]));
+        $this->assertSame('', $host['hostFqdn']);
+        $this->assertSame('', $host['magicDns']);
+        $this->assertSame('100.64.0.1', $host['hostIp']);
     }
 
     #[Test]

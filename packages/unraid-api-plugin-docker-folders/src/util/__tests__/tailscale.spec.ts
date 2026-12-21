@@ -326,10 +326,12 @@ describe('resolveContainerTailscale & matchHostPeer', () => {
     });
 
     it('rejects DNS names that are not hostnames', () => {
-        for (const bad of ['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', '']) {
+        for (const bad of ['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', '', 'plex.ts.net\n', 'a..b.ts.net']) {
             expect(isValidDnsHostname(bad)).toBe(false);
         }
-        expect(isValidDnsHostname('plex.example.ts.net')).toBe(true);
+        for (const good of ['plex.example.ts.net', 'xn--bcher-kva.tail1234.ts.net', '1password.tail-scale.ts.net', '123']) {
+            expect(isValidDnsHostname(good)).toBe(true);
+        }
 
         const cache = parseContainerCacheJson(
             JSON.stringify({ containers: { x: { data: { Self: { DNSName: 'evil@host.example.' } } } } })
@@ -343,5 +345,23 @@ describe('resolveContainerTailscale & matchHostPeer', () => {
             })
         );
         expect(host.peers.get('x')?.dnsName).toBeNull();
+
+        const newline = parseHostStatusJson(
+            JSON.stringify({ BackendState: 'Running', Peer: { p: { HostName: 'x', DNSName: 'plex.ts.net\n.' } } })
+        );
+        expect(newline.peers.get('x')?.dnsName).toBeNull();
+
+        // The host's own name replaces [IP] in every link, so it is checked too.
+        const self = parseHostStatusJson(
+            JSON.stringify({
+                BackendState: 'Running',
+                Self: { DNSName: 'evil@attacker.example.', TailscaleIPs: ['100.64.0.1'] },
+                MagicDNSSuffix: 'evil/x',
+                CurrentTailnet: { MagicDNSEnabled: true },
+            })
+        );
+        expect(self.hostFqdn).toBe('');
+        expect(self.magicDns).toBe('');
+        expect(self.hostIp).toBe('100.64.0.1');
     });
 });

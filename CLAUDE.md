@@ -871,7 +871,8 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   that file is absent or invalid does the host peer list stand in, and then a
   peer matches only the container's explicit
   `net.unraid.docker.tailscale.hostname` label, never its name. A Tailscale
-  `dnsName` that is not a valid hostname is dropped (backend and frontend). An
+  `dnsName`, host FQDN or MagicDNS suffix that is not a valid hostname is
+  dropped (backend and frontend). An
   offline Tailscale node (`online === false`) is never the primary link.
   PR #67 also changed the default path, with the setting off: `macvlan` and
   `ipvlan` containers link to their own IP, every `[IP]` in the template is

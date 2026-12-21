@@ -114,7 +114,6 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
     if (data.BackendState !== 'Running') return empty;
 
     const self = asRecord(data.Self);
-    const dnsRaw = typeof self?.DNSName === 'string' ? self.DNSName.trim() : '';
 
     let hostIp = '';
     if (Array.isArray(self?.TailscaleIPs)) {
@@ -127,7 +126,8 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
     }
 
     const magicRaw = typeof data.MagicDNSSuffix === 'string' ? data.MagicDNSSuffix.trim() : '';
-    const magicDns = magicRaw.replace(/^\.+|\.+$/g, '');
+    const magicTrimmed = magicRaw.replace(/^\.+|\.+$/g, '');
+    const magicDns = isValidDnsHostname(magicTrimmed) ? magicTrimmed : '';
     const currentTailnet = asRecord(data.CurrentTailnet);
 
     // Tailscale still populates MagicDNSSuffix and Self.DNSName when MagicDNS is
@@ -138,7 +138,8 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
             ? currentTailnet.MagicDNSEnabled
             : magicDns !== '';
 
-    const hostFqdn = magicDnsEnabled ? dnsRaw.replace(/\.+$/, '') : '';
+    // The host name replaces [IP] in every WebUI link, so it must be a hostname too.
+    const hostFqdn = magicDnsEnabled ? (cleanDnsName(self?.DNSName) ?? '') : '';
 
     const peers = new Map<string, ContainerTailscaleInfo>();
     const rawPeers = asRecord(data.Peer);

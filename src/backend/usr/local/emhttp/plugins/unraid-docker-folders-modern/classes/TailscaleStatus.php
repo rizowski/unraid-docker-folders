@@ -64,7 +64,8 @@ class TailscaleStatus
     if ($name === '' || strlen($name) > 253) {
       return false;
     }
-    return preg_match('/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/', $name) === 1;
+    // D: without it `$` also matches before a final newline, so "host\n" would pass.
+    return preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/D', $name) === 1;
   }
 
   /**
@@ -104,7 +105,6 @@ class TailscaleStatus
     }
 
     $self = is_array($data['Self'] ?? null) ? $data['Self'] : [];
-    $dnsRaw = is_string($self['DNSName'] ?? null) ? trim($self['DNSName']) : '';
 
     $hostIp = '';
     if (is_array($self['TailscaleIPs'] ?? null)) {
@@ -118,6 +118,9 @@ class TailscaleStatus
 
     $magicRaw = is_string($data['MagicDNSSuffix'] ?? null) ? trim($data['MagicDNSSuffix']) : '';
     $magicDns = trim($magicRaw, '.');
+    if (!self::isValidDnsHostname($magicDns)) {
+      $magicDns = '';
+    }
     $currentTailnet = is_array($data['CurrentTailnet'] ?? null) ? $data['CurrentTailnet'] : [];
 
     // Tailscale still populates MagicDNSSuffix and Self.DNSName when MagicDNS is
@@ -129,7 +132,10 @@ class TailscaleStatus
       $magicDnsEnabled = $magicDns !== '';
     }
 
-    $hostFqdn = $magicDnsEnabled ? rtrim($dnsRaw, '.') : '';
+    // The host name replaces [IP] in every WebUI link, so it must be a hostname too.
+    $hostFqdn = $magicDnsEnabled && is_string($self['DNSName'] ?? null)
+      ? (self::cleanDnsName($self['DNSName']) ?? '')
+      : '';
 
     $peers = [];
     if (is_array($data['Peer'] ?? null)) {
