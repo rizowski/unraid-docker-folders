@@ -44,7 +44,7 @@ describe('parseHostStatusJson', () => {
                 MagicDNSSuffix: '.example.ts.net.',
                 CurrentTailnet: { MagicDNSEnabled: true },
                 Self: {
-                    DNSName: 'tower.example.ts.net.',
+                    DNSName: 'nas.example.ts.net.',
                     TailscaleIPs: ['fd7a:115c:a1e0::1', '100.64.0.10'],
                     // Older Tailscale versions report Self as offline while connected.
                     Online: false,
@@ -75,7 +75,7 @@ describe('parseHostStatusJson', () => {
         );
 
         expect(parsed.enabled).toBe(true);
-        expect(parsed.hostFqdn).toBe('tower.example.ts.net');
+        expect(parsed.hostFqdn).toBe('nas.example.ts.net');
         expect(parsed.hostIp).toBe('100.64.0.10');
         expect(parsed.magicDns).toBe('example.ts.net');
         expect(parsed.peers.get('grafana')).toEqual({
@@ -94,7 +94,7 @@ describe('parseHostStatusJson', () => {
                 MagicDNSSuffix: 'example.ts.net',
                 CurrentTailnet: { MagicDNSEnabled: false },
                 Self: {
-                    DNSName: 'tower.example.ts.net.',
+                    DNSName: 'nas.example.ts.net.',
                     TailscaleIPs: ['100.64.0.10'],
                 },
                 Peer: {
@@ -246,7 +246,7 @@ describe('detectHostNetworkInfo, getHostTailscalePeers, and TTL/in-flight cachin
         BackendState: 'Running',
         MagicDNSSuffix: 'example.ts.net',
         CurrentTailnet: { MagicDNSEnabled: true },
-        Self: { DNSName: 'tower.example.ts.net.', TailscaleIPs: ['100.64.0.10'] },
+        Self: { DNSName: 'nas.example.ts.net.', TailscaleIPs: ['100.64.0.10'] },
         Peer: {
             p1: { HostName: 'grafana', DNSName: 'grafana.example.ts.net.', Online: true },
         },
@@ -263,7 +263,7 @@ describe('detectHostNetworkInfo, getHostTailscalePeers, and TTL/in-flight cachin
         expect(runTailscale).toHaveBeenCalledTimes(1);
         expect(first).toEqual({
             tailscale_enabled: '1',
-            tailscale_host_fqdn: 'tower.example.ts.net',
+            tailscale_host_fqdn: 'nas.example.ts.net',
             tailscale_host_ip: '100.64.0.10',
             tailscale_magicdns: 'example.ts.net',
             server_lan_ip: '192.168.1.10',

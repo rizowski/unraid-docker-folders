@@ -12,7 +12,7 @@ vi.mock('../../util/timezone.js', () => ({
 vi.mock('../../util/tailscale.js', () => ({
     detectHostNetworkInfo: vi.fn(async () => ({
         tailscale_enabled: '1',
-        tailscale_host_fqdn: 'tower.example.ts.net',
+        tailscale_host_fqdn: 'nas.example.ts.net',
         tailscale_host_ip: '100.64.0.10',
         tailscale_magicdns: 'example.ts.net',
         server_lan_ip: '192.168.1.10',
@@ -42,7 +42,7 @@ describe('SettingsService', () => {
                 expect.arrayContaining([
                     { key: 'server_timezone', value: 'America/Denver' },
                     { key: 'tailscale_enabled', value: '1' },
-                    { key: 'tailscale_host_fqdn', value: 'tower.example.ts.net' },
+                    { key: 'tailscale_host_fqdn', value: 'nas.example.ts.net' },
                     { key: 'tailscale_host_ip', value: '100.64.0.10' },
                     { key: 'tailscale_magicdns', value: 'example.ts.net' },
                     { key: 'server_lan_ip', value: '192.168.1.10' },

@@ -42,7 +42,7 @@ final class TailscaleStatusTest extends TestCase
             'MagicDNSSuffix' => 'example.ts.net',
             'CurrentTailnet' => ['MagicDNSEnabled' => true],
             'Self' => [
-                'DNSName' => 'tower.example.ts.net.',
+                'DNSName' => 'nas.example.ts.net.',
                 'TailscaleIPs' => ['fd7a:115c:a1e0::1', '100.64.0.10'],
                 // Older Tailscale versions report Self as offline while connected.
                 'Online' => false,
@@ -79,7 +79,7 @@ final class TailscaleStatusTest extends TestCase
         $parsed = TailscaleStatus::parseHostStatusJson((string) $json);
 
         $this->assertTrue($parsed['enabled']);
-        $this->assertSame('tower.example.ts.net', $parsed['hostFqdn']);
+        $this->assertSame('nas.example.ts.net', $parsed['hostFqdn']);
         $this->assertSame('100.64.0.10', $parsed['hostIp']);
         $this->assertSame('example.ts.net', $parsed['magicDns']);
         $this->assertTrue($parsed['magicDnsEnabled']);
@@ -101,7 +101,7 @@ final class TailscaleStatusTest extends TestCase
             'MagicDNSSuffix' => 'example.ts.net',
             'CurrentTailnet' => ['MagicDNSEnabled' => false],
             'Self' => [
-                'DNSName' => 'tower.example.ts.net.',
+                'DNSName' => 'nas.example.ts.net.',
                 'TailscaleIPs' => ['100.64.0.10'],
             ],
             'Peer' => [
@@ -128,7 +128,7 @@ final class TailscaleStatusTest extends TestCase
     {
         $stopped = TailscaleStatus::parseHostStatusJson((string) json_encode([
             'BackendState' => 'Stopped',
-            'Self' => ['DNSName' => 'tower.example.ts.net.'],
+            'Self' => ['DNSName' => 'nas.example.ts.net.'],
         ]));
         $this->assertFalse($stopped['enabled']);
         $this->assertSame('', $stopped['hostFqdn']);
@@ -343,7 +343,7 @@ final class TailscaleStatusTest extends TestCase
                         'MagicDNSSuffix' => 'example.ts.net',
                         'CurrentTailnet' => ['MagicDNSEnabled' => true],
                         'Self' => [
-                            'DNSName' => 'tower.example.ts.net.',
+                            'DNSName' => 'nas.example.ts.net.',
                             'TailscaleIPs' => ['100.64.0.10'],
                         ],
                         'Peer' => [
@@ -427,7 +427,7 @@ final class TailscaleStatusTest extends TestCase
                 $tsCalls++;
                 return ['exit_code' => 0, 'stdout' => (string) json_encode([
                     'BackendState' => 'Running',
-                    'Self' => ['DNSName' => 'tower.example.ts.net.'],
+                    'Self' => ['DNSName' => 'nas.example.ts.net.'],
                     'Peer' => ['p1' => ['HostName' => 'plex', 'DNSName' => 'plex.example.ts.net.', 'Online' => true]],
                 ]), 'stderr' => '', 'timed_out' => false];
             }
