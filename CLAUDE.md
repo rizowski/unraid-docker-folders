@@ -918,11 +918,12 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   stream, both backends) first run `docker compose config --quiet` with the
   same files, project name, env file, cwd and environment as the real command
   (`ComposeManager::preflight()`, `ComposeService.preflight()`). Restart runs
-  it once, before `down`. A failure stops the action, with two exceptions: a
-  check that times out (30 s) before `up` or `pull`, and a missing service
-  `env_file` before a pull, which `pull` does not read. A timeout does stop a
-  restart, because `down` could work and `up` then fail. The result has compose's whole text in `output`
-  and its first line that is not a warning in `error`, which the
+  it once, before `down`. A failure stops the action. A check that times out
+  (30 s) stops only a restart, because `down` could work and `up` then fail;
+  `up` and `pull` go ahead. A missing service `env_file` stops a pull too:
+  Compose 2.32.4 reads it there, although newer versions do not. The result has
+  compose's whole text in `output` and its first line that is not a warning in
+  `error`, which the
   stream's `error` message repeats for the batch update view, which has no
   log. The stream also writes the text to the log, and its `error` event
   carries `explanation` (`{code, summary, hint, subject, service, env_vars}`)

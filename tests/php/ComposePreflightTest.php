@@ -221,14 +221,16 @@ final class ComposePreflightTest extends TestCase
     }
 
     #[Test]
-    public function aMissingServiceEnvFileStopsUpButNotPull(): void
+    public function aMissingServiceEnvFileStopsEveryActionAndIsNamedInTheError(): void
     {
+        // Compose 2.32.4 reads a service's env_file for `pull` too, and fails on a missing one.
         $this->fakeConfig("echo 'env file /srv/web/missing.env not found: stat /srv/web/missing.env: no such file or directory'; exit 1");
 
-        $this->assertTrue($this->manager->stackPull('web')['success']);
-        $this->assertTrue($this->manager->stackPullStreaming('web', function () {}, function () {})['success']);
-        $this->assertFalse($this->manager->stackUp('web')['success']);
-        $this->assertFalse($this->manager->stackRestart('web')['success']);
+        foreach (['stackPull', 'stackUp', 'stackRestart'] as $method) {
+            $result = $this->manager->$method('web');
+            $this->assertFalse($result['success'], $method);
+            $this->assertStringContainsString('env file /srv/web/missing.env not found', $result['error'], $method);
+        }
     }
 
     #[Test]

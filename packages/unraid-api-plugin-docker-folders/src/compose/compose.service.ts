@@ -747,14 +747,13 @@ export class ComposeService {
      * go ahead and report for themselves. A restart stops: its `down` can work
      * where its `up` fails, and that leaves the stack down.
      *
-     * @param action `pull` never reads a service's env_file, so a missing one
-     * does not stop it.
+     * @param forRestart True when the action is a restart.
      * @returns null when the action may run, else a failed result: `output`
      * holds compose's whole text, `error` its error line.
      */
     private async preflight(
         projectName: string,
-        action: PreflightAction = 'up'
+        forRestart = false
     ): Promise<DockerFoldersComposeActionResult | null> {
         const { args, stack } = this.stackArgs(projectName);
         const timeoutMs = 30_000;
@@ -762,11 +761,10 @@ export class ComposeService {
             cwd: this.cwdFor(stack),
             timeoutMs,
         });
-        if (result.success || (result.timedOut && action !== 'restart')) return null;
+        if (result.success || (result.timedOut && !forRestart)) return null;
 
         const failed = this.toActionResult(result, timeoutMs);
         const text = (result.timedOut ? failed.error : failed.output?.trim()) || 'The compose file could not be resolved.';
-        if (action === 'pull' && /env file .+ not found/i.test(text)) return null;
         // The batch update view shows only `error`, with no log.
         return { ...failed, output: text, error: `the compose file did not pass its check: ${errorLine(text)}` };
     }
@@ -807,7 +805,7 @@ export class ComposeService {
     /** `ComposeManager::stackRestart`: down, then (only if down succeeded) up, outputs joined with "\n". */
     async stackRestart(projectName: string): Promise<DockerFoldersComposeActionResult> {
         // Check before down, so a broken file never leaves the stack torn down.
-        const blocked = await this.preflight(projectName, 'restart');
+        const blocked = await this.preflight(projectName, true);
         if (blocked) return blocked;
 
         const downResult = await this.stackDown(projectName);
@@ -819,7 +817,7 @@ export class ComposeService {
     }
 
     async stackPull(projectName: string): Promise<DockerFoldersComposeActionResult> {
-        const blocked = await this.preflight(projectName, 'pull');
+        const blocked = await this.preflight(projectName);
         if (blocked) return blocked;
 
         const { args, stack } = this.stackArgs(projectName);
@@ -1174,7 +1172,7 @@ export class ComposeService {
         try {
             subscriber.next({ type: 'status', message: `Pulling images for ${projectName}...` });
 
-            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber, 'pull')) return;
+            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber)) return;
 
             const { args, stack } = this.stackArgs(projectName);
             subscriber.next({ type: 'phase', phase: 'pulling', message: 'Pulling images...' });
@@ -1215,11 +1213,10 @@ export class ComposeService {
     private async preflightStreaming(
         projectName: string,
         failurePrefix: string,
-        subscriber: Subscriber<DockerFoldersComposeStreamEvent>,
-        action: PreflightAction = 'up'
+        subscriber: Subscriber<DockerFoldersComposeStreamEvent>
     ): Promise<boolean> {
         subscriber.next({ type: 'phase', phase: 'checking', message: 'Checking the compose file...' });
-        const blocked = await this.preflight(projectName, action);
+        const blocked = await this.preflight(projectName);
         if (blocked === null) return false;
 
         const text = blocked.output ?? '';
@@ -1742,9 +1739,6 @@ function safeUnlink(path: string): void {
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
-
-/** The action a compose file check runs for. See `ComposeService.preflight`. */
-type PreflightAction = 'up' | 'pull' | 'restart';
 
 /** See `toActionResult` for why this exists instead of trusting PHP's `2>&1`. */
 function mergeOutput(result: ComposeExecResult): string {

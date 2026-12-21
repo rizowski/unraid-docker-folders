@@ -996,14 +996,15 @@ describe('ComposeService', () => {
             expect(result.output).toContain('level=warning');
         });
 
-        it('lets a pull run when only a service env_file is missing, but not up or restart', async () => {
+        it('stops every action, pull included, when a service env_file is missing', async () => {
+            // Compose 2.32.4 reads a service's env_file for `pull` too, and fails on a missing one.
             failCheck('env file /srv/web/missing.env not found: stat /srv/web/missing.env: no such file or directory');
 
-            expect((await service.stackPull('demo')).success).toBe(true);
-            fake.setStream(() => [{ type: 'result', success: true, exitCode: 0, timedOut: false }]);
-            expect((await collect(service.streamStackPull('demo'))).map((e) => e.type)).toContain('complete');
-            expect((await service.stackUp('demo')).success).toBe(false);
-            expect((await service.stackRestart('demo')).success).toBe(false);
+            for (const run of [() => service.stackUp('demo'), () => service.stackPull('demo'), () => service.stackRestart('demo')]) {
+                const result = await run();
+                expect(result.success).toBe(false);
+                expect(result.error).toContain('env file /srv/web/missing.env not found');
+            }
         });
 
         it('goes ahead when the check times out', async () => {

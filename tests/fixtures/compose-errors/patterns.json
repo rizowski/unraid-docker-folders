@@ -82,6 +82,11 @@
       "expect": { "code": "build_failed", "subject": null, "service": null }
     },
     {
+      "name": "a failed build, as Compose 2.32.4 prints it",
+      "text": " app Pulling \n app Warning pull access denied for acme/app, repository does not exist or may require 'docker login': denied\n#0 building with \"default\" instance using docker driver\nfailed to solve: failed to compute cache key: \"/nofile\": not found",
+      "expect": { "code": "build_failed", "subject": null, "service": null }
+    },
+    {
       "name": "a failed build names a base image that could not be fetched",
       "text": "failed to solve: acme/base:1: failed to resolve source metadata for docker.io/acme/base:1: pull access denied",
       "expect": { "code": "build_failed", "subject": null, "service": null }

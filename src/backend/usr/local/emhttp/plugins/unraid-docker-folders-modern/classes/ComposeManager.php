@@ -1202,17 +1202,16 @@ class ComposeManager
    * go ahead and report for themselves. A restart stops: its `down` can work
    * where its `up` fails, and that leaves the stack down.
    *
-   * @param string $action 'up', 'pull' or 'restart'. `pull` never reads a
-   *                       service's env_file, so a missing one does not stop it.
+   * @param bool $forRestart True when the action is a restart.
    * @return array|null null when the action may run, else a failed result:
    *                    `output` holds compose's whole text, `error` its error line.
    */
-  public function preflight($projectName, $action = 'up')
+  public function preflight($projectName, $forRestart = false)
   {
     $result = $this->execCommand($this->composeCmdFor($projectName) . ' config --quiet 2>&1', $this->preflightTimeout);
     // -1 is execCommand()'s exit code for a timeout.
     $timedOut = ($result['exit_code'] ?? null) === -1;
-    if ($result['success'] || ($timedOut && $action !== 'restart')) {
+    if ($result['success'] || ($timedOut && !$forRestart)) {
       return null;
     }
 
@@ -1220,9 +1219,6 @@ class ComposeManager
     $text = trim($timedOut ? $result['error'] : $result['output'] . "\n" . ($result['error'] ?? ''));
     if ($text === '') {
       $text = 'The compose file could not be resolved.';
-    }
-    if ($action === 'pull' && preg_match('/env file .+ not found/i', $text)) {
-      return null;
     }
 
     return [
@@ -1512,10 +1508,10 @@ class ComposeManager
    *
    * @return array|null
    */
-  private function preflightStreaming($projectName, $onPhase, $onLine, $action = 'up')
+  private function preflightStreaming($projectName, $onPhase, $onLine)
   {
     call_user_func($onPhase, 'checking', 'Checking the compose file...');
-    $blocked = $this->preflight($projectName, $action);
+    $blocked = $this->preflight($projectName);
     if ($blocked === null) {
       return null;
     }
@@ -1554,7 +1550,7 @@ class ComposeManager
    */
   public function stackPullStreaming($projectName, $onPhase, $onLine)
   {
-    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine, 'pull');
+    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine);
     if ($blocked !== null) {
       return $blocked;
     }
@@ -1663,7 +1659,7 @@ class ComposeManager
   public function stackRestart($projectName)
   {
     // Check before down, so a broken file never leaves the stack torn down.
-    $blocked = $this->preflight($projectName, 'restart');
+    $blocked = $this->preflight($projectName, true);
     if ($blocked !== null) {
       return $blocked;
     }
@@ -1684,7 +1680,7 @@ class ComposeManager
    */
   public function stackPull($projectName)
   {
-    $blocked = $this->preflight($projectName, 'pull');
+    $blocked = $this->preflight($projectName);
     if ($blocked !== null) {
       return $blocked;
     }
