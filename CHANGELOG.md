@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.21-dev2
+### Fixed
+- Updating and checking private images now uses your saved registry login instead of failing. (#69, #70)
+
 ## 2026.12.21-dev1
 ### New
 - Container WebUI links can open through Tailscale, with a setting to choose the preferred host. (#67)
