@@ -43,6 +43,9 @@
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>
     </testsuite>
+    <testsuite name="RegistryAuth">
+      <file>RegistryAuthTest.php</file>
+    </testsuite>
     <testsuite name="UpdateCheck">
       <file>UpdateCheckTest.php</file>
       <file>PickLocalDigestTest.php</file>
