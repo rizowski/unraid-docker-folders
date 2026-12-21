@@ -3,10 +3,14 @@
  * row. Shared by the Folders app and the dashboard widget, which are two
  * iframes on one origin and so read the same localStorage keys.
  *
- * A row shows the top QUICK_ACTION_SLOTS actions as buttons, and the kebab menu
- * lists the same ones first. Automatic mode ranks actions by how often this
- * browser ran them. A chosen set replaces the ranking and never moves on its
- * own. Remove, Pull Update, Adopt, Autostart and WebUI are fixed, not quick.
+ * A row shows QUICK_ACTION_SLOTS actions as buttons, and the kebab menu lists
+ * the same ones first. In automatic mode, how often this browser ran each action
+ * decides which actions hold a slot, but never where they sit: an action keeps
+ * its slot until a more used one takes that slot (reconcileSlots). A chosen set
+ * replaces the counts and never moves on its own. Every row shows the same
+ * action in the same slot; one that does not fit a container's state stays as
+ * a greyed-out button. Remove, Pull Update, Adopt, Autostart and WebUI are
+ * fixed, not quick.
  */
 import { ref } from 'vue';
 import { safeLocalStorageGetJson, safeLocalStorageSet } from '@/utils/safeStorage';
@@ -15,9 +19,11 @@ import { CONSOLE_ICON, DOWNLOAD_ICON, EDIT_ICON, HALT_ICON, LOGS_ICON, REFRESH_I
 
 export const QUICK_ACTION_USAGE_KEY = 'docker-folders-action-usage';
 export const QUICK_ACTION_CHOSEN_KEY = 'docker-folders-quick-actions-chosen';
+/** Automatic mode's slot order, one list per surface (QuickScope). */
+export const QUICK_ACTION_ORDER_KEY = 'docker-folders-quick-actions-order';
 
 /** Buttons a container row shows, and menu entries above the divider. */
-export const QUICK_ACTION_SLOTS = 4;
+export const QUICK_ACTION_SLOTS = 3;
 
 export type QuickActionId = 'edit' | 'start-stop' | 'logs' | 'restart' | 'console' | 'force-update' | 'check-updates' | 'schedules';
 
@@ -31,8 +37,8 @@ export interface QuickActionMeta {
 }
 
 /**
- * Also the tie-break order. With no usage yet this gives Edit, Start/Stop,
- * Logs, Restart.
+ * The default order, and the tie-break order. With no usage yet the slots are
+ * Edit, Start/Stop, Logs.
  */
 export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
   { id: 'edit', label: 'Edit', icon: EDIT_ICON },
@@ -52,10 +58,22 @@ export const QUICK_ACTIONS: readonly QuickActionMeta[] = [
  */
 export const WIDGET_QUICK_ACTIONS: readonly CoreQuickActionId[] = ['edit', 'start-stop', 'logs', 'restart', 'console'];
 
-/** Buttons a narrow widget tile shows. The kebab still lists all the ranked ones. */
+/**
+ * The Folders app ranks every quick action and the widget only the ones it can
+ * run, so each keeps its own slot order. Otherwise a slot the app gave to
+ * Schedules would leave the widget a button short.
+ */
+export type QuickScope = 'folders' | 'widget';
+export const QUICK_SCOPE_CANDIDATES: Record<QuickScope, readonly QuickActionId[]> = {
+  folders: QUICK_ACTIONS.map((a) => a.id),
+  widget: WIDGET_QUICK_ACTIONS,
+};
+const SCOPES = Object.keys(QUICK_SCOPE_CANDIDATES) as QuickScope[];
+
+/** Buttons a narrow widget tile shows. The kebab still lists every slot. */
 export const NARROW_QUICK_SLOTS = 2;
 
-/** The ranked ids that get a button: all of them, or the top few on a narrow tile. */
+/** The slot ids that get a button: all of them, or the first few on a narrow tile. */
 export const visibleQuickIds = (ids: readonly QuickActionId[], narrow: boolean): QuickActionId[] => ids.slice(0, narrow ? NARROW_QUICK_SLOTS : QUICK_ACTION_SLOTS);
 
 /**
@@ -78,25 +96,40 @@ export function startStopFor(state: string): { label: string; icon: string; comm
   return { label: 'Start', icon: START_ICON, command: 'start', tone: 'success' };
 }
 
-/** Which core actions fit a container's state. The one rule behind both the buttons and the menu entries. */
-export function coreQuickAvailability(ctx: { running: boolean; compose: boolean; canEdit: boolean }): Record<CoreQuickActionId, boolean> {
-  return { edit: ctx.canEdit, 'start-stop': true, restart: ctx.running, logs: !ctx.compose, console: ctx.running && !ctx.compose };
+/** Why a quick action cannot run on a container right now. Absent means it can. */
+export type QuickUnavailable = Partial<Record<QuickActionId, string>>;
+
+export const NOT_RUNNING_HINT = 'Only available while the container runs.';
+export const COMPOSE_HINT = 'Not available for Compose containers.';
+
+/**
+ * Which core actions fit a container's state, with the reason for each one
+ * that does not. The one rule behind both the buttons and the menu entries.
+ * `editHint` is given when the container cannot be edited.
+ */
+export function coreQuickUnavailable(ctx: { running: boolean; compose: boolean; editHint?: string }): Partial<Record<CoreQuickActionId, string>> {
+  const why: Partial<Record<CoreQuickActionId, string>> = {};
+  if (ctx.editHint) why.edit = ctx.editHint;
+  if (!ctx.running) why.restart = NOT_RUNNING_HINT;
+  if (ctx.compose) why.logs = COMPOSE_HINT;
+  if (ctx.compose || !ctx.running) why.console = ctx.compose ? COMPOSE_HINT : NOT_RUNNING_HINT;
+  return why;
 }
 
 /**
  * Kebab entries for the core actions, tagged with their id (`track`) so a pick
- * counts like a button press. `show` follows coreQuickAvailability. `edit`
+ * counts like a button press. `show` follows coreQuickUnavailable. `edit`
  * adds what differs per surface (the link, or the disabled hint).
  */
 export function coreQuickMenuItems(ctx: { state: string; compose: boolean; busy?: boolean; edit: Partial<KebabMenuItem> }): Record<CoreQuickActionId, KebabMenuItem> {
   const ss = startStopFor(ctx.state);
-  const ok = coreQuickAvailability({ running: ctx.state === 'running', compose: ctx.compose, canEdit: true });
+  const why = coreQuickUnavailable({ running: ctx.state === 'running', compose: ctx.compose });
   const disabled = ctx.busy || undefined;
   return {
     'start-stop': { label: ss.label, icon: ss.icon, action: ss.command, track: 'start-stop', class: ss.tone === 'error' ? 'text-error' : 'text-success', disabled },
-    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: ok.restart, disabled },
-    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: ok.console },
-    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: ok.logs },
+    restart: { label: 'Restart', icon: RESTART_ICON, action: 'restart', track: 'restart', class: 'text-primary', show: !why.restart, disabled },
+    console: { label: 'Console', icon: CONSOLE_ICON, action: 'console', track: 'console', show: !why.console },
+    logs: { label: 'Logs', icon: LOGS_ICON, action: 'logs', track: 'logs', show: !why.logs },
     edit: { label: 'Edit', icon: EDIT_ICON, track: 'edit', ...ctx.edit },
   };
 }
@@ -114,15 +147,20 @@ export interface QuickActionButton {
   solid?: boolean;
   /** Set for a plain link, such as Edit on an Unraid template. */
   href?: string;
+  /** Set when the action does not fit this container: the slot stays, greyed out, with this as its tooltip. */
+  unavailable?: string;
 }
 
 /**
- * Turn resolved ids into buttons. Edit becomes a link when the container has
- * an edit URL. Start/Stop takes its label and icon from `state`.
+ * Turn slot ids into buttons. Edit becomes a link when the container has an
+ * edit URL. Start/Stop takes its label and icon from `state`. An id with a
+ * reason in `unavailable` keeps its slot as a disabled button.
  */
-export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: string; state?: string } = {}): QuickActionButton[] {
+export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: string; state?: string; unavailable?: QuickUnavailable } = {}): QuickActionButton[] {
   return ids.map((id) => {
     const meta = QUICK_ACTIONS.find((a) => a.id === id)!;
+    const why = ctx.unavailable?.[id];
+    if (why) return { id, label: meta.label, icon: meta.icon, unavailable: why };
     if (id === 'start-stop') {
       const { label, icon, tone } = startStopFor(ctx.state ?? '');
       return { id, label, icon, tone, solid: true };
@@ -133,7 +171,7 @@ export function toQuickButtons(ids: readonly QuickActionId[], ctx: { editUrl?: s
 }
 
 /**
- * Menu entries for the top ids in rank order, then a divider. KebabMenu drops
+ * Menu entries for the slot ids in slot order, then a divider. KebabMenu drops
  * the divider when nothing else follows it.
  */
 export function topMenuItems(topIds: readonly QuickActionId[], byId: Partial<Record<QuickActionId, KebabMenuItem>>): KebabMenuItem[] {
@@ -169,14 +207,54 @@ function readChosen(): QuickActionId[] | null {
   return raw.length > 0 && known.length === 0 ? null : known;
 }
 
+/** The stored slot order per scope, unvalidated: reconcileSlots cleans it up. */
+function readOrder(): Partial<Record<QuickScope, unknown>> {
+  const raw = safeLocalStorageGetJson(QUICK_ACTION_ORDER_KEY);
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+/**
+ * Automatic mode's slots for one set of candidates. Counts decide which
+ * actions hold a slot; `previous` decides where. An action outside the slots
+ * gets in only when it was used more often than the least used action inside,
+ * and then it takes that action's slot. Nothing else moves, and a tie never
+ * swaps, so a click on a shown button can never reorder the row.
+ *
+ * `previous` is the stored order. Anything unknown, repeated or outside the
+ * candidates is dropped, and empty slots fill in default order, so a first
+ * use, or a user with counts from before slots were stored, starts from the
+ * default order.
+ */
+export function reconcileSlots(previous: unknown, counts: Readonly<Record<string, number>>, candidates: readonly QuickActionId[]): QuickActionId[] {
+  const size = Math.min(QUICK_ACTION_SLOTS, candidates.length);
+  const kept = Array.isArray(previous) ? [...new Set(previous.filter((id): id is QuickActionId => candidates.includes(id)))] : [];
+  const slots = [...kept, ...candidates.filter((id) => !kept.includes(id))].slice(0, size);
+  const used = (id: QuickActionId) => counts[id] ?? 0;
+  // Each swap raises the total count held by the slots, so this ends.
+  for (;;) {
+    // Most used outsider; ties go to the default order (candidates order).
+    const challenger = candidates.filter((id) => !slots.includes(id)).reduce<QuickActionId | null>((best, id) => (best === null || used(id) > used(best) ? id : best), null);
+    // Least used slot; ties evict the action latest in the default order.
+    const weakest = slots.reduce((w, id, i) => {
+      const cur = slots[w]!;
+      return used(id) < used(cur) || (used(id) === used(cur) && candidates.indexOf(id) > candidates.indexOf(cur)) ? i : w;
+    }, 0);
+    if (challenger === null || slots.length === 0 || used(challenger) <= used(slots[weakest]!)) return slots;
+    slots[weakest] = challenger;
+  }
+}
+
 const counts = ref(readCounts());
 const chosen = ref(readChosen());
+const order = ref(readOrder());
 
-// The other iframe writes the same keys; follow it.
+// The other iframe writes the same keys; follow it. Read only: a write here
+// would bounce between the two frames.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === QUICK_ACTION_USAGE_KEY || e.key === null) counts.value = readCounts();
     if (e.key === QUICK_ACTION_CHOSEN_KEY || e.key === null) chosen.value = readChosen();
+    if (e.key === QUICK_ACTION_ORDER_KEY || e.key === null) order.value = readOrder();
   });
 }
 
@@ -184,10 +262,19 @@ if (typeof window !== 'undefined') {
 export function recordQuickAction(id: string): void {
   if (!isQuickActionId(id)) return;
   // Re-read first so two open frames do not overwrite each other's counts.
-  const next = readCounts();
-  next[id] = (next[id] ?? 0) + 1;
+  const before = readCounts();
+  const stored = readOrder();
+  const next = { ...before, [id]: (before[id] ?? 0) + 1 };
+  // Settle each scope's slots against the old counts first: that is the order
+  // on screen, even when nothing was stored yet. Then let the new count move
+  // at most the slots it wins.
+  const nextOrder = Object.fromEntries(
+    SCOPES.map((scope) => [scope, reconcileSlots(reconcileSlots(stored[scope], before, QUICK_SCOPE_CANDIDATES[scope]), next, QUICK_SCOPE_CANDIDATES[scope])]),
+  );
   counts.value = next;
+  order.value = nextOrder;
   safeLocalStorageSet(QUICK_ACTION_USAGE_KEY, JSON.stringify(next));
+  safeLocalStorageSet(QUICK_ACTION_ORDER_KEY, JSON.stringify(nextOrder));
 }
 
 /** Pick the set by hand. Capped at the slot count; an empty set is allowed. A stored set of the old two-id shape stays valid. */
@@ -207,18 +294,17 @@ export function resetQuickActions(): void {
 }
 
 /**
- * The actions to show for one container. `available` holds the ids valid for
- * its state. Chosen mode shows the chosen ones that are valid, in the order
- * chosen. Automatic mode ranks by count, then by QUICK_ACTIONS order.
- * It never applies the narrow limit; a widget row does that (visibleQuickIds).
+ * The quick action slots of a surface, in order. The same for every container:
+ * a row greys out the ones that do not fit its container (toQuickButtons), so
+ * each action stays in its column. Chosen mode gives the chosen ids this
+ * surface can run, in the order chosen. Automatic mode gives the stable slots
+ * (reconcileSlots). It never applies the narrow limit; a widget row does that
+ * (visibleQuickIds).
  */
-export function resolveQuickActions(available: readonly QuickActionId[]): QuickActionId[] {
-  const valid = new Set(available);
-  if (chosen.value) return chosen.value.filter((id) => valid.has(id)).slice(0, QUICK_ACTION_SLOTS);
-  return QUICK_ACTIONS.map((a) => a.id)
-    .filter((id) => valid.has(id))
-    .sort((a, b) => (counts.value[b] ?? 0) - (counts.value[a] ?? 0))
-    .slice(0, QUICK_ACTION_SLOTS);
+export function resolveQuickActions(scope: QuickScope): QuickActionId[] {
+  const candidates = QUICK_SCOPE_CANDIDATES[scope];
+  if (chosen.value) return chosen.value.filter((id) => candidates.includes(id));
+  return reconcileSlots(order.value[scope], counts.value, candidates);
 }
 
 export function useQuickActions() {

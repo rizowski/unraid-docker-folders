@@ -320,9 +320,9 @@ describe('WidgetApp', () => {
     });
     const { wrapper } = await mountWidget([compose], []);
     const items = await openMenu(wrapper, 'app');
-    // Edit is not available, so it falls below the divider; Logs and Console are hidden for compose.
-    expect(items.map((i) => i.text())).toEqual(['Stop', 'Restart', 'Edit']);
-    expect(items[2].attributes('disabled')).toBeDefined();
+    // Edit keeps its slot at the top, disabled; Logs and Console are hidden for compose.
+    expect(items.map((i) => i.text())).toEqual(['Edit', 'Stop', 'Restart']);
+    expect(items[0].attributes('disabled')).toBeDefined();
   });
 
   describe('stats', () => {

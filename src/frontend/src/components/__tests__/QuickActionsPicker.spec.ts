@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import QuickActionsPicker from '../QuickActionsPicker.vue';
-import { WIDGET_QUICK_ACTIONS, setChosenQuickActions, useQuickActions } from '@/utils/quickActions';
+import { setChosenQuickActions, useQuickActions } from '@/utils/quickActions';
 
-const mountPicker = () => mount(QuickActionsPicker, { props: { supported: WIDGET_QUICK_ACTIONS } });
+const mountPicker = () => mount(QuickActionsPicker, { props: { scope: 'widget' } });
 
 describe('QuickActionsPicker with a limited surface', () => {
   beforeEach(() => {
@@ -17,22 +17,22 @@ describe('QuickActionsPicker with a limited surface', () => {
     const edit = w.get('[data-test="quick-edit"]');
     expect((edit.element as HTMLInputElement).disabled).toBe(false);
     await edit.setValue(true);
-    // Four ids fit, so nothing is dropped yet.
-    expect(useQuickActions().chosen.value).toEqual(['force-update', 'check-updates', 'schedules', 'edit']);
+    // The set is full, so the oldest card-only id makes room.
+    expect(useQuickActions().chosen.value).toEqual(['check-updates', 'schedules', 'edit']);
   });
 
-  it('at four, a new supported id drops the oldest card-only id', async () => {
-    setChosenQuickActions(['force-update', 'check-updates', 'schedules', 'logs']);
+  it('at three, a new supported id drops the oldest card-only id', async () => {
+    setChosenQuickActions(['force-update', 'schedules', 'logs']);
     const w = mountPicker();
     await w.get('[data-test="quick-edit"]').setValue(true);
-    expect(useQuickActions().chosen.value).toEqual(['check-updates', 'schedules', 'logs', 'edit']);
+    expect(useQuickActions().chosen.value).toEqual(['schedules', 'logs', 'edit']);
   });
 
   it('keeps supported ids and drops card-only ids first when the set overflows', async () => {
-    setChosenQuickActions(['force-update', 'edit', 'logs', 'console']);
+    setChosenQuickActions(['force-update', 'edit', 'logs']);
     const w = mountPicker();
     await w.get('[data-test="quick-restart"]').setValue(true);
-    expect(useQuickActions().chosen.value).toEqual(['edit', 'logs', 'console', 'restart']);
+    expect(useQuickActions().chosen.value).toEqual(['edit', 'logs', 'restart']);
   });
 
   it('keeps a card-only id while there is room', async () => {
@@ -42,14 +42,14 @@ describe('QuickActionsPicker with a limited surface', () => {
     expect(useQuickActions().chosen.value).toEqual(['force-update', 'logs']);
   });
 
-  it('automatic mode checks the four widget defaults', () => {
+  it('automatic mode checks the three widget defaults', () => {
     const w = mountPicker();
     const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs', 'quick-restart']);
+    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs']);
   });
 
-  it('still caps the supported ids at four', () => {
-    setChosenQuickActions(['edit', 'start-stop', 'logs', 'restart']);
+  it('still caps the supported ids at three', () => {
+    setChosenQuickActions(['edit', 'start-stop', 'logs']);
     const w = mountPicker();
     expect((w.get('[data-test="quick-console"]').element as HTMLInputElement).disabled).toBe(true);
   });

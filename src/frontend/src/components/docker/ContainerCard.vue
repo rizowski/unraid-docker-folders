@@ -129,18 +129,22 @@
         </div>
       </template>
       <template v-else>
-      <QuickActionButtons :items="quickButtons" :container-name="container.name" @run="runQuickAction" />
+      <!-- State buttons sit left of the fixed group, so a row that has them
+           does not push the quick buttons, Autostart, WebUI or the kebab out
+           of their columns. -->
       <button v-if="isStopped" @click="confirmAction = 'remove'" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="20" /></button>
       <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="20" /></button>
       <!-- Adopt: only for a container Unraid does not manage yet -->
       <button v-if="canAdopt" @click.stop="openAdopt" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text" title="Adopt into Unraid — let Unraid manage this container"><IconAdopt :size="20" /></button>
       </template>
+      <div class="flex items-center gap-3 ml-auto">
+      <QuickActionButtons v-if="!isActionInProgress" :items="quickButtons" :container-name="container.name" @run="runQuickAction" />
       <!-- Autostart toggle -->
       <button v-if="isManaged" @click.stop="handleToggleAutostart" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed" :class="container.autostart ? 'text-success' : 'text-text-secondary hover:text-success'" :title="container.autostart ? 'Autostart: ON (click to disable)' : 'Autostart: OFF (click to enable)'"><IconAutostart :size="20" /></button>
       <span v-else class="flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="`Autostart: ${manageHint}`"><IconAutostart :size="20" /></span>
       <!-- WebUI (always shown, disabled when no webui) -->
-      <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="20" /></a>
-      <span v-else class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="20" /></span>
+      <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="flex items-center justify-center w-8 h-8 rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="20" /></a>
+      <span v-else class="flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="20" /></span>
       <!-- Kebab menu -->
       <KebabMenu
         ref="kebabMenuRef"
@@ -150,6 +154,7 @@
         @select="handleMenuAction"
         @track="trackQuick"
       />
+      </div>
     </div>
   </div>
 
@@ -264,14 +269,16 @@
           </div>
         </template>
         <template v-else>
-        <!-- WebUI (always shown, disabled when no webui) -->
-        <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="18" /></a>
-        <span v-else class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="18" /></span>
-        <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="18" hide-on-phone extra-class="action-btn" @run="runQuickAction" />
+        <!-- State buttons first: the row is right-aligned, so anything after
+             them keeps its column whether or not a row has them. -->
         <button v-if="isStopped" @click="confirmAction = 'remove'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="18" /></button>
         <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="18" /></button>
         <!-- Adopt: only for a container Unraid does not manage yet -->
         <button v-if="canAdopt" @click.stop="openAdopt" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text" title="Adopt into Unraid — let Unraid manage this container"><IconAdopt :size="18" /></button>
+        <!-- WebUI (always shown, disabled when no webui) -->
+        <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="18" /></a>
+        <span v-else class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="18" /></span>
+        <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="18" hide-on-phone extra-class="action-btn" @run="runQuickAction" />
         <button v-if="isManaged" @click.stop="handleToggleAutostart" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed" :class="container.autostart ? 'text-success' : 'text-text-secondary hover:text-success'" :title="container.autostart ? 'Autostart: ON (click to disable)' : 'Autostart: OFF (click to enable)'"><IconAutostart :size="18" /></button>
         <span v-else class="action-btn hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="`Autostart: ${manageHint}`"><IconAutostart :size="18" /></span>
         </template>
@@ -366,7 +373,7 @@ import AdoptModal from '@/components/docker/AdoptModal.vue';
 import KebabMenu from '@/components/KebabMenu.vue';
 import QuickActionsModal from '@/components/QuickActionsModal.vue';
 import QuickActionButtons from '@/components/docker/QuickActionButtons.vue';
-import { QUICK_ACTIONS, coreQuickAvailability, coreQuickMenuItems, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, withoutTop, type QuickActionId } from '@/utils/quickActions';
+import { COMPOSE_HINT, coreQuickMenuItems, coreQuickUnavailable, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, withoutTop, type QuickActionId, type QuickUnavailable } from '@/utils/quickActions';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
 import { AUTOSTART_ICON, SCHEDULE_ICON, DOWNLOAD_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, SHIELD_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
@@ -997,7 +1004,7 @@ const actionMenuItems = computed<KebabMenuItem[]>(() => {
 /**
  * Every quick action as a menu entry, tagged with its id (`track`). The
  * Actions and Options submenus list them, and the top of the menu lists the
- * ranked ones instead (withoutTop), so an entry shows once.
+ * slot ones instead (withoutTop), so an entry shows once.
  */
 const quickMenuItems = computed<Record<QuickActionId, KebabMenuItem>>(() => {
   const core = coreQuickMenuItems({ state: props.container.state, compose: isCompose.value, edit: editEntry.value });
@@ -1036,21 +1043,22 @@ const linkMenuItems = computed<KebabMenuItem[]>(() => byLabel([
 
 const showQuickPicker = ref(false);
 
-/** Quick actions that make sense for this container's state. */
-const availableQuickActions = computed<QuickActionId[]>(() => {
+/** Why each quick action that does not fit this container's state cannot run. */
+const quickUnavailable = computed<QuickUnavailable>(() => {
   const compose = isCompose.value;
-  const ok: Record<QuickActionId, boolean> = {
-    ...coreQuickAvailability({ running: isRunning.value, compose, canEdit: !!editUrl.value || !!composeProject.value }),
-    'force-update': !hasUpdate.value && !compose,
-    'check-updates': settingsStore.loaded && settingsStore.enableUpdateChecks,
-    schedules: true,
-  };
-  return QUICK_ACTIONS.map((a) => a.id).filter((id) => ok[id]);
+  const canEdit = !!editUrl.value || !!composeProject.value;
+  const why: QuickUnavailable = coreQuickUnavailable({ running: isRunning.value, compose, editHint: canEdit ? undefined : manageHint.value });
+  if (compose) why['force-update'] = COMPOSE_HINT;
+  else if (hasUpdate.value) why['force-update'] = 'An update is available. Use Pull Update.';
+  if (!settingsStore.loaded) why['check-updates'] = 'Loading settings…';
+  else if (!settingsStore.enableUpdateChecks) why['check-updates'] = 'Update checks are off in Settings > Docker Folders.';
+  return why;
 });
 
-// One ranking drives the buttons and the top of the kebab.
-const quickIds = computed(() => resolveQuickActions(availableQuickActions.value));
-const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: editUrl.value || undefined, state: props.container.state }));
+// One slot list drives the buttons and the top of the kebab. It is the same
+// for every container; a slot that does not fit this one is greyed out.
+const quickIds = computed(() => resolveQuickActions('folders'));
+const quickButtons = computed(() => toQuickButtons(quickIds.value, { editUrl: editUrl.value || undefined, state: props.container.state, unavailable: quickUnavailable.value }));
 
 // Stop and Restart count once confirmed (handleConfirm), not when picked.
 function trackQuick(id: string) {

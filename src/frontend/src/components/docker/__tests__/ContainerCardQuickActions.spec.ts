@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ContainerCard from '../ContainerCard.vue';
+import IconGlobe from '@/components/icons/IconGlobe.vue';
 import { makeContainer } from '@/test/fixtures';
 import type { Container } from '@/stores/docker';
-import { QUICK_ACTION_USAGE_KEY, setChosenQuickActions } from '@/utils/quickActions';
+import { QUICK_ACTION_USAGE_KEY, recordQuickAction, setChosenQuickActions } from '@/utils/quickActions';
 
 function mountCard(container: Partial<Container> = {}, view: 'grid' | 'list' = 'grid') {
   return mount(ContainerCard, {
@@ -23,29 +24,74 @@ describe('ContainerCard quick actions', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
   });
 
-  it('first use shows Edit, Stop, Logs and Restart, named after the container', () => {
+  it('first use shows Edit, Stop and Logs, named after the container', () => {
     const w = mountCard({ name: 'web' });
-    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web', 'Restart web']);
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web']);
   });
 
-  it('first use on a stopped container shows Start and fills the fourth slot from the ranking', () => {
+  it('first use on a stopped container shows Start in the same slot', () => {
     const w = mountCard({ name: 'web', state: 'exited' });
-    expect(quickLabels(w)).toEqual(['Edit web', 'Start web', 'Logs web', 'Force Update web']);
+    expect(quickLabels(w)).toEqual(['Edit web', 'Start web', 'Logs web']);
   });
 
-  it('shows Resume on a paused container', () => {
-    expect(quickLabels(mountCard({ name: 'web', state: 'paused' }))).toContain('Resume web');
+  it('greys out a slot that does not fit the container instead of filling it', async () => {
+    setChosenQuickActions(['restart', 'console', 'schedules']);
+    for (const view of ['grid', 'list'] as const) {
+      const w = mountCard({ name: 'web', state: 'exited' }, view);
+      expect(quickLabels(w)).toEqual(['Restart web (unavailable)', 'Console web (unavailable)', 'Schedules web']);
+      const restart = w.get('[data-unavailable]');
+      expect(restart.element.tagName).toBe('SPAN');
+      expect(restart.attributes('title')).toBe('Restart: Only available while the container runs.');
+      expect(restart.classes()).toEqual(expect.arrayContaining(['opacity-30', 'w-8', 'h-8']));
+      await restart.trigger('click');
+      expect(w.text()).not.toContain('Restart Container');
+      expect(localStorage.getItem(QUICK_ACTION_USAGE_KEY)).toBeNull();
+    }
   });
 
-  it('no longer has fixed Start/Stop or Restart buttons', () => {
-    setChosenQuickActions(['logs']);
+  it('greys out Edit with the reason when the container cannot be edited', () => {
+    const w = mountCard({ name: 'web', managed: null, labels: {} });
+    const edit = w.get('[data-unavailable]');
+    expect(edit.attributes('aria-label')).toBe('Edit web (unavailable)');
+    expect(edit.attributes('title')).toMatch(/^Edit: Only available for containers that Unraid manages/);
+  });
+
+  it('clicking a quick button does not reorder the buttons', async () => {
     const w = mountCard({ name: 'web' });
-    expect(w.findAll('button[title="Stop"], button[title="Restart"], button[title="Start"]')).toHaveLength(0);
+    for (let i = 0; i < 3; i++) await w.get('[data-quick-action][aria-label="Logs web"]').trigger('click');
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web']);
   });
 
-  it('shows the same four buttons in a list row, hidden below sm', () => {
+  it('a used action takes the slot of the one it pushes out, in the buttons and the kebab', async () => {
+    recordQuickAction('schedules');
+    const w = mountCard({ name: 'web' });
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Schedules web']);
+    await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
+    expect(w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim())).toEqual(['Edit', 'Stop', 'Schedules']);
+  });
+
+  it('puts Remove and Adopt before the WebUI globe, the quick buttons and Autostart', () => {
+    for (const view of ['grid', 'list'] as const) {
+      // Stopped and unmanaged: Remove and Adopt show.
+      const w = mountCard({ name: 'web', state: 'exited', managed: null }, view);
+      const before = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const remove = w.get('[title="Remove"]').element;
+      const adopt = w.get('[title^="Adopt into Unraid"]').element;
+      const fixed = [
+        w.findComponent(IconGlobe).element.parentElement!,
+        w.get('[data-quick-action]').element,
+        w.get('[title^="Autostart"]').element,
+      ];
+      for (const el of fixed) {
+        expect(before(remove, el)).toBe(true);
+        expect(before(adopt, el)).toBe(true);
+      }
+    }
+  });
+
+  it('shows the same three buttons in a list row, hidden below sm', () => {
     const w = mountCard({ name: 'web' }, 'list');
-    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web', 'Restart web']);
+    expect(quickLabels(w)).toEqual(['Edit web', 'Stop web', 'Logs web']);
     expect(w.findAll('[data-quick-action]').every((b) => b.classes().includes('hidden') && b.classes().includes('sm:flex'))).toBe(true);
   });
 
@@ -59,22 +105,22 @@ describe('ContainerCard quick actions', () => {
     }
   });
 
-  it('shows four buttons at most', () => {
-    expect(mountCard().findAll('[data-quick-action]')).toHaveLength(4);
+  it('shows three buttons at most', () => {
+    expect(mountCard().findAll('[data-quick-action]')).toHaveLength(3);
   });
 
-  it('keeps the WebUI button beside the four, not among them', () => {
+  it('keeps the WebUI button beside the three, not among them', () => {
     const w = mountCard({ name: 'web', webui: 'http://[IP]:[PORT:80]/' });
     const webui = w.get('a[title="Open WebUI"]');
     expect(webui.attributes('data-quick-action')).toBeUndefined();
-    expect(w.findAll('[data-quick-action]')).toHaveLength(4);
+    expect(w.findAll('[data-quick-action]')).toHaveLength(3);
     setChosenQuickActions([]);
     expect(mountCard({ name: 'web', webui: 'http://[IP]:[PORT:80]/' }).find('a[title="Open WebUI"]').exists()).toBe(true);
   });
 
-  it('a chosen set replaces the ranking, and skips Console on a stopped container', () => {
+  it('a chosen set replaces the automatic slots, and greys out Console on a stopped container', () => {
     setChosenQuickActions(['console', 'schedules']);
-    expect(quickLabels(mountCard({ name: 'web', state: 'exited' }))).toEqual(['Schedules web']);
+    expect(quickLabels(mountCard({ name: 'web', state: 'exited' }))).toEqual(['Console web (unavailable)', 'Schedules web']);
     expect(quickLabels(mountCard({ name: 'web', state: 'running' }))).toEqual(['Console web', 'Schedules web']);
   });
 
@@ -91,14 +137,14 @@ describe('ContainerCard quick actions', () => {
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ schedules: 1 });
   });
 
-  it('the kebab lists the same top four first, then a divider, then the submenus', async () => {
+  it('the kebab lists the same three slots first, then a divider, then the submenus', async () => {
     const w = mountCard({ name: 'web' });
     await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
     const top = w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim());
-    expect(top).toEqual(['Edit', 'Stop', 'Logs', 'Restart']);
+    expect(top).toEqual(['Edit', 'Stop', 'Logs']);
     const dropdown = w.get('.kebab-menu-item').element.parentElement!;
     const kinds = [...dropdown.children].map((el) => (el.tagName === 'HR' ? 'hr' : el.hasAttribute('aria-haspopup') ? 'parent' : 'item'));
-    expect(kinds.join(' ')).toBe('item item item item hr parent parent parent parent');
+    expect(kinds.join(' ')).toBe('item item item hr parent parent parent parent');
   });
 
   it('lists no action twice across the top and the submenus', async () => {
@@ -131,6 +177,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('cancelling the Restart dialog does not count it', async () => {
+    setChosenQuickActions(['restart']);
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
     await w.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click');
@@ -145,6 +192,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('clicking Restart asks to confirm', async () => {
+    setChosenQuickActions(['restart']);
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
     expect(w.text()).toContain('Restart Container');

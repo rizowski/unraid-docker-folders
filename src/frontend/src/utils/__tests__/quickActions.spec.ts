@@ -13,15 +13,20 @@ import {
   useQuickActions,
   withoutTop,
   WIDGET_QUICK_ACTIONS,
-  coreQuickAvailability,
+  coreQuickUnavailable,
   coreQuickMenuItems,
+  reconcileSlots,
+  QUICK_ACTION_ORDER_KEY,
+  QUICK_ACTION_SLOTS,
+  NOT_RUNNING_HINT,
+  COMPOSE_HINT,
   quickNeedsConfirm,
   visibleQuickIds,
   type QuickActionId,
 } from '../quickActions';
 
 const ALL: QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart', 'console', 'force-update', 'check-updates', 'schedules'];
-const FIRST_USE: QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart'];
+const FIRST_USE: QuickActionId[] = ['edit', 'start-stop', 'logs'];
 
 /** Wipe storage and tell the module, the way another frame's write would. */
 function resetAll() {
@@ -29,54 +34,97 @@ function resetAll() {
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
 }
 
+const use = (id: QuickActionId, times = 1) => {
+  for (let i = 0; i < times; i++) recordQuickAction(id);
+};
+
 describe('quickActions', () => {
   beforeEach(resetAll);
 
-  it('first use shows Edit, Start/Stop, Logs and Restart', () => {
-    expect(resolveQuickActions(ALL)).toEqual(FIRST_USE);
+  it('first use shows Edit, Start/Stop and Logs', () => {
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
+    expect(resolveQuickActions('widget')).toEqual(FIRST_USE);
   });
 
-  it('shows exactly four, never more', () => {
-    expect(resolveQuickActions(ALL)).toHaveLength(4);
+  it('has three slots', () => {
+    expect(QUICK_ACTION_SLOTS).toBe(3);
+    expect(resolveQuickActions('folders')).toHaveLength(3);
   });
 
-  it('ranks Start/Stop and Restart by use like any other action', () => {
-    recordQuickAction('restart');
-    recordQuickAction('restart');
-    recordQuickAction('start-stop');
-    recordQuickAction('schedules');
-    expect(resolveQuickActions(ALL)).toEqual(['restart', 'start-stop', 'schedules', 'edit']);
+  it('a promoted action takes the slot of the one it pushes out; the others stay put', () => {
+    use('schedules');
+    // Logs is the least used and latest in the default order, so Schedules takes its slot.
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'schedules']);
+    use('console', 2);
+    // Edit and Start/Stop tie at zero; Start/Stop is later in the default order.
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'console', 'schedules']);
   });
 
-  it('fills from the next default when fewer than four are valid', () => {
-    // A stopped container has no Restart or Console.
-    expect(resolveQuickActions(['edit', 'start-stop', 'logs', 'schedules'])).toEqual(['edit', 'start-stop', 'logs', 'schedules']);
+  it('using an action already in the slots never moves it', () => {
+    use('logs', 5);
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
+    use('start-stop', 3);
+    use('edit');
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
   });
 
-  it('on the widget set, first use fills from the supported defaults in order', () => {
-    expect(resolveQuickActions(WIDGET_QUICK_ACTIONS)).toEqual(FIRST_USE);
-    // Edit and Restart are not valid here: Console fills the gap.
-    expect(resolveQuickActions(['start-stop', 'logs', 'console'])).toEqual(['start-stop', 'logs', 'console']);
+  it('a tie does not swap: the outsider must be used more often', () => {
+    use('edit');
+    use('start-stop');
+    use('logs');
+    use('restart');
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
+    use('restart');
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'restart']);
   });
 
-  it('counts runs and ranks the most used first', () => {
-    recordQuickAction('schedules');
-    recordQuickAction('schedules');
-    recordQuickAction('console');
-    expect(resolveQuickActions(ALL)).toEqual(['schedules', 'console', 'edit', 'start-stop']);
+  it('stores the slot order per surface', () => {
+    use('schedules');
+    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_ORDER_KEY)!)).toEqual({
+      folders: ['edit', 'start-stop', 'schedules'],
+      // The widget cannot run Schedules, so its slots stay as they were.
+      widget: FIRST_USE,
+    });
+    expect(resolveQuickActions('widget')).toEqual(FIRST_USE);
+  });
+
+  it('follows a slot order written by the other frame', () => {
+    localStorage.setItem(QUICK_ACTION_ORDER_KEY, JSON.stringify({ folders: ['logs', 'edit', 'restart'] }));
+    window.dispatchEvent(new StorageEvent('storage', { key: QUICK_ACTION_ORDER_KEY }));
+    expect(resolveQuickActions('folders')).toEqual(['logs', 'edit', 'restart']);
+  });
+
+  it('cleans up a stored order: unknown ids, repeats and a fourth slot', () => {
+    localStorage.setItem(QUICK_ACTION_ORDER_KEY, JSON.stringify({ folders: ['nope', 'logs', 'logs', 'restart', 'edit', 'console'], widget: 'x' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(resolveQuickActions('folders')).toEqual(['logs', 'restart', 'edit']);
+    expect(resolveQuickActions('widget')).toEqual(FIRST_USE);
+    // Schedules is not a widget action, so it is dropped and the default fills in.
+    localStorage.setItem(QUICK_ACTION_ORDER_KEY, JSON.stringify({ widget: ['schedules', 'console'] }));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(resolveQuickActions('widget')).toEqual(['console', 'edit', 'start-stop']);
+  });
+
+  it('counts from before slots were stored start from the default order', () => {
+    localStorage.setItem(QUICK_ACTION_USAGE_KEY, JSON.stringify({ restart: 4, console: 2, logs: 1 }));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    // Restart takes the Start/Stop slot, then Console the Edit slot; Logs keeps its own.
+    expect(resolveQuickActions('folders')).toEqual(['console', 'restart', 'logs']);
+    // The first record keeps that order rather than re-deriving it.
+    use('console');
+    expect(resolveQuickActions('folders')).toEqual(['console', 'restart', 'logs']);
+  });
+
+  it('counts runs', () => {
+    use('schedules', 2);
+    use('console');
     expect(JSON.parse(localStorage.getItem(QUICK_ACTION_USAGE_KEY)!)).toEqual({ schedules: 2, console: 1 });
   });
 
-  it('breaks ties by the fixed order', () => {
-    recordQuickAction('console');
-    recordQuickAction('logs');
-    expect(resolveQuickActions(ALL)).toEqual(['logs', 'console', 'edit', 'start-stop']);
-  });
-
-  it('skips actions that are not valid for the container', () => {
-    recordQuickAction('console');
-    recordQuickAction('console');
-    expect(resolveQuickActions(['edit', 'logs', 'schedules'])).toEqual(['edit', 'logs', 'schedules']);
+  it('gives every container the same slots, whatever its state', () => {
+    // No availability goes in: a row greys out what does not fit (toQuickButtons).
+    use('console', 2);
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'console']);
   });
 
   it('ignores ids that are not quick actions', () => {
@@ -87,8 +135,9 @@ describe('quickActions', () => {
   it('survives malformed storage', () => {
     localStorage.setItem(QUICK_ACTION_USAGE_KEY, '{"edit":"x","nope":4,"logs":-1');
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '"text"');
+    localStorage.setItem(QUICK_ACTION_ORDER_KEY, '[1,2');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(resolveQuickActions(ALL)).toEqual(FIRST_USE);
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
     expect(useQuickActions().chosen.value).toBeNull();
   });
 
@@ -103,55 +152,87 @@ describe('quickActions', () => {
 
   it('a chosen set never moves with usage', () => {
     setChosenQuickActions(['schedules', 'console']);
-    for (let i = 0; i < 5; i++) recordQuickAction('edit');
-    expect(resolveQuickActions(ALL)).toEqual(['schedules', 'console']);
+    use('edit', 5);
+    expect(resolveQuickActions('folders')).toEqual(['schedules', 'console']);
   });
 
-  it('a chosen set drops actions invalid for the container', () => {
-    setChosenQuickActions(['console', 'schedules']);
-    expect(resolveQuickActions(['edit', 'schedules'])).toEqual(['schedules']);
+  it('the widget skips chosen actions it cannot run', () => {
+    setChosenQuickActions(['console', 'schedules', 'logs']);
+    expect(resolveQuickActions('widget')).toEqual(['console', 'logs']);
   });
 
-  it('caps a chosen set at four and removes duplicates', () => {
+  it('caps a chosen set at three and removes duplicates', () => {
     setChosenQuickActions(['logs', 'logs', 'edit', 'console', 'schedules', 'restart']);
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console', 'schedules']);
+    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console']);
   });
 
-  it('a chosen set of fewer than four is not filled from the counts', () => {
-    recordQuickAction('schedules');
+  it('a chosen set of fewer than three is not filled from the counts', () => {
+    use('schedules');
     setChosenQuickActions(['console']);
-    expect(resolveQuickActions(ALL)).toEqual(['console']);
+    expect(resolveQuickActions('folders')).toEqual(['console']);
   });
 
   it('keeps a stored chosen set of the old two-id shape', () => {
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["logs","edit"]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
     expect(useQuickActions().chosen.value).toEqual(['logs', 'edit']);
-    expect(resolveQuickActions(ALL)).toEqual(['logs', 'edit']);
+    expect(resolveQuickActions('folders')).toEqual(['logs', 'edit']);
   });
 
-  it('trims a stored chosen set longer than four', () => {
-    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["logs","edit","console","restart","schedules"]');
+  it('keeps the first three of a stored four-id chosen set', () => {
+    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["logs","edit","console","restart"]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console', 'restart']);
+    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console']);
+    expect(resolveQuickActions('folders')).toEqual(['logs', 'edit', 'console']);
   });
 
   it('allows an empty chosen set, which shows nothing', () => {
-    recordQuickAction('edit');
+    use('edit');
     setChosenQuickActions([]);
     expect(useQuickActions().chosen.value).toEqual([]);
-    expect(resolveQuickActions(ALL)).toEqual([]);
+    expect(resolveQuickActions('folders')).toEqual([]);
     expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBe('[]');
   });
 
-  it('reset returns to automatic and keeps the counts', () => {
-    recordQuickAction('console');
-    recordQuickAction('console');
+  it('reset returns to automatic and keeps the counts and the slots', () => {
+    use('console', 2);
     setChosenQuickActions(['schedules']);
     resetQuickActions();
     expect(useQuickActions().chosen.value).toBeNull();
     expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBeNull();
-    expect(resolveQuickActions(ALL)).toEqual(['console', 'edit', 'start-stop', 'logs']);
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'console']);
+  });
+});
+
+describe('reconcileSlots', () => {
+  it('starts from the default order', () => {
+    expect(reconcileSlots(null, {}, ALL)).toEqual(FIRST_USE);
+  });
+
+  it('swaps in place, one slot per winner, and nothing else moves', () => {
+    const before: QuickActionId[] = ['logs', 'restart', 'edit'];
+    expect(reconcileSlots(before, { logs: 3, restart: 1, edit: 5, schedules: 2 }, ALL)).toEqual(['logs', 'schedules', 'edit']);
+  });
+
+  it('keeps the slots when only members were used', () => {
+    const before: QuickActionId[] = ['logs', 'restart', 'edit'];
+    expect(reconcileSlots(before, { logs: 1, restart: 9, edit: 4 }, ALL)).toEqual(before);
+  });
+});
+
+describe('greyed-out slots', () => {
+  it('keeps an action that does not fit as a disabled slot, with the reason', () => {
+    const unavailable = coreQuickUnavailable({ running: false, compose: false });
+    const buttons = toQuickButtons(['edit', 'restart', 'logs'], { state: 'exited', unavailable });
+    expect(buttons.map((b) => b.id)).toEqual(['edit', 'restart', 'logs']);
+    expect(buttons[1]).toMatchObject({ id: 'restart', unavailable: NOT_RUNNING_HINT });
+    expect(buttons[0]!.unavailable).toBeUndefined();
+  });
+
+  it('gives a reason for each core action that does not fit', () => {
+    expect(coreQuickUnavailable({ running: true, compose: false })).toEqual({});
+    expect(coreQuickUnavailable({ running: false, compose: false, editHint: 'no edit' })).toEqual({ edit: 'no edit', restart: NOT_RUNNING_HINT, console: NOT_RUNNING_HINT });
+    expect(coreQuickUnavailable({ running: true, compose: true })).toEqual({ logs: COMPOSE_HINT, console: COMPOSE_HINT });
   });
 });
 
@@ -184,7 +265,7 @@ describe('menu split', () => {
 
   it('lists no action twice', () => {
     const rest = withoutTop([...Object.values(byId), { label: 'Remove' }], FIRST_USE);
-    expect(rest.map((i) => i.label)).toEqual(['console', 'force-update', 'check-updates', 'schedules', 'Remove']);
+    expect(rest.map((i) => i.label)).toEqual(['restart', 'console', 'force-update', 'check-updates', 'schedules', 'Remove']);
     const all = [...topMenuItems(FIRST_USE, byId), ...rest].filter((i) => !i.divider).map((i) => i.label);
     expect(new Set(all).size).toBe(all.length);
   });
@@ -199,14 +280,14 @@ describe('core menu items', () => {
     expect(items.edit.href).toBe('/edit');
   });
 
-  it('shows Restart and Console from the same rule as availability', () => {
+  it('shows Restart, Console and Logs from the same rule as the buttons', () => {
     for (const state of ['running', 'exited']) {
       for (const compose of [false, true]) {
         const items = coreQuickMenuItems({ state, compose, edit: {} });
-        const ok = coreQuickAvailability({ running: state === 'running', compose, canEdit: true });
-        expect(items.restart.show).toBe(ok.restart);
-        expect(items.console.show).toBe(ok.console);
-        expect(items.logs.show).toBe(ok.logs);
+        const why = coreQuickUnavailable({ running: state === 'running', compose });
+        expect(items.restart.show).toBe(!why.restart);
+        expect(items.console.show).toBe(!why.console);
+        expect(items.logs.show).toBe(!why.logs);
       }
     }
   });
@@ -219,8 +300,8 @@ describe('core menu items', () => {
 });
 
 describe('narrow tile and confirms', () => {
-  it('shows the top two buttons on a narrow tile and all four otherwise', () => {
-    const ids: QuickActionId[] = ['edit', 'start-stop', 'logs', 'restart'];
+  it('shows the first two slots on a narrow tile and all three otherwise', () => {
+    const ids: QuickActionId[] = ['edit', 'start-stop', 'logs'];
     expect(visibleQuickIds(ids, true)).toEqual(['edit', 'start-stop']);
     expect(visibleQuickIds(ids, false)).toEqual(ids);
   });

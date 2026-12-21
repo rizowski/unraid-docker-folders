@@ -22,7 +22,8 @@ describe('QuickActionsModal', () => {
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
     expect(w.find('[data-test="quick-reset"]').exists()).toBe(false);
     const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs', 'quick-schedules']);
+    // Schedules took the Logs slot.
+    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-schedules']);
   });
 
   it('labels the group and each checkbox', () => {
@@ -31,23 +32,23 @@ describe('QuickActionsModal', () => {
     expect(w.findAll('label').map((l) => l.text())).toContain('Console');
   });
 
-  it('first use checks the four defaults', () => {
+  it('first use checks the three defaults', () => {
     const w = mountModal();
     const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs', 'quick-restart']);
+    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs']);
   });
 
-  it('says four in the text', () => {
-    expect(mountModal().text()).toContain('Pick up to 4');
+  it('says three in the text', () => {
+    expect(mountModal().text()).toContain('Pick up to 3');
   });
 
-  it('choosing a box switches to Chosen by you, capped at four', async () => {
+  it('choosing a box switches to Chosen by you, capped at three', async () => {
     const w = mountModal();
     await w.get('[data-test="quick-edit"]').setValue(false);
     expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
-    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'restart']);
+    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs']);
     await w.get('[data-test="quick-console"]').setValue(true);
-    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'restart', 'console']);
+    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'console']);
     expect((w.get('[data-test="quick-schedules"]').element as HTMLInputElement).disabled).toBe(true);
   });
 

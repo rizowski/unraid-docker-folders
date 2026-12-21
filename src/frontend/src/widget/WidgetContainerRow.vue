@@ -86,7 +86,7 @@
       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
     </svg>
     <!-- Start/Stop and Restart are quick actions like the rest. -->
-    <QuickActionButtons :disabled="busy" :items="quickButtons" :container-name="container.name" :size="14" button-class="icon-btn shrink-0" @run="runQuickAction" />
+    <QuickActionButtons :disabled="busy" :items="quickButtons" :container-name="container.name" :size="14" button-class="icon-btn shrink-0" unavailable-class="items-center justify-center p-[6px] shrink-0 rounded" @run="runQuickAction" />
     <KebabMenu
       :items="menuItems"
       :fit-viewport="false"
@@ -124,11 +124,13 @@ import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
 import { containerEditUrl, containerStatus, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
-import { WIDGET_QUICK_ACTIONS, coreQuickAvailability, coreQuickMenuItems, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
+import { WIDGET_QUICK_ACTIONS, coreQuickMenuItems, coreQuickUnavailable, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
 import { useNarrowFrame } from './useNarrowFrame';
 import { formatPercent } from '@/utils/format';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import { releaseIndexUrl } from '@/utils/updateUnits';
+
+const EDIT_HINT = 'Only available for containers that Unraid manages.';
 
 /** One or two restarts are often a deliberate restart. Three or more point at a restart loop. */
 const RESTART_TAG_MIN = 3;
@@ -195,7 +197,7 @@ const failedTitle = computed(() =>
   props.failedSchedules.map((s) => `${s.name}: ${s.last_run_message || 'failed'}`).join('\n'),
 );
 
-// The ranked actions come first, then a divider, then the rest. Every entry
+// The slot actions come first, then a divider, then the rest. Every entry
 // is tagged with its id so the kebab counts a pick like a button press.
 const quickMenuItems = computed(() =>
   coreQuickMenuItems({
@@ -207,7 +209,7 @@ const quickMenuItems = computed(() =>
     edit: {
       href: editUrl.value || '',
       disabled: !editUrl.value,
-      title: editUrl.value ? undefined : 'Only available for containers that Unraid manages.',
+      title: editUrl.value ? undefined : EDIT_HINT,
     },
   }),
 );
@@ -220,17 +222,16 @@ const menuItems = computed<KebabMenuItem[]>(() => {
   ];
 });
 
-// The widget runs only the quick actions it has a handler for. Force Update,
-// Check for Updates and Schedules need dialogs that live on the Folders page.
-const availableQuickActions = computed<QuickActionId[]>(() => {
-  const ok = coreQuickAvailability({ running: isRunning.value, compose: isCompose.value, canEdit: !!editUrl.value });
-  return WIDGET_QUICK_ACTIONS.filter((id) => ok[id]);
-});
-
-const quickIds = computed(() => resolveQuickActions(availableQuickActions.value));
-// A narrow tile has room for fewer buttons; the kebab still lists every ranked action.
+// The widget's own slots: only the quick actions it has a handler for. Force
+// Update, Check for Updates and Schedules need dialogs that live on the
+// Folders page. A slot that does not fit this container is greyed out.
+const quickIds = computed(() => resolveQuickActions('widget'));
+const quickUnavailable = computed(() =>
+  coreQuickUnavailable({ running: isRunning.value, compose: isCompose.value, editHint: editUrl.value ? undefined : EDIT_HINT }),
+);
+// A narrow tile has room for fewer buttons; the kebab still lists every slot action.
 const narrow = useNarrowFrame();
-const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state }));
+const quickButtons = computed(() => toQuickButtons(visibleQuickIds(quickIds.value, narrow.value), { editUrl: editUrl.value || undefined, state: props.container.state, unavailable: quickUnavailable.value }));
 
 const confirmAction = ref<'stop' | 'restart' | null>(null);
 

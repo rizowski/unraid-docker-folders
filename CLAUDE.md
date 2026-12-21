@@ -204,13 +204,19 @@ Dashboard. It does not render HTML directly. It sets
 `$mytiles['unraid-docker-folders-modern']['column2']`, which the dashboard's
 `DashStats.page` echoes with `customTiles()` (Unraid 6.12 and later). The tile
 body is an iframe of `assets/widget.html`, a second Vite entry
-(`src/frontend/src/widget/`) with search, folder collapse, up to four
-quick buttons per container (ranked by use and shared with the Folders tab;
+(`src/frontend/src/widget/`) with search, folder collapse, three quick
+buttons per container, and a kebab menu that lists those three first, then a
+divider, then the rest. Use counts, shared with the Folders tab, decide which
+actions get a slot, but never where it sits: an action keeps its slot until a
+more used one takes that slot, so a click never reorders the row. The slot
+order is stored per surface (`docker-folders-quick-actions-order`), because
 the widget ranks only the actions it can run: Start/Stop, Restart, Edit, Logs
-and Console), and a kebab menu that lists those four first, then a divider,
-then the rest. A hand-picked set (up to four) overrides the counts and is not
-filled from them. The WebUI button is extra, outside the four. Below 360px
-the tile shows only the top two buttons, and the kebab still lists all four.
+and Console. Every row shows the same action in the same slot; one that does
+not fit the container (Restart on a stopped one) stays as a greyed-out button
+rather than being filled from the counts. A hand-picked set (up to three)
+overrides the counts and is not filled from them. The WebUI button is extra,
+outside the three. Below 360px the tile shows only the first two slots, and the
+kebab still lists all three.
 Stop and Restart, from a button or the kebab, ask first with an inline
 confirm line under the row (same wording as the card's dialog, counted only
 once confirmed). The Folders page confirm dialog is drawn by `Folders.page` in

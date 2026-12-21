@@ -256,7 +256,7 @@ describe('ContainerCard', () => {
     it('does not expand when a footer action button is clicked', async () => {
       const wrapper = mountCard({ state: 'running' });
 
-      const restart = wrapper.findAll('button').find((b) => b.attributes('title') === 'Restart')!;
+      const restart = wrapper.findAll('button').find((b) => b.attributes('title') === 'Stop')!;
       expect(restart).toBeTruthy();
       await restart.trigger('click');
 
