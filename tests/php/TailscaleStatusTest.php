@@ -42,10 +42,17 @@ final class TailscaleStatusTest extends TestCase
             'MagicDNSSuffix' => 'example.ts.net',
             'CurrentTailnet' => ['MagicDNSEnabled' => true],
             'Self' => [
-                'DNSName' => 'tower.example.ts.net.',
+                'DNSName' => 'nas.example.ts.net.',
                 'TailscaleIPs' => ['fd7a:115c:a1e0::1', '100.64.0.10'],
+                // Older Tailscale versions report Self as offline while connected.
+                'Online' => false,
             ],
             'Peer' => [
+                'down' => [
+                    'HostName' => 'offlinebox',
+                    'DNSName' => 'offlinebox.example.ts.net.',
+                    'Online' => false,
+                ],
                 'active' => [
                     'HostName' => 'Grafana',
                     'DNSName' => 'grafana.example.ts.net.',
@@ -72,7 +79,7 @@ final class TailscaleStatusTest extends TestCase
         $parsed = TailscaleStatus::parseHostStatusJson((string) $json);
 
         $this->assertTrue($parsed['enabled']);
-        $this->assertSame('tower.example.ts.net', $parsed['hostFqdn']);
+        $this->assertSame('nas.example.ts.net', $parsed['hostFqdn']);
         $this->assertSame('100.64.0.10', $parsed['hostIp']);
         $this->assertSame('example.ts.net', $parsed['magicDns']);
         $this->assertTrue($parsed['magicDnsEnabled']);
@@ -82,7 +89,8 @@ final class TailscaleStatusTest extends TestCase
             'online' => true,
         ], $parsed['peers']['grafana']);
         $this->assertNull($parsed['peers']['nullonline']['online']);
-        $this->assertCount(2, $parsed['peers']);
+        $this->assertFalse($parsed['peers']['offlinebox']['online']);
+        $this->assertCount(3, $parsed['peers']);
     }
 
     #[Test]
@@ -93,7 +101,7 @@ final class TailscaleStatusTest extends TestCase
             'MagicDNSSuffix' => 'example.ts.net',
             'CurrentTailnet' => ['MagicDNSEnabled' => false],
             'Self' => [
-                'DNSName' => 'tower.example.ts.net.',
+                'DNSName' => 'nas.example.ts.net.',
                 'TailscaleIPs' => ['100.64.0.10'],
             ],
             'Peer' => [
@@ -120,7 +128,7 @@ final class TailscaleStatusTest extends TestCase
     {
         $stopped = TailscaleStatus::parseHostStatusJson((string) json_encode([
             'BackendState' => 'Stopped',
-            'Self' => ['DNSName' => 'tower.example.ts.net.'],
+            'Self' => ['DNSName' => 'nas.example.ts.net.'],
         ]));
         $this->assertFalse($stopped['enabled']);
         $this->assertSame('', $stopped['hostFqdn']);
@@ -140,8 +148,6 @@ final class TailscaleStatusTest extends TestCase
 
         $apipa = TailscaleStatus::parseLanInterfaceFromIpBr("eth0             UP             169.254.12.34/16\n");
         $this->assertSame(['ip' => '', 'up' => false], $apipa);
-
-        $this->assertSame('', TailscaleStatus::parseLanIpFromIpBr(''));
     }
 
     #[Test]
@@ -167,6 +173,16 @@ final class TailscaleStatusTest extends TestCase
                         ],
                     ],
                 ],
+                // Older Tailscale versions report Self as offline while connected.
+                'oldclient' => [
+                    'data' => [
+                        'CurrentTailnet' => ['MagicDNSEnabled' => true],
+                        'Self' => [
+                            'DNSName' => 'oldclient.example.ts.net.',
+                            'Online' => false,
+                        ],
+                    ],
+                ],
                 '8080' => [
                     'data' => [
                         'CurrentTailnet' => ['MagicDNSEnabled' => true],
@@ -182,11 +198,17 @@ final class TailscaleStatusTest extends TestCase
         $parsed = TailscaleStatus::parseContainerCacheJson((string) $json);
         $this->assertTrue($parsed['valid']);
 
+        // A container's own Self.Online never gates the link: it is always unknown.
         $this->assertSame([
             'dnsName' => 'grafana.example.ts.net',
             'magicDnsEnabled' => true,
-            'online' => true,
+            'online' => null,
         ], $parsed['map']['grafana']);
+        $this->assertSame([
+            'dnsName' => 'oldclient.example.ts.net',
+            'magicDnsEnabled' => true,
+            'online' => null,
+        ], $parsed['map']['oldclient']);
 
         $this->assertSame([
             'dnsName' => null,
@@ -286,15 +308,24 @@ final class TailscaleStatusTest extends TestCase
         $this->assertSame('grafana.example.ts.net', $byHost['dnsName']);
         $this->assertSame(1, $loaderCalls);
 
-        // 5. Invalid cache + webui label without hostname label falls back to container name
+        // 5. Invalid cache + webui label but a blank hostname label must NOT match a
+        // tailnet peer that merely shares the container's name.
         $byName = TailscaleStatus::resolveContainerTailscale(
             'sonarr',
             ['net.unraid.docker.tailscale.webui' => 'https://[hostname][magicdns]/'],
             $invalidCache,
             $loader
         );
-        $this->assertSame('sonarr.example.ts.net', $byName['dnsName']);
-        $this->assertSame(2, $loaderCalls);
+        $this->assertNull($byName);
+        $blank = TailscaleStatus::resolveContainerTailscale(
+            'sonarr',
+            ['net.unraid.docker.tailscale.hostname' => '  ', 'net.unraid.docker.tailscale.webui' => 'https://[hostname][magicdns]/'],
+            $invalidCache,
+            $loader
+        );
+        $this->assertNull($blank);
+        $this->assertSame(1, $loaderCalls);
+        $this->assertNull(TailscaleStatus::matchHostPeer([], $peers));
     }
 
     #[Test]
@@ -312,7 +343,7 @@ final class TailscaleStatusTest extends TestCase
                         'MagicDNSSuffix' => 'example.ts.net',
                         'CurrentTailnet' => ['MagicDNSEnabled' => true],
                         'Self' => [
-                            'DNSName' => 'tower.example.ts.net.',
+                            'DNSName' => 'nas.example.ts.net.',
                             'TailscaleIPs' => ['100.64.0.10'],
                         ],
                         'Peer' => [
@@ -324,11 +355,8 @@ final class TailscaleStatusTest extends TestCase
                 ];
             }
             // Wired eth0 is DOWN while wlan0 is UP — should pick wlan0!
-            if ($cmd[0] === 'ip' && ($cmd[5] ?? '') === 'eth0') {
-                return ['exit_code' => 0, 'stdout' => "eth0             DOWN           10.0.0.5/24\n", 'stderr' => '', 'timed_out' => false];
-            }
-            if ($cmd[0] === 'ip' && ($cmd[5] ?? '') === 'wlan0') {
-                return ['exit_code' => 0, 'stdout' => "wlan0            UP             192.168.50.10/24\n", 'stderr' => '', 'timed_out' => false];
+            if ($cmd[0] === 'ip') {
+                return ['exit_code' => 0, 'stdout' => "eth0             DOWN           10.0.0.5/24\nwlan0            UP             192.168.50.10/24\n", 'stderr' => '', 'timed_out' => false];
             }
             return ['exit_code' => 1, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
         };
@@ -373,7 +401,7 @@ final class TailscaleStatusTest extends TestCase
             if ($cmd[0] === 'tailscale') {
                 return ['exit_code' => -1, 'stdout' => '', 'stderr' => '', 'timed_out' => true];
             }
-            if ($cmd[0] === 'ip' && ($cmd[5] ?? '') === 'br0') {
+            if ($cmd[0] === 'ip') {
                 return ['exit_code' => 0, 'stdout' => "br0 UP 192.168.1.20/24\n", 'stderr' => '', 'timed_out' => false];
             }
             return null;
@@ -387,6 +415,104 @@ final class TailscaleStatusTest extends TestCase
             'tailscale_magicdns' => '',
             'server_lan_ip' => '192.168.1.20',
         ], $info);
+    }
+
+    #[Test]
+    public function hostSnapshotRunsOneIpCommandAndServesBothCallers(): void
+    {
+        $ipCalls = 0;
+        $tsCalls = 0;
+        $runner = static function (array $cmd) use (&$ipCalls, &$tsCalls): array {
+            if ($cmd[0] === 'tailscale') {
+                $tsCalls++;
+                return ['exit_code' => 0, 'stdout' => (string) json_encode([
+                    'BackendState' => 'Running',
+                    'Self' => ['DNSName' => 'nas.example.ts.net.'],
+                    'Peer' => ['p1' => ['HostName' => 'plex', 'DNSName' => 'plex.example.ts.net.', 'Online' => true]],
+                ]), 'stderr' => '', 'timed_out' => false];
+            }
+            $ipCalls++;
+            return ['exit_code' => 0, 'stdout' => "lo UNKNOWN 127.0.0.1/8\nbr0 UP 192.168.1.2/24\neth0 UP 10.0.0.9/24\n", 'stderr' => '', 'timed_out' => false];
+        };
+
+        // The first call runs tailscale and one ip command, br0 first.
+        $path = $this->tempPath('_peers.json');
+        $peers = TailscaleStatus::getHostPeers($path, $runner);
+        $this->assertSame('plex.example.ts.net', $peers['plex']['dnsName']);
+        $this->assertSame(1, $ipCalls);
+        $this->assertSame(1, $tsCalls);
+
+        // The cached snapshot serves both callers: nobody runs anything.
+        $info = TailscaleStatus::getHostNetworkInfo($path, $runner);
+        $this->assertSame('192.168.1.2', $info['server_lan_ip']);
+        TailscaleStatus::getHostPeers($path, $runner);
+        $this->assertSame(1, $ipCalls);
+        $this->assertSame(1, $tsCalls);
+    }
+
+    #[Test]
+    public function hostCacheIsCreatedOwnerOnlyAndUsesThePluginFileName(): void
+    {
+        $this->assertSame('/var/run/unraid-docker-folders-modern.tailscale-host.json', TailscaleStatus::HOST_CACHE_PATH);
+
+        $old = umask(0000); // hostile umask: the file must still be 0600
+        try {
+            $path = $this->tempPath('_perm.json');
+            TailscaleStatus::getHostNetworkInfo($path, static fn (array $cmd): array => [
+                'exit_code' => 1, 'stdout' => '', 'stderr' => '', 'timed_out' => false,
+            ]);
+        } finally {
+            umask($old);
+        }
+        $this->assertFileExists($path);
+        $this->assertSame('0600', substr(sprintf('%o', fileperms($path)), -4));
+    }
+
+    #[Test]
+    public function rejectsDnsNamesThatAreNotHostnames(): void
+    {
+        foreach (['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net', '', "plex.ts.net\n", 'a..b.ts.net'] as $bad) {
+            $this->assertFalse(TailscaleStatus::isValidDnsHostname($bad), $bad);
+        }
+        foreach (['plex.example.ts.net', 'xn--bcher-kva.tail1234.ts.net', '1password.tail-scale.ts.net', '123'] as $good) {
+            $this->assertTrue(TailscaleStatus::isValidDnsHostname($good), $good);
+        }
+
+        $cache = TailscaleStatus::parseContainerCacheJson((string) json_encode(['containers' => [
+            'x' => ['data' => ['Self' => ['DNSName' => 'evil@host.example.']]],
+        ]]));
+        $this->assertNull($cache['map']['x']['dnsName']);
+
+        $host = TailscaleStatus::parseHostStatusJson((string) json_encode([
+            'BackendState' => 'Running',
+            'Peer' => ['p' => ['HostName' => 'x', 'DNSName' => 'x/evil.ts.net.']],
+        ]));
+        $this->assertNull($host['peers']['x']['dnsName']);
+
+        // A newline before the trailing dot survives trim + rtrim('.'): it must still fail.
+        $host = TailscaleStatus::parseHostStatusJson((string) json_encode([
+            'BackendState' => 'Running',
+            'Peer' => ['p' => ['HostName' => 'x', 'DNSName' => "plex.ts.net\n."]],
+        ]));
+        $this->assertNull($host['peers']['x']['dnsName']);
+
+        // The host's own name replaces [IP] in every link, so it is checked too.
+        $host = TailscaleStatus::parseHostStatusJson((string) json_encode([
+            'BackendState' => 'Running',
+            'Self' => ['DNSName' => 'evil@attacker.example.', 'TailscaleIPs' => ['100.64.0.1']],
+            'MagicDNSSuffix' => 'evil/x',
+            'CurrentTailnet' => ['MagicDNSEnabled' => true],
+        ]));
+        $this->assertSame('', $host['hostFqdn']);
+        $this->assertSame('', $host['magicDns']);
+        $this->assertSame('100.64.0.1', $host['hostIp']);
+    }
+
+    #[Test]
+    public function containerCacheWithANonEmptyListIsInvalid(): void
+    {
+        $this->assertFalse(TailscaleStatus::parseContainerCacheJson('{"containers":[{"data":{}}]}')['valid']);
+        $this->assertTrue(TailscaleStatus::parseContainerCacheJson('{"containers":[]}')['valid']);
     }
 
     #[Test]
@@ -486,7 +612,10 @@ final class TailscaleStatusTest extends TestCase
                 'State' => 'running',
                 'Status' => 'Up 1 hour',
                 'Ports' => [],
-                'Labels' => ['net.unraid.docker.tailscale.webui' => 'https://[hostname][magicdns]/'],
+                'Labels' => [
+                    'net.unraid.docker.tailscale.hostname' => 'pihole',
+                    'net.unraid.docker.tailscale.webui' => 'https://[hostname][magicdns]/',
+                ],
                 'HostConfig' => ['NetworkMode' => 'br0'],
                 'Mounts' => [],
                 'NetworkSettings' => ['Networks' => ['br0' => ['IPAddress' => '192.168.1.53']]],

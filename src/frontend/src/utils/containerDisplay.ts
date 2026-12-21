@@ -198,6 +198,9 @@ function dedicatedL2ContainerIp(container: WebuiContainerInput): string | null {
   return ip || null;
 }
 
+/** Dot separated LDH labels: no userinfo, port, path or whitespace may reach the URL authority. */
+const DNS_HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
 const UNREPLACED_TS_TOKEN = /\[(hostname|magicdns|noserve)\]/i;
 
 /**
@@ -207,7 +210,7 @@ const UNREPLACED_TS_TOKEN = /\[(hostname|magicdns|noserve)\]/i;
  *
  * Scoped strictly to Serve/Funnel containers: `[noserve]` containers,
  * incomplete placeholders, non-HTTP(S) schemes, and containers without an
- * active MagicDNS name return null so they fall through to `resolveLocalWebuiUrl()`.
+ * active MagicDNS name (or with a name that is not a valid hostname) return null so they fall through to `resolveLocalWebuiUrl()`.
  */
 export function resolveTailscaleWebuiUrl(container: WebuiContainerInput): string | null {
   const tsTpl = container.labels?.['net.unraid.docker.tailscale.webui']?.trim();
@@ -217,7 +220,7 @@ export function resolveTailscaleWebuiUrl(container: WebuiContainerInput): string
   if (!ts?.magicDnsEnabled) return null;
 
   const dns = ts.dnsName?.trim().replace(/\.+$/, '');
-  if (!dns) return null;
+  if (!dns || !DNS_HOSTNAME.test(dns)) return null;
 
   const resolved = tsTpl
     .replace(/\[hostname\]\[magicdns\]/g, dns)
@@ -257,11 +260,14 @@ export function resolveLocalWebuiUrl(container: WebuiContainerInput, opts: Webui
 
 /**
  * The container's primary WebUI link: when `opts.useTailscaleWebui` is on and
- * the container exposes a Tailscale Serve/Funnel URL, returns that URL;
+ * the container exposes a Tailscale Serve/Funnel URL and its node is not
+ * known to be offline, returns that URL;
  * otherwise resolves `container.webui` via `resolveLocalWebuiUrl()`.
  */
 export function containerWebuiUrl(container: WebuiContainerInput, opts: WebuiUrlOptions = {}): string | null {
-  if (opts.useTailscaleWebui) {
+  // An offline Tailscale node cannot serve the page, so it never becomes the
+  // primary link. `online: null` (unknown) still counts as usable.
+  if (opts.useTailscaleWebui && container.tailscale?.online !== false) {
     const tsUrl = resolveTailscaleWebuiUrl(container);
     if (tsUrl) return tsUrl;
   }

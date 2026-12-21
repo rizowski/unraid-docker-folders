@@ -185,6 +185,50 @@ describe('containerWebuiUrl', () => {
     );
   });
 
+  it('keeps the normal WebUI as the primary link while the Tailscale node is offline', () => {
+    const base = {
+      webui: 'http://[IP]:[PORT:3000]/dash',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 3000, Type: 'tcp' }],
+      labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/dash' },
+    };
+    const opts = { useTailscaleWebui: true };
+    const offline = { ...base, tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: false } };
+    expect(containerWebuiUrl(offline, opts)).toBe(`http://${window.location.hostname}:3000/dash`);
+    // The Tailscale URL itself is still resolvable for the menu item.
+    expect(resolveTailscaleWebuiUrl(offline)).toBe('https://grafana.tailnet.ts.net/dash');
+    // Unknown status (null) still counts as usable.
+    const unknown = { ...base, tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: null } };
+    expect(containerWebuiUrl(unknown, opts)).toBe('https://grafana.tailnet.ts.net/dash');
+  });
+
+  it('rejects Tailscale DNS names that are not hostnames', () => {
+    for (const dnsName of ['evil@host.example', 'a/b.ts.net', 'host:8080', 'with space.ts.net', '-bad.ts.net']) {
+      expect(
+        resolveTailscaleWebuiUrl({
+          webui: 'http://[IP]:80/',
+          ports: [],
+          labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+          tailscale: { dnsName, magicDnsEnabled: true, online: true },
+        }),
+      ).toBeNull();
+    }
+    // Valid MagicDNS names: trailing dot, punycode, leading digits.
+    for (const [dnsName, host] of [
+      ['plex.tail1234.ts.net.', 'plex.tail1234.ts.net'],
+      ['xn--bcher-kva.tail1234.ts.net', 'xn--bcher-kva.tail1234.ts.net'],
+      ['1password.tail-scale.ts.net', '1password.tail-scale.ts.net'],
+    ]) {
+      expect(
+        resolveTailscaleWebuiUrl({
+          webui: 'http://[IP]:80/',
+          ports: [],
+          labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+          tailscale: { dnsName, magicDnsEnabled: true, online: true },
+        }),
+      ).toBe(`https://${host}/`);
+    }
+  });
+
   it('substitutes [IP] and [PORT:n] -> 443 in Serve/Funnel templates', () => {
     const serveContainer = {
       webui: 'http://[IP]:[PORT:8080]/',
@@ -266,6 +310,25 @@ describe('containerWebuiUrl', () => {
     expect(resolveLocalWebuiUrl(container, { nonTailscaleHost: 'tailscale', tailscaleHost: null })).toBe(
       `http://${window.location.hostname}:8080/admin`,
     );
+  });
+
+  it('default path (no options, setting off): macvlan/ipvlan containers link to their own IP, every [IP] is replaced, published TCP port wins', () => {
+    for (const networkDriver of ['macvlan', 'ipvlan'] as const) {
+      const container = {
+        webui: 'http://[IP]:[PORT:80]/?self=[IP]',
+        ports: [
+          { IP: '', PrivatePort: 80, PublicPort: 0, Type: 'tcp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 5353, Type: 'udp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8081, Type: 'tcp' },
+        ],
+        networkMode: 'br0',
+        networkDriver,
+        networkSettings: { br0: { IPAddress: '192.168.1.53' } },
+      };
+      expect(containerWebuiUrl(container)).toBe('http://192.168.1.53:8081/?self=192.168.1.53');
+    }
+    // Non-http(s) templates show no link.
+    expect(containerWebuiUrl({ webui: 'ftp://[IP]:21/', ports: [] })).toBeNull();
   });
 
   it('preserves dedicated L2 (macvlan/ipvlan) container IP, does not misclassify custom bridges, and keeps container: sidecar WebUIs', () => {

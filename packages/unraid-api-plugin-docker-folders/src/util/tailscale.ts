@@ -70,6 +70,24 @@ export function resolveTailscaleBinary(candidates: readonly string[] = TAILSCALE
     return 'tailscale';
 }
 
+const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+/**
+ * Whether a value is usable as a DNS hostname in a URL authority: dot separated
+ * LDH labels, no userinfo, port, path or whitespace.
+ */
+export function isValidDnsHostname(name: string): boolean {
+    if (!name || name.length > 253) return false;
+    return name.split('.').every((label) => DNS_LABEL.test(label));
+}
+
+/** Trim a Tailscale DNSName, drop the trailing dot, and return null when empty or not a hostname. */
+function cleanDnsName(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const name = raw.trim().replace(/\.+$/, '');
+    return isValidDnsHostname(name) ? name : null;
+}
+
 /**
  * Parse `tailscale status --json` output into normalized host fields and a
  * peer lookup map keyed by lowercase `HostName`.
@@ -96,7 +114,6 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
     if (data.BackendState !== 'Running') return empty;
 
     const self = asRecord(data.Self);
-    const dnsRaw = typeof self?.DNSName === 'string' ? self.DNSName.trim() : '';
 
     let hostIp = '';
     if (Array.isArray(self?.TailscaleIPs)) {
@@ -109,7 +126,8 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
     }
 
     const magicRaw = typeof data.MagicDNSSuffix === 'string' ? data.MagicDNSSuffix.trim() : '';
-    const magicDns = magicRaw.replace(/^\.+|\.+$/g, '');
+    const magicTrimmed = magicRaw.replace(/^\.+|\.+$/g, '');
+    const magicDns = isValidDnsHostname(magicTrimmed) ? magicTrimmed : '';
     const currentTailnet = asRecord(data.CurrentTailnet);
 
     // Tailscale still populates MagicDNSSuffix and Self.DNSName when MagicDNS is
@@ -120,7 +138,8 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
             ? currentTailnet.MagicDNSEnabled
             : magicDns !== '';
 
-    const hostFqdn = magicDnsEnabled ? dnsRaw.replace(/\.+$/, '') : '';
+    // The host name replaces [IP] in every WebUI link, so it must be a hostname too.
+    const hostFqdn = magicDnsEnabled ? (cleanDnsName(self?.DNSName) ?? '') : '';
 
     const peers = new Map<string, ContainerTailscaleInfo>();
     const rawPeers = asRecord(data.Peer);
@@ -130,7 +149,7 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
             if (!peer) continue;
             const hostName = typeof peer.HostName === 'string' ? peer.HostName.trim().toLowerCase() : '';
             if (!hostName) continue;
-            const peerDns = typeof peer.DNSName === 'string' ? peer.DNSName.trim().replace(/\.+$/, '') : '';
+            const peerDns = cleanDnsName(peer.DNSName);
             const online = typeof peer.Online === 'boolean' ? peer.Online : null;
 
             // Never let an offline/unknown stale peer overwrite an active peer with the same HostName.
@@ -140,7 +159,7 @@ export function parseHostStatusJson(json: string): HostTailscaleParsed {
             }
 
             peers.set(hostName, {
-                dnsName: peerDns || null,
+                dnsName: peerDns,
                 magicDnsEnabled,
                 online,
             });
@@ -229,16 +248,17 @@ export function parseContainerCacheJson(json: string): ContainerTailscaleCache {
         if (!tsData) continue;
 
         const self = asRecord(tsData.Self);
-        const dnsRaw = typeof self?.DNSName === 'string' ? self.DNSName.trim() : '';
-        const dnsName = dnsRaw.replace(/\.+$/, '');
+        const dnsName = cleanDnsName(self?.DNSName);
         const currentTailnet = asRecord(tsData.CurrentTailnet);
         const magicDnsEnabled = Boolean(currentTailnet?.MagicDNSEnabled);
-        const online = typeof self?.Online === 'boolean' ? self.Online : null;
 
+        // Self.Online is not used: older Tailscale versions report the node's own
+        // Self as offline while it is connected. Only a peer entry's Online can
+        // mark a node offline, so a Self entry is always unknown (null).
         map.set(name, {
-            dnsName: dnsName || null,
+            dnsName,
             magicDnsEnabled,
-            online,
+            online: null,
         });
     }
 
@@ -280,11 +300,12 @@ export async function resolveContainerTailscale(
     if (tsCache.valid) return null;
 
     const labelHost = (labels['net.unraid.docker.tailscale.hostname'] ?? '').trim();
-    const labelWebui = (labels['net.unraid.docker.tailscale.webui'] ?? '').trim();
-    if (!labelHost && !labelWebui) return null;
+    // Only the explicit hostname label identifies a peer. A blank label must not
+    // fall back to the container name: that could link to an unrelated device.
+    if (!labelHost) return null;
 
     const peers = await loadHostPeers();
-    return matchHostPeer(labels, peers, containerName);
+    return matchHostPeer(labels, peers);
 }
 
 export interface HostDetectOverrides {
@@ -323,18 +344,14 @@ export async function getHostTailscalePeers(
 }
 
 /**
- * Match a container's `net.unraid.docker.tailscale.hostname` label (or container name
- * when Unraid omitted the blank hostname label) against host peers.
+ * Match a container's explicit `net.unraid.docker.tailscale.hostname` label against
+ * host peers. A blank label never falls back to the container name.
  */
 export function matchHostPeer(
     labels: Record<string, string>,
-    peers: ReadonlyMap<string, ContainerTailscaleInfo>,
-    containerName = ''
+    peers: ReadonlyMap<string, ContainerTailscaleInfo>
 ): ContainerTailscaleInfo | null {
-    let hostName = (labels['net.unraid.docker.tailscale.hostname'] ?? '').trim().toLowerCase();
-    if (!hostName && containerName) {
-        hostName = containerName.trim().toLowerCase();
-    }
+    const hostName = (labels['net.unraid.docker.tailscale.hostname'] ?? '').trim().toLowerCase();
     if (!hostName) return null;
     return peers.get(hostName) ?? null;
 }
