@@ -55,7 +55,9 @@ describe('DockerFoldersSettingInput, against the API validation pipe', () => {
 });
 
 describe('isAllowedSettingKey', () => {
-    it('accepts every key in the allowlist', () => {
+    it('accepts every key in the allowlist including Tailscale WebUI settings', () => {
+        expect(ALLOWED_SETTING_KEYS).toContain('use_tailscale_webui');
+        expect(ALLOWED_SETTING_KEYS).toContain('non_tailscale_webui_host');
         for (const key of ALLOWED_SETTING_KEYS) {
             expect(isAllowedSettingKey(key)).toBe(true);
         }
@@ -65,7 +67,16 @@ describe('isAllowedSettingKey', () => {
         expect(isAllowedSettingKey('csrf_token')).toBe(false);
     });
 
-    it('rejects the synthetic read-only key', () => {
-        expect(isAllowedSettingKey('server_timezone')).toBe(false);
+    it('rejects the synthetic read-only keys', () => {
+        for (const key of [
+            'server_timezone',
+            'tailscale_enabled',
+            'tailscale_host_fqdn',
+            'tailscale_host_ip',
+            'tailscale_magicdns',
+            'server_lan_ip',
+        ]) {
+            expect(isAllowedSettingKey(key)).toBe(false);
+        }
     });
 });

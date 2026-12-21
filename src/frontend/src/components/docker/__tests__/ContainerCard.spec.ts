@@ -9,7 +9,9 @@ import { useUpdatesStore } from '@/stores/updates';
 import { useStatsStore } from '@/stores/stats';
 import { useFolderStore } from '@/stores/folders';
 import type { Folder } from '@/types/folder';
-import { makeContainer as baseContainer, makeFolder } from '@/test/fixtures';
+import { useScheduleStore } from '@/stores/schedules';
+import ConfirmModal from '@/components/ConfirmModal.vue';
+import { makeContainer as baseContainer, makeFolder, makeSchedule } from '@/test/fixtures';
 
 // This suite's default container publishes a port — several tests assert on the
 // rendered port summary — so it layers that onto the shared fixture.
@@ -160,6 +162,80 @@ describe('ContainerCard', () => {
         status: 'Exited (0) 3 hours ago',
       });
       expect(iconEl(wrapper).tagName).toBe('SPAN');
+    });
+
+    for (const view of ['grid', 'list'] as const) {
+      it(`uses the Tailscale Serve URL when useTailscaleWebui is enabled and keeps both links in kebab (${view})`, async () => {
+        const pinia = createPinia();
+        setActivePinia(pinia);
+        const settingsStore = useSettingsStore(pinia);
+        settingsStore.useTailscaleWebui = true;
+        settingsStore.nonTailscaleWebuiHost = 'lan';
+        settingsStore.serverLanIp = '192.168.1.10';
+
+        const wrapper = mount(ContainerCard, {
+          props: {
+            container: makeContainer({
+              webui: 'http://[IP]:[PORT:80]/admin',
+              state: 'running',
+              labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/admin' },
+              tailscale: { dnsName: 'app.tailnet.ts.net', magicDnsEnabled: true, online: true },
+            }),
+            view,
+          },
+          global: { plugins: [pinia], stubs: { Teleport: true } },
+        });
+
+        expect(iconEl(wrapper).getAttribute('href')).toBe('https://app.tailnet.ts.net/admin');
+        expect(iconEl(wrapper).getAttribute('title')).toContain('Open Tailscale WebUI');
+        const globe = wrapper.find('a[title="Open Tailscale WebUI"]');
+        expect(globe.exists()).toBe(true);
+        expect(globe.attributes('href')).toBe('https://app.tailnet.ts.net/admin');
+        expect(globe.attributes('rel')).toBe('noopener noreferrer');
+
+        await openSubmenu(wrapper, 'Links');
+        const menuLinks = wrapper.find('[role="menu"]').findAll('a').map((a) => ({ text: a.text().trim(), href: a.attributes('href') }));
+        expect(menuLinks).toContainEqual({ text: 'Tailscale WebUI', href: 'https://app.tailnet.ts.net/admin' });
+        expect(menuLinks).toContainEqual({ text: 'WebUI', href: 'http://192.168.1.10:8080/admin' });
+
+        // With useTailscaleWebui off, primary icon + globe use local URL while kebab still exposes both
+        settingsStore.useTailscaleWebui = false;
+        await flushPromises();
+        expect(iconEl(wrapper).getAttribute('href')).toBe('http://192.168.1.10:8080/admin');
+        expect(iconEl(wrapper).getAttribute('title')).toContain('Open WebUI');
+        expect(wrapper.find('a[title="Open WebUI"]').attributes('href')).toBe('http://192.168.1.10:8080/admin');
+        const updatedLinks = wrapper.find('[role="menu"]').findAll('a').map((a) => ({ text: a.text().trim(), href: a.attributes('href') }));
+        expect(updatedLinks).toContainEqual({ text: 'Tailscale WebUI', href: 'https://app.tailnet.ts.net/admin' });
+        expect(updatedLinks).toContainEqual({ text: 'WebUI', href: 'http://192.168.1.10:8080/admin' });
+      });
+    }
+
+    it('shows stopped disabled tooltip and hides kebab WebUI links on a stopped Serve container', async () => {
+      const pinia = createPinia();
+      setActivePinia(pinia);
+      const settingsStore = useSettingsStore(pinia);
+      settingsStore.useTailscaleWebui = true;
+
+      const wrapper = mount(ContainerCard, {
+        props: {
+          container: makeContainer({
+            name: 'grafana',
+            webui: 'http://[IP]:[PORT:80]/admin',
+            state: 'exited',
+            status: 'Exited (0) 1 hour ago',
+            labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/admin' },
+            tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: false },
+          }),
+          view: 'grid',
+        },
+        global: { plugins: [pinia], stubs: { Teleport: true } },
+      });
+
+      expect(iconEl(wrapper).tagName).toBe('SPAN');
+      expect(wrapper.find('span[title="grafana is not running, so its WebUI is unavailable."]').exists()).toBe(true);
+      const labels = await allMenuLabels(wrapper);
+      expect(labels).not.toContain('Tailscale WebUI');
+      expect(labels).not.toContain('WebUI');
     });
   });
 
@@ -1452,5 +1528,37 @@ describe('ContainerCard – crashed', () => {
     const wrapper = mountCard({ state: 'exited', status: 'Exited (0) 2 days ago' });
     const line = wrapper.findAll('span').find((s) => s.text() === 'Exited (0) 2 days ago');
     expect(line?.classes()).not.toContain('text-error');
+  });
+});
+
+describe('ContainerCard remove dialog and schedules (#62)', () => {
+  async function openRemove(count: number) {
+    const wrapper = mountCard({ state: 'exited', name: 'test-app' });
+    const schedules = useScheduleStore();
+    schedules.schedules = Array.from({ length: count }, (_, i) => makeSchedule({ id: i + 1, target_id: 'test-app' }))
+      .concat([makeSchedule({ id: 99, target_id: 'other' }), makeSchedule({ id: 98, target_type: 'stack', target_id: 'test-app' })]);
+    await wrapper.findAll('button[title="Remove"]')[0]!.trigger('click');
+    return wrapper;
+  }
+
+  it('offers "Also delete N schedules" only when the container has schedules', async () => {
+    const setup = createPinia();
+    setActivePinia(setup);
+    const some = await openRemove(2);
+    expect(some.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBe('Also delete 2 schedules');
+
+    setActivePinia(createPinia());
+    const one = await openRemove(1);
+    expect(one.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBe('Also delete 1 schedule');
+
+    setActivePinia(createPinia());
+    const none = await openRemove(0);
+    expect(none.findComponent(ConfirmModal).props('secondCheckboxLabel')).toBeUndefined();
+  });
+
+  it('emits remove with the schedule flag from the dialog', async () => {
+    const wrapper = await openRemove(2);
+    wrapper.findComponent(ConfirmModal).vm.$emit('confirm', false, true);
+    expect(wrapper.emitted('remove')![0]).toEqual([expect.any(String), false, true]);
   });
 });

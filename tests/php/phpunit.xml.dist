@@ -78,6 +78,15 @@
     <testsuite name="ScheduleClaim">
       <file>ScheduleClaimTest.php</file>
     </testsuite>
+    <testsuite name="ContainerRemoveSchedules">
+      <file>ContainerRemoveSchedulesTest.php</file>
+    </testsuite>
+    <testsuite name="ScheduleRunSafety">
+      <file>ScheduleRunSafetyTest.php</file>
+    </testsuite>
+    <testsuite name="ScheduleOrphans">
+      <file>ScheduleOrphansTest.php</file>
+    </testsuite>
     <testsuite name="ScheduleMigration">
       <file>ScheduleMigrationTest.php</file>
     </testsuite>
@@ -113,6 +122,9 @@
     </testsuite>
     <testsuite name="MemoryPercentBasis">
       <file>MemoryPercentBasisTest.php</file>
+    </testsuite>
+    <testsuite name="TailscaleStatus">
+      <file>TailscaleStatusTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>

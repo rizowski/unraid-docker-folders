@@ -3,7 +3,7 @@
     v-if="item.href"
     :href="item.href"
     :target="item.target"
-    rel="noopener"
+    rel="noopener noreferrer"
     class="kebab-menu-item flex items-center gap-2.5 w-full px-3 py-2 text-sm transition cursor-pointer no-underline"
     :class="item.class || 'text-text'"
     @click="emit('select', item)"

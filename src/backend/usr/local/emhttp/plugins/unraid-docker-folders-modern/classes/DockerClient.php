@@ -9,6 +9,7 @@
 
 require_once __DIR__ . '/DockerStreamDemuxer.php';
 require_once __DIR__ . '/ProcessRunner.php';
+require_once __DIR__ . '/TailscaleStatus.php';
 // pullDigestFromStatus() is called by pullImage(). include/config.php loads this
 // file too; require_once resolves both paths to one file, so it loads once. The
 // file only declares constants and functions and requires nothing.
@@ -194,6 +195,21 @@ class DockerClient
     // Build autostart lookup from Unraid XML templates
     $autostartMap = $this->getAutostartMap();
 
+    // Map network names -> drivers (e.g. br0 => macvlan) with one /networks call
+    // so the frontend can distinguish dedicated L2 container IPs from custom bridge NAT.
+    $networkDriverMap = $this->getNetworkDriverMap();
+
+    // Per-container Tailscale status from Unraid's native cache. Only fall back
+    // to host `tailscale status --json` peers if the cache file is absent or unreadable.
+    $tsCache = $this->readContainerTailscaleCache();
+    $hostPeers = null;
+    $loadHostPeers = function () use (&$hostPeers): array {
+      if ($hostPeers === null) {
+        $hostPeers = $this->loadHostTailscalePeers();
+      }
+      return $hostPeers;
+    };
+
     // Build the inspect-derived facts lookup: host port bindings (used for
     // port-conflict detection) plus the security-relevant HostConfig fields.
     // Stopped containers don't expose PublicPort in the list response, and the
@@ -227,6 +243,13 @@ class DockerClient
       $formatted['pgid'] = $facts['pgid'] ?? '';
       $formatted['umask'] = $facts['umask'] ?? '';
       $formatted['oomKilled'] = $oomMap[$container['Id']] ?? false;
+      $formatted['networkDriver'] = $networkDriverMap[$formatted['networkMode']] ?? '';
+      $formatted['tailscale'] = TailscaleStatus::resolveContainerTailscale(
+        $formatted['name'],
+        $formatted['labels'],
+        $tsCache,
+        $loadHostPeers
+      );
       $containers[] = $formatted;
     }
 
@@ -245,7 +268,7 @@ class DockerClient
    * @param array $ids Container IDs from the current list
    * @return array Map of id => facts array (see extractFacts)
    */
-  private function getContainerFactsMap(array $ids)
+  protected function getContainerFactsMap(array $ids)
   {
     $cache = $this->loadJsonCache(self::FACTS_CACHE_PATH);
     $changed = false;
@@ -943,6 +966,41 @@ class DockerClient
     }
     $response = $this->request('GET', '/networks/' . urlencode($name));
     return is_array($response) ? (string)($response['Driver'] ?? '') : '';
+  }
+
+  /**
+   * Map every Docker network name to its driver (`bridge`, `host`, `macvlan`, `ipvlan`, ...).
+   *
+   * @return array<string, string>
+   */
+  public function getNetworkDriverMap()
+  {
+    $response = $this->request('GET', '/networks');
+    if (!is_array($response)) {
+      return [];
+    }
+    $map = [];
+    foreach ($response as $network) {
+      if (!is_array($network)) continue;
+      $name = (string)($network['Name'] ?? '');
+      $driver = (string)($network['Driver'] ?? '');
+      if ($name !== '' && $driver !== '') {
+        $map[$name] = $driver;
+      }
+    }
+    return $map;
+  }
+
+  /** @return array{valid: bool, map: array} */
+  protected function readContainerTailscaleCache(): array
+  {
+    return TailscaleStatus::readContainerTailscaleMap();
+  }
+
+  /** @return array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: ?bool}> */
+  protected function loadHostTailscalePeers(): array
+  {
+    return TailscaleStatus::getHostPeers();
   }
 
   /**
@@ -3759,7 +3817,7 @@ class DockerClient
    * (flat file, one container name per line). Autostart delay is stored in the
    * XML templates at /boot/config/plugins/dockerMan/templates-user/.
    */
-  private function getAutostartMap()
+  protected function getAutostartMap()
   {
     $map = [];
 

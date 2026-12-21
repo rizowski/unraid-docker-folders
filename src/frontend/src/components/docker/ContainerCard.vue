@@ -12,6 +12,7 @@
           :halo-class="status.halo"
           :status-tooltip="status.tooltip"
           :href="iconWebui"
+          :link-label="webuiTitle"
         />
         <h3 class="flex-1 text-sm font-semibold text-text truncate">{{ container.name }}</h3>
         <a
@@ -138,15 +139,14 @@
       <button v-if="isManaged" @click.stop="handleToggleAutostart" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed" :class="container.autostart ? 'text-success' : 'text-text-secondary hover:text-success'" :title="container.autostart ? 'Autostart: ON (click to disable)' : 'Autostart: OFF (click to enable)'"><IconAutostart :size="20" /></button>
       <span v-else class="flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="`Autostart: ${manageHint}`"><IconAutostart :size="20" /></span>
       <!-- WebUI (always shown, disabled when no webui) -->
-      <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener" class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text transition" title="Open WebUI" @click.stop><IconGlobe :size="20" /></a>
-      <span v-else class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text-secondary opacity-30" title="No WebUI configured. Set the WebUI field in the container's Unraid template to enable this."><IconGlobe :size="20" /></span>
+      <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="20" /></a>
+      <span v-else class="flex items-center justify-center w-8 h-8 ml-auto rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="20" /></span>
       <!-- Kebab menu -->
       <KebabMenu
         ref="kebabMenuRef"
         :items="menuItems"
         position="above"
         button-class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-text-secondary hover:text-text"
-        :class="{ 'ml-auto': !resolvedWebui || !isRunning }"
         @select="handleMenuAction"
         @track="trackQuick"
       />
@@ -164,6 +164,7 @@
         :halo-class="status.halo"
         :status-tooltip="status.tooltip"
         :href="iconWebui"
+        :link-label="webuiTitle"
       />
 
       <div class="flex flex-col flex-1 min-w-0 gap-0.5">
@@ -264,8 +265,8 @@
         </template>
         <template v-else>
         <!-- WebUI (always shown, disabled when no webui) -->
-        <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener" class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text transition" title="Open WebUI" @click.stop><IconGlobe :size="18" /></a>
-        <span v-else class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" title="No WebUI configured. Set the WebUI field in the container's Unraid template to enable this."><IconGlobe :size="18" /></span>
+        <a v-if="resolvedWebui && isRunning" :href="resolvedWebui" target="_blank" rel="noopener noreferrer" class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text transition" :title="webuiTitle" @click.stop><IconGlobe :size="18" /></a>
+        <span v-else class="hidden sm:flex items-center justify-center w-8 h-8 rounded text-text-secondary opacity-30" :title="webuiDisabledTitle"><IconGlobe :size="18" /></span>
         <QuickActionButtons :items="quickButtons" :container-name="container.name" :size="18" hide-on-phone extra-class="action-btn" @run="runQuickAction" />
         <button v-if="isStopped" @click="confirmAction = 'remove'" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-muted hover:bg-error hover:text-white disabled:opacity-50 disabled:cursor-not-allowed" :disabled="isActionInProgress" title="Remove"><IconTrash :size="18" /></button>
         <button v-if="hasUpdate" @click="emit('pull', pullPayload())" class="action-btn hidden sm:flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-warning hover:bg-warning hover:text-white" title="Pull Update"><IconDownload :size="18" /></button>
@@ -306,6 +307,7 @@
       :confirm-label="confirmModalConfig.label"
       :variant="confirmModalConfig.variant"
       :checkbox-label="confirmAction === 'remove' ? `Also delete the image (${container.image})` : undefined"
+:second-checkbox-label="confirmAction === 'remove' ? deleteSchedulesLabel : undefined"
       @confirm="handleConfirm"
       @cancel="confirmAction = null"
     />
@@ -351,6 +353,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useUpdatesStore } from '@/stores/updates';
 import { useSecurityStore } from '@/stores/security';
 import { useFolderStore } from '@/stores/folders';
+import { useScheduleStore } from '@/stores/schedules';
 import { useContainerStats } from '@/composables/useContainerStats';
 import { useIsMobile } from '@/composables/useIsMobile';
 import { useBackend } from '@/backends';
@@ -373,7 +376,7 @@ import ChevronIcon from '@/components/common/ChevronIcon.vue';
 import ImageLink from '@/components/common/ImageLink.vue';
 import ContainerDetails from '@/components/docker/ContainerDetails.vue';
 import ContainerIcon from '@/components/docker/ContainerIcon.vue';
-import { containerStatus, containerEditUrl, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal } from '@/utils/containerDisplay';
+import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
 import { imageRegistryUrl } from '@/utils/imageRegistry';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import IconTrash from '@/components/icons/IconTrash.vue';
@@ -404,7 +407,7 @@ const emit = defineEmits<{
   resume: [id: string];
   stop: [id: string];
   restart: [id: string];
-  remove: [id: string, removeImage: boolean];
+  remove: [id: string, removeImage: boolean, deleteSchedules: boolean];
   pull: [data: PullRequest];
   schedules: [targetType: string, targetId: string];
   security: [containerId: string];
@@ -428,6 +431,14 @@ const actionStatusText = computed(() => {
 async function handleToggleAutostart() {
   await dockerStore.toggleAutostart(props.container.name, !props.container.autostart);
 }
+
+const scheduleStore = useScheduleStore();
+/** Remove offers to delete the container's schedules, when it has any. */
+const deleteSchedulesLabel = computed(() => {
+  const count = scheduleStore.schedulesForTarget('container', props.container.name).length;
+  if (count === 0) return undefined;
+  return `Also delete ${count} ${count === 1 ? 'schedule' : 'schedules'}`;
+});
 
 const confirmAction = ref<'stop' | 'restart' | 'remove' | 'force-update' | 'recreate' | null>(null);
 const showDelayModal = ref(false);
@@ -519,7 +530,7 @@ function recreatePayload(): PullRequest {
   return { image, name, managed, id, recreateOnly: true };
 }
 
-function handleConfirm(removeImageToo: boolean) {
+function handleConfirm(removeImageToo: boolean, deleteSchedulesToo: boolean) {
   const action = confirmAction.value;
   confirmAction.value = null;
   if (action === 'stop') {
@@ -529,7 +540,7 @@ function handleConfirm(removeImageToo: boolean) {
     recordQuickAction('restart');
     emit('restart', props.container.id);
   } else if (action === 'remove') {
-    emit('remove', props.container.id, removeImageToo);
+    emit('remove', props.container.id, removeImageToo, deleteSchedulesToo);
   } else if (action === 'force-update') {
     emit('pull', pullPayload(true));
   } else if (action === 'recreate') {
@@ -860,7 +871,16 @@ const status = computed(() => containerStatus(props.container, distinguishHealth
 
 const editUrl = computed(() => containerEditUrl(props.container));
 
-const resolvedWebui = computed(() => containerWebuiUrl(props.container));
+const tailscaleWebui = computed(() => resolveTailscaleWebuiUrl(props.container));
+const localWebui = computed(() => resolveLocalWebuiUrl(props.container, settingsStore.webuiUrlOptions));
+const resolvedWebui = computed(() => containerWebuiUrl(props.container, settingsStore.webuiUrlOptions));
+const isUsingTailscaleWebui = computed(
+  () => settingsStore.useTailscaleWebui && !!tailscaleWebui.value && resolvedWebui.value === tailscaleWebui.value,
+);
+const webuiTitle = computed(() => (isUsingTailscaleWebui.value ? 'Open Tailscale WebUI' : 'Open WebUI'));
+const webuiDisabledTitle = computed(() =>
+  containerWebuiDisabledTitle(props.container, settingsStore.webuiUrlOptions),
+);
 
 // Same gate as the footer WebUI link, so the two can never disagree about
 // whether a container has a reachable web interface.
@@ -1008,7 +1028,8 @@ const optionMenuItems = computed<KebabMenuItem[]>(() => byLabel([
 
 /** Pages outside this plugin. */
 const linkMenuItems = computed<KebabMenuItem[]>(() => byLabel([
-  { label: 'WebUI', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z|M2 12h20|M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z', href: resolvedWebui.value || '', target: '_blank', show: !!resolvedWebui.value && isRunning.value },
+  { label: 'Tailscale WebUI', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z|M2 12h20|M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z', href: tailscaleWebui.value || '', target: '_blank', show: !!tailscaleWebui.value && isRunning.value },
+  { label: 'WebUI', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z|M2 12h20|M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z', href: localWebui.value || '', target: '_blank', show: !!localWebui.value && isRunning.value },
   { label: 'Project', icon: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71|M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71', href: projectUrl.value || imageLink.value || '', target: '_blank', show: !!(projectUrl.value || imageLink.value) },
   { label: 'Support', icon: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', href: supportUrl.value || '', target: '_blank', show: !!supportUrl.value },
 ]));

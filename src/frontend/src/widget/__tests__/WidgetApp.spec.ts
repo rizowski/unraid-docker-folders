@@ -60,7 +60,7 @@ function setup(containers: Container[], folders: Folder[], extras: Extras = {}) 
   dockerStore.startContainer = vi.fn(async () => true);
   dockerStore.containers = containers;
   folderStore.folders = folders;
-  return { pinia, dockerStore, statsStore, scheduleStore, updatesStore };
+  return { pinia, dockerStore, settingsStore, statsStore, scheduleStore, updatesStore };
 }
 
 async function mountWidget(containers: Container[], folders: Folder[], extras: Extras = {}) {
@@ -227,6 +227,58 @@ describe('WidgetApp', () => {
     const second = await mountWidget(withStopped, []);
     expect(second.wrapper.find('a[title="Open WebUI for plex"]').exists()).toBe(false);
     expect(second.wrapper.findAll('span[title*="WebUI"]')).toHaveLength(0);
+  });
+
+  it('uses Tailscale Serve URLs and non-Serve host settings on widget rows', async () => {
+    const tsContainers = [
+      makeContainer({
+        id: 'c1',
+        name: 'grafana',
+        image: 'grafana/grafana',
+        webui: 'http://[IP]:[PORT:3000]/',
+        ports: [{ IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 3000, Type: 'tcp' }],
+        labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+        tailscale: { dnsName: 'grafana.tailnet.ts.net', magicDnsEnabled: true, online: true },
+      }),
+      makeContainer({
+        id: 'c2',
+        name: 'plex',
+        image: 'linuxserver/plex',
+        webui: 'http://[IP]:32400/web',
+      }),
+      makeContainer({
+        id: 'c3',
+        name: 'stopped-ts',
+        image: 'grafana/grafana',
+        state: 'exited',
+        webui: 'http://[IP]:[PORT:3000]/',
+        labels: { 'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/' },
+        tailscale: { dnsName: 'stopped-ts.tailnet.ts.net', magicDnsEnabled: true, online: false },
+      }),
+    ];
+
+    const { wrapper, settingsStore } = await mountWidget(tsContainers, []);
+    settingsStore.tailscaleEnabled = true;
+    settingsStore.useTailscaleWebui = true;
+    settingsStore.nonTailscaleWebuiHost = 'tailscale';
+    settingsStore.tailscaleHostFqdn = 'tower.tailnet.ts.net';
+    await flushPromises();
+
+    const grafanaLink = wrapper.find('a[title="Open Tailscale WebUI for grafana"]');
+    expect(grafanaLink.attributes('href')).toBe('https://grafana.tailnet.ts.net/');
+    expect(grafanaLink.attributes('rel')).toBe('noopener noreferrer');
+    expect(wrapper.find('a[title="Open WebUI for plex"]').attributes('href')).toBe(
+      'http://tower.tailnet.ts.net:32400/web',
+    );
+    expect(wrapper.find('span[title="stopped-ts is not running, so its WebUI is unavailable."]').exists()).toBe(true);
+
+    // Toggling useTailscaleWebui back off routes grafana through nonTailscaleWebuiHost
+    settingsStore.useTailscaleWebui = false;
+    await flushPromises();
+    expect(wrapper.find('a[title="Open WebUI for grafana"]').attributes('href')).toBe(
+      'http://tower.tailnet.ts.net:3000/',
+    );
+    wrapper.unmount();
   });
 
   it('shows a status dot in place of the icon when icons are off', async () => {

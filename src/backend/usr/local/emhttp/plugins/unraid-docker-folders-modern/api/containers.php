@@ -346,8 +346,13 @@ function handlePost($dockerClient)
         $folderManager->removeContainerByName($containerName);
         WebSocketPublisher::publish('folder', 'updated');
 
-        // Optionally remove the image
+        // Its schedules can only fail now. Disable them, so they come back if
+        // the container is added again, or delete them when asked (#62).
         $data = getRequestData();
+        require_once dirname(__DIR__) . '/classes/ScheduleManager.php';
+        (new ScheduleManager())->handleRemovedContainer($containerName, requestFlag($data['delete_schedules'] ?? false));
+
+        // Optionally remove the image
         if (requestFlag($data['remove_image'] ?? false) && $containerImage) {
           $dockerClient->removeImage($containerImage, true);
         }

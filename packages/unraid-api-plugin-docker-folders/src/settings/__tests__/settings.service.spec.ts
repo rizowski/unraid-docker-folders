@@ -2,11 +2,21 @@ import { BadRequestException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DatabaseService } from '../../db/database.service.js';
-import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
+import { createMigratedDatabase, seedSetting, type TempDatabase } from '../../folders/__tests__/migrate.js';
 import { SettingsService } from '../settings.service.js';
 
 vi.mock('../../util/timezone.js', () => ({
     detectServerTimezone: vi.fn(() => 'America/Denver'),
+}));
+
+vi.mock('../../util/tailscale.js', () => ({
+    detectHostNetworkInfo: vi.fn(async () => ({
+        tailscale_enabled: '1',
+        tailscale_host_fqdn: 'tower.example.ts.net',
+        tailscale_host_ip: '100.64.0.10',
+        tailscale_magicdns: 'example.ts.net',
+        server_lan_ip: '192.168.1.10',
+    })),
 }));
 
 describe('SettingsService', () => {
@@ -27,23 +37,42 @@ describe('SettingsService', () => {
         // so on), so this only asserts the synthetic entry rides along with
         // whatever PHP's own migrations put there — not that the table starts
         // empty.
-        it('includes the synthetic server_timezone entry', () => {
-            expect(service.getAll()).toEqual(
-                expect.arrayContaining([{ key: 'server_timezone', value: 'America/Denver' }])
+        it('includes the synthetic server_timezone and host Tailscale entries', async () => {
+            expect(await service.getAll()).toEqual(
+                expect.arrayContaining([
+                    { key: 'server_timezone', value: 'America/Denver' },
+                    { key: 'tailscale_enabled', value: '1' },
+                    { key: 'tailscale_host_fqdn', value: 'tower.example.ts.net' },
+                    { key: 'tailscale_host_ip', value: '100.64.0.10' },
+                    { key: 'tailscale_magicdns', value: 'example.ts.net' },
+                    { key: 'server_lan_ip', value: '192.168.1.10' },
+                ])
             );
         });
 
-        it('includes every stored row alongside the synthetic entry', () => {
+        it('includes every stored row alongside the synthetic entry without duplicating synthetic keys', async () => {
             service.set('sort_mode', 'name-asc');
             service.set('show_stats', '0');
+            // Seed stale rows for synthetic keys directly in SQLite to prove getAll()
+            // deduplicates them and returns the freshly computed values instead.
+            seedSetting(temp.path, 'server_timezone', 'UTC');
+            seedSetting(temp.path, 'tailscale_enabled', '0');
 
-            expect(service.getAll()).toEqual(
+            const all = await service.getAll();
+            expect(all).toEqual(
                 expect.arrayContaining([
                     { key: 'sort_mode', value: 'name-asc' },
                     { key: 'show_stats', value: '0' },
                     { key: 'server_timezone', value: 'America/Denver' },
+                    { key: 'tailscale_enabled', value: '1' },
                 ])
             );
+            expect(all.filter((row) => row.key === 'server_timezone')).toEqual([
+                { key: 'server_timezone', value: 'America/Denver' },
+            ]);
+            expect(all.filter((row) => row.key === 'tailscale_enabled')).toEqual([
+                { key: 'tailscale_enabled', value: '1' },
+            ]);
         });
 
         it('cannot be overwritten through set(), because it is not in the allowlist', () => {
@@ -85,9 +114,9 @@ describe('SettingsService', () => {
             expect(() => service.set('memory_percent_basis', '')).toThrow('Invalid memory_percent_basis');
         });
 
-        it('is returned by getAll once stored', () => {
+        it('is returned by getAll once stored', async () => {
             service.set('memory_percent_basis', 'host');
-            expect(service.getAll()).toEqual(
+            expect(await service.getAll()).toEqual(
                 expect.arrayContaining([{ key: 'memory_percent_basis', value: 'host' }])
             );
         });
@@ -116,6 +145,14 @@ describe('SettingsService', () => {
             expect(service.set('confirm_stack_down', '0').value).toBe('0');
             expect(service.set('confirm_recompose', '1').value).toBe('1');
             expect(() => service.set('confirm_recompose', 'true')).toThrow('confirm_recompose must be');
+        });
+
+        it('accepts schedules_reenable_on_return as "0" or "1" only', () => {
+            expect(service.set('schedules_reenable_on_return', '1').value).toBe('1');
+            expect(service.set('schedules_reenable_on_return', '0').value).toBe('0');
+            expect(() => service.set('schedules_reenable_on_return', 'true')).toThrow(
+                'schedules_reenable_on_return must be'
+            );
         });
 
         it('normalizes and accepts a compose_export_dir under /mnt', () => {
@@ -198,6 +235,45 @@ describe('SettingsService', () => {
                 expect(() => service.set('stats_refresh_interval', bad)).toThrow(
                     'stats_refresh_interval must be between 1 and 300'
                 );
+            }
+        });
+    });
+
+    describe('set — Tailscale WebUI settings', () => {
+        it('accepts "0" and "1" for use_tailscale_webui and rejects other values', () => {
+            expect(service.set('use_tailscale_webui', '1')).toEqual({ key: 'use_tailscale_webui', value: '1' });
+            expect(service.set('use_tailscale_webui', '0')).toEqual({ key: 'use_tailscale_webui', value: '0' });
+            expect(() => service.set('use_tailscale_webui', 'true')).toThrow('use_tailscale_webui must be "0" or "1"');
+        });
+
+        it('accepts auto, tailscale, and lan for non_tailscale_webui_host and rejects other values', () => {
+            for (const mode of ['auto', 'tailscale', 'lan']) {
+                expect(service.set('non_tailscale_webui_host', mode)).toEqual({
+                    key: 'non_tailscale_webui_host',
+                    value: mode,
+                });
+            }
+            expect(() => service.set('non_tailscale_webui_host', 'vpn')).toThrow('Invalid non_tailscale_webui_host');
+        });
+
+        it('round-trips stored Tailscale settings through getAll() and rejects all synthetic host keys', async () => {
+            service.set('use_tailscale_webui', '1');
+            service.set('non_tailscale_webui_host', 'lan');
+            expect(await service.getAll()).toEqual(
+                expect.arrayContaining([
+                    { key: 'use_tailscale_webui', value: '1' },
+                    { key: 'non_tailscale_webui_host', value: 'lan' },
+                ])
+            );
+
+            for (const syntheticKey of [
+                'tailscale_enabled',
+                'tailscale_host_fqdn',
+                'tailscale_host_ip',
+                'tailscale_magicdns',
+                'server_lan_ip',
+            ]) {
+                expect(() => service.set(syntheticKey, 'evil')).toThrow(BadRequestException);
             }
         });
     });
