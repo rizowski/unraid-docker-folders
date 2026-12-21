@@ -118,7 +118,7 @@
       </div>
     </Transition>
 
-    <div class="flex items-center gap-3 px-4 py-2 sm:px-6 sm:py-3 mt-auto border-t border-border/30">
+    <div class="flex items-center gap-1 px-4 py-2 sm:px-6 sm:py-3 mt-auto border-t border-border/30">
       <template v-if="isActionInProgress">
         <div class="flex items-center gap-2 text-xs text-text-secondary">
           <svg class="animate-spin h-4 w-4 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -137,7 +137,7 @@
       <!-- Adopt: only for a container Unraid does not manage yet -->
       <button v-if="canAdopt" @click.stop="openAdopt" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition text-primary hover:bg-primary hover:text-primary-text" title="Adopt into Unraid — let Unraid manage this container"><IconAdopt :size="20" /></button>
       </template>
-      <div class="flex items-center gap-3 ml-auto">
+      <div class="flex items-center gap-1 ml-auto shrink-0">
       <QuickActionButtons v-if="!isActionInProgress" :items="quickButtons" :container-name="container.name" @run="runQuickAction" />
       <!-- Autostart toggle -->
       <button v-if="isManaged" @click.stop="handleToggleAutostart" class="flex items-center justify-center w-8 h-8 border-none rounded cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed" :class="container.autostart ? 'text-success' : 'text-text-secondary hover:text-success'" :title="container.autostart ? 'Autostart: ON (click to disable)' : 'Autostart: OFF (click to enable)'"><IconAutostart :size="20" /></button>
