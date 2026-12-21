@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.21-dev1
+### New
+- Container WebUI links can open through Tailscale, with a setting to choose the preferred host. (#67)
+
 ## 2026.12.19-dev2
 ### Fixed
 - Compose stacks no longer pick up wrong port or folder values when pulling or starting. (#65)
