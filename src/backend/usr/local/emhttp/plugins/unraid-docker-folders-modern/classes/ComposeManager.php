@@ -11,6 +11,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/ComposeProjectName.php';
 require_once __DIR__ . '/ProcessRunner.php';
+require_once __DIR__ . '/ComposeErrorExplainer.php';
 
 class ComposeManager
 {
@@ -1169,6 +1170,79 @@ class ComposeManager
   }
 
   /**
+   * $result with an `explanation` (see ComposeErrorExplainer::explain()) when
+   * the text compose printed names a known failure. For the streamed actions:
+   * compose-stream.php sends it on the error event.
+   */
+  private function withExplanation($projectName, array $result, $text)
+  {
+    $row = $this->db->fetchOne('SELECT working_dir, compose_file FROM compose_stacks WHERE project_name = ?', [$projectName]);
+    // The file compose reads: a relative path or none at all resolves in working_dir.
+    $composeFile = $row ? $this->resolveComposeFilePath($row) : null;
+
+    $explanation = ComposeErrorExplainer::explain($text, $composeFile);
+    if ($explanation !== null) {
+      $result['explanation'] = $explanation;
+    }
+
+    return $result;
+  }
+
+  /** Seconds preflight() waits. A property so a test can shorten it. */
+  private $preflightTimeout = 30;
+
+  /**
+   * Check the stack's compose file with `docker compose config --quiet` before
+   * an action that changes things.
+   *
+   * Built on composeCmdFor(), as the actions are, so the check sees the same
+   * files, project name, env file, working directory and environment.
+   *
+   * A check that times out proves nothing about the file, so `up` and `pull`
+   * go ahead and report for themselves. A restart stops: its `down` can work
+   * where its `up` fails, and that leaves the stack down.
+   *
+   * @param bool $forRestart True when the action is a restart.
+   * @return array|null null when the action may run, else a failed result:
+   *                    `output` holds compose's whole text, `error` its error line.
+   */
+  public function preflight($projectName, $forRestart = false)
+  {
+    $result = $this->execCommand($this->composeCmdFor($projectName) . ' config --quiet 2>&1', $this->preflightTimeout);
+    // -1 is execCommand()'s exit code for a timeout.
+    $timedOut = ($result['exit_code'] ?? null) === -1;
+    if ($result['success'] || ($timedOut && !$forRestart)) {
+      return null;
+    }
+
+    // The streamed actions log `output` and point the user at it, so it is never empty.
+    $text = trim($timedOut ? $result['error'] : $result['output'] . "\n" . ($result['error'] ?? ''));
+    if ($text === '') {
+      $text = 'The compose file could not be resolved.';
+    }
+
+    return [
+      'success' => false,
+      'output' => $text,
+      // The batch update view shows only this message, with no log.
+      'error' => 'the compose file did not pass its check: ' . self::errorLine($text),
+      'exit_code' => $result['exit_code'] ?? 1,
+    ];
+  }
+
+  /** The first line that is not one of the warnings compose prints before its error. */
+  private static function errorLine($text)
+  {
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $text)), 'strlen'));
+    foreach ($lines as $line) {
+      if (!preg_match('/^(?:time="[^"]*" )?level=warning\b|^WARN\[/', $line)) {
+        return $line;
+      }
+    }
+    return $lines[0] ?? '';
+  }
+
+  /**
    * Execute a shell command and return structured result
    */
   private function execCommand($cmd, $timeout = 120)
@@ -1402,10 +1476,15 @@ class ComposeManager
    */
   public function stackUpStreaming($projectName, $forceRecreate, $onPhase, $onLine)
   {
+    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine);
+    if ($blocked !== null) {
+      return $blocked;
+    }
+
     $cmd = $this->composeCmdFor($projectName);
 
     // Phase 1: pull (best-effort — local-build services may not have images)
-    $pullResult = $this->streamPull($cmd, $onPhase, $onLine);
+    $pullResult = $this->streamPull($projectName, $cmd, $onPhase, $onLine);
 
     if (!$pullResult['success']) {
       // Don't abort — continue to up so locally-built or partial stacks still start
@@ -1419,9 +1498,49 @@ class ComposeManager
       $upCmd .= ' --force-recreate';
     }
     $upCmd .= ' 2>&1';
-    $upResult = $this->execCommandStreaming($upCmd, $onLine, 600);
 
-    return $upResult;
+    return $this->streamAndExplain($projectName, $upCmd, $onLine);
+  }
+
+  /**
+   * Run the preflight for a streamed action. A failure is written to the log
+   * the way the real command's output would be, and is returned as the result.
+   *
+   * @return array|null
+   */
+  private function preflightStreaming($projectName, $onPhase, $onLine)
+  {
+    call_user_func($onPhase, 'checking', 'Checking the compose file...');
+    $blocked = $this->preflight($projectName);
+    if ($blocked === null) {
+      return null;
+    }
+
+    foreach (explode("\n", $blocked['output']) as $line) {
+      if (trim($line) !== '') {
+        call_user_func($onLine, rtrim($line, "\r"), 'err');
+      }
+    }
+
+    return $this->withExplanation($projectName, $blocked, $blocked['output']);
+  }
+
+  /**
+   * execCommandStreaming() that also keeps the tail of the output, so a
+   * failure can be explained from what compose printed.
+   */
+  private function streamAndExplain($projectName, $cmd, $onLine)
+  {
+    $tail = [];
+    $result = $this->execCommandStreaming($cmd, function ($line, $stream) use (&$tail, $onLine) {
+      $tail[] = $line;
+      if (count($tail) > 200) {
+        array_shift($tail);
+      }
+      call_user_func($onLine, $line, $stream);
+    }, 600);
+
+    return $result['success'] ? $result : $this->withExplanation($projectName, $result, implode("\n", $tail));
   }
 
   /**
@@ -1431,7 +1550,12 @@ class ComposeManager
    */
   public function stackPullStreaming($projectName, $onPhase, $onLine)
   {
-    return $this->streamPull($this->composeCmdFor($projectName), $onPhase, $onLine);
+    $blocked = $this->preflightStreaming($projectName, $onPhase, $onLine);
+    if ($blocked !== null) {
+      return $blocked;
+    }
+
+    return $this->streamPull($projectName, $this->composeCmdFor($projectName), $onPhase, $onLine);
   }
 
   /**
@@ -1455,19 +1579,30 @@ class ComposeManager
    * Run the pull phase against an already-built compose command.
    *
    * @param string $cmd Output of composeCmdFor()
-   * @return array execCommandStreaming() result
+   * @return array streamAndExplain() result
    */
-  private function streamPull($cmd, $onPhase, $onLine)
+  private function streamPull($projectName, $cmd, $onPhase, $onLine)
   {
     call_user_func($onPhase, 'pulling', 'Pulling images...');
 
-    return $this->execCommandStreaming($cmd . ' pull 2>&1', $onLine, 600);
+    return $this->streamAndExplain($projectName, $cmd . ' pull 2>&1', $onLine);
   }
 
   /**
    * Start a compose stack (docker compose up -d)
    */
   public function stackUp($projectName, $forceRecreate = false)
+  {
+    $blocked = $this->preflight($projectName);
+    if ($blocked !== null) {
+      return $blocked;
+    }
+
+    return $this->runUp($projectName, $forceRecreate);
+  }
+
+  /** `up -d` without the preflight, for a caller that already ran it. */
+  private function runUp($projectName, $forceRecreate = false)
   {
     list($cmd, $stack) = $this->buildComposeCmd($projectName);
 
@@ -1523,12 +1658,19 @@ class ComposeManager
    */
   public function stackRestart($projectName)
   {
+    // Check before down, so a broken file never leaves the stack torn down.
+    $blocked = $this->preflight($projectName, true);
+    if ($blocked !== null) {
+      return $blocked;
+    }
+
     $downResult = $this->stackDown($projectName);
     if (!$downResult['success']) {
       return $downResult;
     }
 
-    $upResult = $this->stackUp($projectName);
+    // The check above already passed; do not run it a second time.
+    $upResult = $this->runUp($projectName);
     $upResult['output'] = $downResult['output'] . "\n" . $upResult['output'];
     return $upResult;
   }
@@ -1538,6 +1680,11 @@ class ComposeManager
    */
   public function stackPull($projectName)
   {
+    $blocked = $this->preflight($projectName);
+    if ($blocked !== null) {
+      return $blocked;
+    }
+
     list($cmd, $stack) = $this->buildComposeCmd($projectName);
 
     if ($stack && $stack['working_dir'] && is_dir($stack['working_dir'])) {

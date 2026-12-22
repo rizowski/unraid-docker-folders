@@ -45,6 +45,7 @@ import {
     type ComposeRunOptions,
     type ComposeRunner,
 } from './compose-runner.js';
+import { explainComposeError, type ComposeErrorExplanation } from './compose-errors.js';
 import type {
     DockerFoldersComposeActionResult,
     DockerFoldersComposeStack,
@@ -737,7 +738,45 @@ export class ComposeService {
         };
     }
 
+    /**
+     * Check the stack's compose file with `docker compose config --quiet`
+     * before an action that changes things. Same argv prefix, cwd and
+     * environment as the real command, so the check matches it.
+     *
+     * A check that times out proves nothing about the file, so `up` and `pull`
+     * go ahead and report for themselves. A restart stops: its `down` can work
+     * where its `up` fails, and that leaves the stack down.
+     *
+     * @param forRestart True when the action is a restart.
+     * @returns null when the action may run, else a failed result: `output`
+     * holds compose's whole text, `error` its error line.
+     */
+    private async preflight(
+        projectName: string,
+        forRestart = false
+    ): Promise<DockerFoldersComposeActionResult | null> {
+        const { args, stack } = this.stackArgs(projectName);
+        const timeoutMs = 30_000;
+        const result = await this.runner.exec(['compose', ...args, 'config', '--quiet'], {
+            cwd: this.cwdFor(stack),
+            timeoutMs,
+        });
+        if (result.success || (result.timedOut && !forRestart)) return null;
+
+        const failed = this.toActionResult(result, timeoutMs);
+        const text = (result.timedOut ? failed.error : failed.output?.trim()) || 'The compose file could not be resolved.';
+        // The batch update view shows only `error`, with no log.
+        return { ...failed, output: text, error: `the compose file did not pass its check: ${errorLine(text)}` };
+    }
+
     async stackUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
+        const blocked = await this.preflight(projectName);
+        if (blocked) return blocked;
+        return this.runUp(projectName, forceRecreate);
+    }
+
+    /** `up -d` without the preflight, for a caller that already ran it. */
+    private async runUp(projectName: string, forceRecreate = false): Promise<DockerFoldersComposeActionResult> {
         const { args, stack } = this.stackArgs(projectName);
         const upArgs = ['compose', ...args, 'up', '-d'];
         if (forceRecreate) upArgs.push('--force-recreate');
@@ -765,14 +804,22 @@ export class ComposeService {
 
     /** `ComposeManager::stackRestart`: down, then (only if down succeeded) up, outputs joined with "\n". */
     async stackRestart(projectName: string): Promise<DockerFoldersComposeActionResult> {
+        // Check before down, so a broken file never leaves the stack torn down.
+        const blocked = await this.preflight(projectName, true);
+        if (blocked) return blocked;
+
         const downResult = await this.stackDown(projectName);
         if (!downResult.success) return downResult;
 
-        const upResult = await this.stackUp(projectName);
+        // The check above already passed; do not run it a second time.
+        const upResult = await this.runUp(projectName);
         return { ...upResult, output: `${downResult.output ?? ''}\n${upResult.output ?? ''}` };
     }
 
     async stackPull(projectName: string): Promise<DockerFoldersComposeActionResult> {
+        const blocked = await this.preflight(projectName);
+        if (blocked) return blocked;
+
         const { args, stack } = this.stackArgs(projectName);
         const result = await this.runner.exec(['compose', ...args, 'pull'], {
             cwd: this.cwdFor(stack),
@@ -1068,6 +1115,8 @@ export class ComposeService {
         try {
             subscriber.next({ type: 'status', message: `Starting ${projectName}...` });
 
+            if (await this.preflightStreaming(projectName, 'Failed to start', subscriber)) return;
+
             const { args, stack } = this.stackArgs(projectName);
             const cwd = this.cwdFor(stack);
 
@@ -1102,6 +1151,7 @@ export class ComposeService {
                 subscriber.next({
                     type: 'error',
                     message: `Failed to start ${projectName}: ${describeFailure(upResult)}`,
+                    ...this.explanationOf(projectName, upResult.tail.join('\n')),
                 });
             }
         } catch (error) {
@@ -1122,6 +1172,8 @@ export class ComposeService {
         try {
             subscriber.next({ type: 'status', message: `Pulling images for ${projectName}...` });
 
+            if (await this.preflightStreaming(projectName, 'Failed to pull images for', subscriber)) return;
+
             const { args, stack } = this.stackArgs(projectName);
             subscriber.next({ type: 'phase', phase: 'pulling', message: 'Pulling images...' });
             const pullResult = await this.relayStreamingPhase(subscriber, ['compose', ...args, 'pull'], {
@@ -1139,6 +1191,7 @@ export class ComposeService {
                 subscriber.next({
                     type: 'error',
                     message: `Failed to pull images for ${projectName}: ${describeFailure(pullResult)}`,
+                    ...this.explanationOf(projectName, pullResult.tail.join('\n')),
                 });
             }
         } catch (error) {
@@ -1152,19 +1205,63 @@ export class ComposeService {
         }
     }
 
-    /** Runs one `ComposeRunner.execStreaming` call to completion, relaying its lines as 'log' events. */
+    /**
+     * The preflight for a streamed action. On failure it writes compose's own
+     * text to the log, emits the error with its explanation, and returns true:
+     * the caller stops and the real command never runs.
+     */
+    private async preflightStreaming(
+        projectName: string,
+        failurePrefix: string,
+        subscriber: Subscriber<DockerFoldersComposeStreamEvent>
+    ): Promise<boolean> {
+        subscriber.next({ type: 'phase', phase: 'checking', message: 'Checking the compose file...' });
+        const blocked = await this.preflight(projectName);
+        if (blocked === null) return false;
+
+        const text = blocked.output ?? '';
+        for (const line of text.split('\n')) {
+            if (line.trim() !== '') subscriber.next({ type: 'log', stream: 'err', line: line.replace(/\r$/, '') });
+        }
+        subscriber.next({
+            type: 'error',
+            message: `${failurePrefix} ${projectName}: ${blocked.error}`,
+            ...this.explanationOf(projectName, text),
+        });
+        return true;
+    }
+
+    /**
+     * `{explanation}` when `text` names a known compose failure, else `{}`.
+     * The variable list reads the file compose reads: a relative path or none
+     * at all resolves in working_dir.
+     */
+    private explanationOf(projectName: string, text: string): { explanation?: ComposeErrorExplanation } {
+        const { stack } = this.stackArgs(projectName);
+        const explanation = explainComposeError(text, stack ? composeFiles.resolveComposeFilePath(stack) : null);
+        return explanation ? { explanation } : {};
+    }
+
+    /**
+     * Runs one `ComposeRunner.execStreaming` call to completion, relaying its
+     * lines as 'log' events. `tail` is the last lines it printed, for
+     * explaining a failure.
+     */
     private relayStreamingPhase(
         subscriber: Subscriber<DockerFoldersComposeStreamEvent>,
         args: string[],
         options: ComposeRunOptions
-    ): Promise<{ success: boolean; exitCode: number | null; timedOut: boolean }> {
+    ): Promise<{ success: boolean; exitCode: number | null; timedOut: boolean; tail: string[] }> {
         return new Promise((resolve, reject) => {
+            const tail: string[] = [];
             this.runner.execStreaming(args, options).subscribe({
                 next: (event) => {
                     if (event.type === 'line') {
+                        tail.push(event.line);
+                        if (tail.length > 200) tail.shift();
                         subscriber.next({ type: 'log', stream: event.stream, line: event.line });
                     } else {
-                        resolve({ success: event.success, exitCode: event.exitCode, timedOut: event.timedOut });
+                        resolve({ success: event.success, exitCode: event.exitCode, timedOut: event.timedOut, tail });
                     }
                 },
                 error: reject,
@@ -1646,6 +1743,12 @@ function errorMessage(error: unknown): string {
 /** See `toActionResult` for why this exists instead of trusting PHP's `2>&1`. */
 function mergeOutput(result: ComposeExecResult): string {
     return [result.stdout, result.stderr].filter((part) => part !== '').join('\n');
+}
+
+/** The first line that is not one of the warnings compose prints before its error. */
+function errorLine(text: string): string {
+    const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    return lines.find((line) => !/^(?:time="[^"]*" )?level=warning\b|^WARN\[/.test(line)) ?? lines[0] ?? '';
 }
 
 function describeFailure(result: { timedOut: boolean; exitCode: number | null }): string {

@@ -385,6 +385,23 @@ describe('BatchPullProgressModal', () => {
     expect(pending[0].url).toContain('project=blog');
   });
 
+  it('puts the explanation of a compose failure in front of its message', async () => {
+    const settings = useSettingsStore();
+    settings.updateConcurrency = 1;
+    settings.postPullAction = 'pull_only';
+
+    const wrapper = await mountModal([composeUnit('blog')]);
+    await settle();
+    const error = {
+      message: 'Failed to pull images for blog: the compose file did not pass its check: no port specified: x',
+      explanation: { code: 'invalid_port', summary: 'A port in the compose file is not valid.', hint: 'h', subject: 'x', service: null, env_vars: [] },
+    };
+    pending[0].send(`event: error\ndata: ${JSON.stringify(error)}\n\nevent: done\ndata: {"finished":true}\n\n`);
+    await settle();
+
+    expect(wrapper.text()).toContain(`A port in the compose file is not valid. ${error.message}`);
+  });
+
   it('uses compose pull (not up) when auto-recreate is off', async () => {
     const settings = useSettingsStore();
     settings.updateConcurrency = 1;
