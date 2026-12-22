@@ -1179,7 +1179,7 @@ const mockComposeStacks = [
   },
 ];
 
-function handleCompose(req: any, res: any, params: Record<string, string>) {
+async function handleCompose(req: any, res: any, params: Record<string, string>) {
   const action = params.action;
   const project = params.project;
 
@@ -1254,6 +1254,20 @@ function handleCompose(req: any, res: any, params: Record<string, string>) {
     if (action === 'remove') {
       const index = mockComposeStacks.findIndex((st) => st.project_name === project);
       if (index < 0) return json(res, { error: true, message: 'Stack not found' }, 404);
+      const body = await parseBody(req);
+      if (project === 'db-stack' && body.stop_containers) {
+        // Leaves the mock containers in place, so the stack comes back on reload.
+        return json(res, {
+          success: true, schedules_removed: 0, folder: 'none', files_removed: [], directory_removed: false, files_note: null,
+          teardown: {
+            containers_removed: ['mariadb', 'redis', 'postgres', 'valkey'],
+            containers_left: [],
+            images_removed: ['linuxserver/mariadb:latest', 'postgres:16-alpine', 'valkey/valkey:8-alpine'],
+            images_kept: [{ image: 'redis:7-alpine', reason: 'Used by cache' }],
+            output: '',
+          },
+        });
+      }
       if (project === 'db-stack') {
         return json(res, { error: true, message: 'Containers of "db-stack" still exist. Run Stack Down first, or the stack comes back on the next refresh.' }, 409);
       }
@@ -1579,7 +1593,7 @@ export function mockApiPlugin(): Plugin {
           } else if (endpoint === 'pull.php') {
             handlePull(req, res, params);
           } else if (endpoint === 'compose.php') {
-            handleCompose(req, res, params);
+            await handleCompose(req, res, params);
           } else if (endpoint === 'compose-stream.php') {
             handleComposeStream(req, res, params);
           } else if (endpoint === 'schedules.php') {

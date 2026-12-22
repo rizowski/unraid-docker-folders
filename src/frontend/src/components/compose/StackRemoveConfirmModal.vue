@@ -1,10 +1,11 @@
 <template>
   <ConfirmModal
     is-open
-    title="Remove Stack"
+    :title="`Remove ${project}`"
     :message="message"
-    :confirm-label="labelFor({ stop: canTearDown })"
-    :label-for="labelFor"
+    :facts="facts"
+    confirm-label="Remove Stack"
+    :confirm-disabled="blocked"
     variant="danger"
     :checkboxes="checkboxes"
     @confirm="onConfirm"
@@ -16,13 +17,13 @@
 import ConfirmModal, { type ConfirmCheckbox } from '@/components/ConfirmModal.vue';
 import { useComposeStore } from '@/stores/compose';
 import { useDockerStore } from '@/stores/docker';
+import { naturalNameCompare } from '@/utils/sortMode';
+import type { FactRow } from '@/composables/useParentModal';
 import type { StackRemoveChoice } from '@/composables/useStackRemoveConfirm';
 
-// Mounted only while a removal is pending (see useStackRemoveConfirm).
-// ConfirmModal's boxes are positional. A stack with containers, while Compose
-// management is on, shows "stop and delete containers and images" (on),
-// "force" (off) and then, for a stack in the plugin's own folder, "delete
-// files" (off). Otherwise only the delete-files box can appear, first.
+// Mounted only while a removal is pending (see useStackRemoveConfirm). The
+// dialog lists what goes and what stays. A stack's containers always go with
+// it, because the backend refuses to remove a stack that still has some.
 const props = defineProps<{
   project: string;
 }>();
@@ -35,45 +36,65 @@ const emit = defineEmits<{
 const composeStore = useComposeStore();
 const dockerStore = useDockerStore();
 
-// What the dialog offers is fixed when it opens (this component mounts
-// then). Inside Unraid the parent page draws the dialog once, so a container
-// list refresh while it is open must not change the boxes here either.
+// What the dialog says is fixed when it opens (this component mounts then).
+// Inside Unraid the parent page draws the dialog once, so a container list
+// refresh while it is open must not change what a confirm means.
 //
 // The backend says whether the files are in the plugin's own stack folder.
 // For any other stack there is no box, and no file is ever deleted.
 const ownFiles = composeStore.stacks.find((s) => s.project_name === props.project)?.own_files === true;
-const hasContainers = (dockerStore.containersByProject.get(props.project)?.length ?? 0) > 0;
-// The teardown is gated on Compose management, like Stack Down, so its boxes
-// appear only when the backend would run it.
-const disabledReason = composeStore.composeActionsDisabled ? composeStore.composeDisabledReason : null;
-const canTearDown = hasContainers && !composeStore.composeActionsDisabled;
+const containers = dockerStore.containersByProject.get(props.project) ?? [];
+const hasContainers = containers.length > 0;
+// The teardown is gated on Compose management, like Stack Down. Without it a
+// stack that has containers cannot be removed at all.
+const blocked = hasContainers && composeStore.composeActionsDisabled;
+const canTearDown = hasContainers && !blocked;
 
-const checkboxes: ConfirmCheckbox[] = [
-  // On by default: it is what lets Remove proceed while containers exist.
-  ...(canTearDown
-    ? [
-        { id: 'stop', label: 'Also stop and delete its containers and images', checked: true },
-        { id: 'force', label: 'Force: kill containers that do not stop and force-delete images that have no other tag' },
-      ]
-    : []),
-  ...(ownFiles ? [{ id: 'files', label: 'Also delete the compose files Docker Folders keeps for this stack' }] : []),
-];
+const message = blocked
+  ? `This stack still has ${count(containers.length, 'container')}, and Docker Folders cannot delete them now (${composeStore.composeDisabledReason ?? 'Compose management is unavailable'}). Delete the containers first.`
+  : '';
 
-function labelFor(values: Record<string, boolean>): string {
-  if (!values.stop) return 'Remove Stack';
-  return values.force ? 'Force Remove Stack and Containers' : 'Stop and Remove Stack';
+const facts: FactRow[] = blocked ? [] : [{ label: 'Deletes', lines: deletedLines() }, { label: 'Keeps', lines: keptLines() }];
+
+const checkboxes: ConfirmCheckbox[] = blocked
+  ? []
+  : [
+      ...(ownFiles ? [{ id: 'files', label: 'Delete the compose files too' }] : []),
+      ...(canTearDown
+        ? [{ id: 'force', label: 'Force', hint: 'For containers that will not stop, or a broken compose file' }]
+        : []),
+    ];
+
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
 }
 
-const intro = `Remove "${props.project}" from Docker Folders? Its schedules and its folder are removed too.`;
-const message = canTearDown
-  ? `${intro} This stack still has containers. Stopping and deleting them also deletes the images its services use, except images that other containers use or that have another tag. Volumes are kept. ` +
-    'If you untick the first box, Remove is refused while the containers exist.'
-  : `${intro} ${ownFiles ? 'Containers are not changed. Compose files are not changed unless you tick the box.' : 'Containers and compose files are not changed.'}` +
-    (hasContainers
-      ? ` This stack still has containers, and they cannot be stopped from here${disabledReason ? ` (${disabledReason})` : ''}. Remove is refused while they exist.`
-      : '');
+/** The stack's images, split by whether a container outside the stack uses the same one. */
+function stackImages(): { own: string[]; shared: string[] } {
+  const inStack = new Set(containers.map((c) => c.id));
+  const usedOutside = new Set(dockerStore.containers.filter((c) => !inStack.has(c.id)).map((c) => c.image));
+  const images = [...new Set(containers.map((c) => c.image).filter(Boolean))];
+  return { own: images.filter((i) => !usedOutside.has(i)), shared: images.filter((i) => usedOutside.has(i)) };
+}
+
+function deletedLines(): string[] {
+  const lines: string[] = [];
+  if (canTearDown) {
+    lines.push(`${count(containers.length, 'container')}: ${containers.map((c) => c.name).sort(naturalNameCompare).join(', ')}`);
+    const { own } = stackImages();
+    if (own.length) lines.push(count(own.length, 'image'));
+  }
+  lines.push('The folder and its schedules');
+  return lines;
+}
+
+function keptLines(): string[] {
+  const lines = [ownFiles ? 'Volumes' : 'Volumes and compose files'];
+  if (canTearDown) lines.push(...stackImages().shared.map((image) => `${image}, used by another container`));
+  return lines;
+}
 
 function onConfirm(_first: boolean, _second: boolean, values: Record<string, boolean> = {}) {
-  emit('confirm', { deleteFiles: values.files === true, stopContainers: values.stop === true, force: values.stop === true && values.force === true });
+  emit('confirm', { deleteFiles: values.files === true, stopContainers: canTearDown, force: canTearDown && values.force === true });
 }
 </script>

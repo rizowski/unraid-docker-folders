@@ -48,7 +48,7 @@ export function removeStackItem(opts: {
     action: 'compose-remove',
     show: opts.show,
     disabled: opts.busy,
-    title: opts.busy ? opts.busyReason : 'Remove the stack from Docker Folders, and optionally its containers and images',
+    title: opts.busy ? opts.busyReason : 'Delete the stack with its containers and images',
     class: 'hover:text-error',
   };
 }

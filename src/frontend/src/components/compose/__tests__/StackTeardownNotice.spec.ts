@@ -8,6 +8,8 @@ let pinia: Pinia;
 
 const mountNotice = () => mount(StackTeardownNotice, { global: { plugins: [pinia] } });
 
+const factLines = (wrapper: ReturnType<typeof mountNotice>) => wrapper.findAll('dd').map((dd) => dd.findAll('span').map((el) => el.text()));
+
 describe('StackTeardownNotice', () => {
   beforeEach(() => {
     pinia = createPinia();
@@ -36,24 +38,21 @@ describe('StackTeardownNotice', () => {
     const wrapper = mountNotice();
     const notice = wrapper.find('[data-testid="stack-teardown-notice"]');
     expect(notice.attributes('role')).toBe('status');
-    expect(notice.text()).toContain('Removed stack blog.');
-    expect(wrapper.find('[data-testid="stack-teardown-containers"]').text()).toBe('Containers removed: blog-web-1, blog-db-1');
-    expect(wrapper.find('[data-testid="stack-teardown-images"]').text()).toBe('Images removed: nginx:1');
-    expect(wrapper.find('[data-testid="stack-teardown-kept"]').text()).toBe(
-      'Images kept: postgres:16 (Used by other-db); redis:7 (Docker did not remove it)',
-    );
-    expect(notice.text()).toContain('Volumes were kept.');
+    expect(notice.text()).toContain('Removed blog');
+    expect(factLines(wrapper)).toEqual([
+      ['2 containers: blog-web-1, blog-db-1', '1 image: nginx:1'],
+      ['Volumes', 'postgres:16 (Used by other-db)', 'redis:7 (Docker did not remove it)'],
+    ]);
   });
 
-  it('says none rather than an empty list, and leaves out the kept line when nothing was kept', () => {
+  it('says so when no image was deleted, and keeps only the volumes when no image was kept', () => {
     useComposeStore().teardownOutcome = {
       project: 'blog',
       error: null,
       teardown: { containers_removed: ['blog-web-1'], containers_left: [], images_removed: [], images_kept: [], output: '' },
     };
     const wrapper = mountNotice();
-    expect(wrapper.find('[data-testid="stack-teardown-images"]').text()).toBe('Images removed: none');
-    expect(wrapper.find('[data-testid="stack-teardown-kept"]').exists()).toBe(false);
+    expect(factLines(wrapper)).toEqual([['1 container: blog-web-1', 'No images'], ['Volumes']]);
   });
 
   it('says so when the stack had no containers left to stop', () => {

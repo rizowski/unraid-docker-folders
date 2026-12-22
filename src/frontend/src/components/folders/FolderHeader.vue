@@ -264,7 +264,8 @@ const folderAutostartDelay = computed(() => {
  * The folder kebab: a pending-update alert at the top level, then three
  * submenus in alphabetical order. Actions work on the containers and the
  * stack, Folder Options changes how the folder behaves, and Sort orders its
- * containers. A submenu with nothing to show hides itself (KebabMenu).
+ * containers. A submenu with nothing to show hides itself (KebabMenu). Remove
+ * Stack stays at the top level, last, so it does not sit beside Delete Folder.
  */
 const folderMenuItems = computed<KebabMenuItem[]>(() => {
   const items: KebabMenuItem[] = [];
@@ -286,6 +287,18 @@ const folderMenuItems = computed<KebabMenuItem[]>(() => {
     { label: 'Folder Options', icon: GEAR_ICON, children: optionItems.value },
     { label: 'Sort', icon: 'M3 16l4 4 4-4|M7 20V4|M11 4h10|M11 8h7|M11 12h4', children: sortItems.value },
   );
+
+  const project = props.folder.compose_project;
+  if (project && composeStack.value) {
+    items.push(
+      { divider: true },
+      removeStackItem({
+        show: true,
+        busy: composeStore.isStackBusy(project),
+        busyReason: composeStore.stackDisabledReason(project),
+      }),
+    );
+  }
 
   return items;
 });
@@ -371,17 +384,9 @@ const optionItems = computed<KebabMenuItem[]>(() => {
   }
 
   // Delete stays last, under its own divider, wherever the rest sorts to.
-  // Remove Stack sits beside it: it deletes the folder too, and can take the
-  // stack's containers and images down first.
-  const project = props.folder.compose_project;
   return [
     ...byLabel(items),
     { divider: true },
-    removeStackItem({
-      show: composeStack.value != null,
-      busy: project ? composeStore.isStackBusy(project) : false,
-      busyReason: project ? composeStore.stackDisabledReason(project) : undefined,
-    }),
     { label: 'Delete Folder', icon: TRASH_ICON, action: 'delete', class: 'hover:text-error' },
   ];
 });

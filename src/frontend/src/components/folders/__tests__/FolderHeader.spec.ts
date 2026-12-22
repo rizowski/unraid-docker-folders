@@ -273,10 +273,11 @@ describe('FolderHeader', () => {
       expect(menuLabels(wrapper).slice(3)).toEqual(['Edit Folder', 'Enable Stack Autostart', 'Delete Folder']);
     });
 
-    it('offers Remove Stack in Folder Options once the stack is stored, and emits it', async () => {
+    it('offers Remove Stack last in the top-level menu once the stack is stored, and emits it', async () => {
       useComposeStore().stacks = [{ project_name: 'blog' } as never];
       const wrapper = mountHeader({ compose_project: 'blog' });
-      expect(await openSubmenu(wrapper, 'Folder Options')).toBe(true);
+      await openKebab(wrapper);
+      expect(menuLabels(wrapper).slice(-1)).toEqual(['Remove Stack']);
       const item = wrapper.findAll('.kebab-menu-item').find((el) => el.text().trim() === 'Remove Stack')!;
       expect(item).toBeDefined();
       await item.trigger('click');
@@ -285,7 +286,7 @@ describe('FolderHeader', () => {
 
     it('has no Remove Stack when the plugin keeps no record of the stack', async () => {
       const wrapper = mountHeader({ compose_project: 'blog' });
-      await openSubmenu(wrapper, 'Folder Options');
+      await openKebab(wrapper);
       expect(menuLabels(wrapper)).not.toContain('Remove Stack');
     });
 

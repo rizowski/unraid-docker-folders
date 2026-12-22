@@ -65,13 +65,22 @@ describe('ConfirmModal', () => {
     expect(wrapper.emitted('confirm')).toEqual([[false, false, { stop: true, force: false, files: true }]]);
   });
 
-  it('labels the confirm button from the keyed boxes through labelFor', async () => {
+  it('shows what goes and what stays, and a hint under a keyed box', () => {
     const wrapper = mountConfirm({
-      checkboxes: [{ id: 'more', label: 'one' }],
-      labelFor: (values: Record<string, boolean>) => (values.more ? 'Do more' : 'Do less'),
+      message: '',
+      facts: [{ label: 'Deletes', lines: ['2 containers: db, web', '2 images'] }, { label: 'Keeps', lines: ['Volumes'] }],
+      checkboxes: [{ id: 'force', label: 'Force', hint: 'For containers that will not stop' }],
     });
-    expect(wrapper.findAll('button').some((b) => b.text() === 'Do less')).toBe(true);
-    await wrapper.find('input[type="checkbox"]').setValue(true);
-    expect(wrapper.findAll('button').some((b) => b.text() === 'Do more')).toBe(true);
+    expect(wrapper.findAll('dt').map((el) => el.text())).toEqual(['Deletes', 'Keeps']);
+    expect(wrapper.findAll('dd')[0].findAll('span').map((el) => el.text())).toEqual(['2 containers: db, web', '2 images']);
+    expect(wrapper.text()).toContain('For containers that will not stop');
+  });
+
+  it('cannot be confirmed while confirmDisabled is set', async () => {
+    const wrapper = mountConfirm({ confirmDisabled: true, confirmLabel: 'Remove Stack' });
+    const button = wrapper.findAll('button').find((b) => b.text() === 'Remove Stack')!;
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(wrapper.emitted('confirm')).toBeUndefined();
   });
 });

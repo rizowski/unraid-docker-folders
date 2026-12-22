@@ -21,9 +21,10 @@
           <line x1="12" y1="16" x2="12.01" y2="16" />
         </svg>
       </div>
-      <div>
+      <div class="flex-1 min-w-0">
         <h3 class="text-base font-semibold text-text">{{ title }}</h3>
-        <p class="text-sm text-text-secondary mt-1">{{ message }}</p>
+        <p v-if="message" class="text-sm text-text-secondary mt-1">{{ message }}</p>
+        <FactRows v-if="facts?.length" :rows="facts" class="mt-3" />
         <label v-if="checkboxLabel" class="flex items-center gap-2 mt-3 text-sm text-text-secondary cursor-pointer">
           <input v-model="checked" type="checkbox" class="cursor-pointer" />
           {{ checkboxLabel }}
@@ -32,27 +33,33 @@
           <input v-model="secondChecked" type="checkbox" class="cursor-pointer" data-testid="confirm-second-checkbox" />
           {{ secondCheckboxLabel }}
         </label>
-        <label v-for="box in checkboxes" :key="box.id" class="flex items-center gap-2 mt-2 text-sm text-text-secondary cursor-pointer">
-          <input v-model="boxValues[box.id]" type="checkbox" class="cursor-pointer" :data-testid="`confirm-box-${box.id}`" />
-          {{ box.label }}
+        <label v-for="box in checkboxes" :key="box.id" class="flex items-start gap-2 mt-3 text-sm text-text cursor-pointer">
+          <input v-model="boxValues[box.id]" type="checkbox" class="cursor-pointer mt-1" :data-testid="`confirm-box-${box.id}`" />
+          <span class="flex flex-col">
+            {{ box.label }}
+            <span v-if="box.hint" class="text-xs text-text-secondary">{{ box.hint }}</span>
+          </span>
         </label>
       </div>
     </div>
     <div class="flex justify-end gap-2 p-4 sm:p-6 pt-4">
       <button ref="cancelBtn" type="button" @click="$emit('cancel')" class="nav-btn">Cancel</button>
-      <button ref="confirmBtn" type="button" @click="emitConfirm(checked, secondChecked, { ...boxValues })" class="nav-btn" :class="variant === 'danger' ? 'warning' : 'active'">{{ currentLabel }}</button>
+      <button ref="confirmBtn" type="button" @click="emitConfirm(checked, secondChecked, { ...boxValues })" class="nav-btn" :disabled="confirmDisabled" :class="[variant === 'danger' ? 'warning' : 'active', { 'opacity-50 cursor-not-allowed': confirmDisabled }]">{{ confirmLabel }}</button>
     </div>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
-import { watch, ref, nextTick, computed } from 'vue';
+import { watch, ref, nextTick } from 'vue';
 import BaseModal from '@/components/BaseModal.vue';
-import { useParentModal } from '@/composables/useParentModal';
+import FactRows from '@/components/common/FactRows.vue';
+import { useParentModal, type FactRow } from '@/composables/useParentModal';
 
 export interface ConfirmCheckbox {
   id: string;
   label: string;
+  /** Small second line under the label. */
+  hint?: string;
   /** Starts ticked. */
   checked?: boolean;
 }
@@ -78,12 +85,10 @@ interface Props {
    * event's third argument, `{ [id]: checked }`.
    */
   checkboxes?: ConfirmCheckbox[];
-  /**
-   * The confirm button's text for the `checkboxes` values, so it can say
-   * what the click does. Inside Unraid the parent page draws the dialog and
-   * keeps the label for the starting values.
-   */
-  labelFor?: (values: Record<string, boolean>) => string;
+  /** What the action deletes and keeps, as rows under the message. */
+  facts?: FactRow[];
+  /** The action cannot run now. `message` has to say why. */
+  confirmDisabled?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -109,7 +114,6 @@ const confirmBtn = ref<HTMLButtonElement | null>(null);
 const checked = ref(false);
 const secondChecked = ref(false);
 const boxValues = ref<Record<string, boolean>>({});
-const currentLabel = computed(() => props.labelFor?.(boxValues.value) ?? props.confirmLabel);
 
 /** The parent-page field ids for the checkboxes. */
 const CHECKBOX_FIELD = 'checkbox';
@@ -136,18 +140,19 @@ function openParent() {
     title: props.title,
     size: 'sm',
     fields: [
-      { type: 'text', text: props.message },
+      ...(props.message ? [{ type: 'text' as const, text: props.message }] : []),
+      ...(props.facts?.length ? [{ type: 'facts' as const, rows: props.facts }] : []),
       ...(props.checkboxLabel
         ? [{ type: 'checkbox' as const, id: CHECKBOX_FIELD, label: props.checkboxLabel, checked: false }]
         : []),
       ...(props.secondCheckboxLabel
         ? [{ type: 'checkbox' as const, id: SECOND_CHECKBOX_FIELD, label: props.secondCheckboxLabel, checked: false }]
         : []),
-      ...(props.checkboxes ?? []).map((box) => ({ type: 'checkbox' as const, id: BOX_FIELD_PREFIX + box.id, label: box.label, checked: box.checked === true })),
+      ...(props.checkboxes ?? []).map((box) => ({ type: 'checkbox' as const, id: BOX_FIELD_PREFIX + box.id, label: box.label, hint: box.hint, checked: box.checked === true })),
     ],
     actions: [
       { id: 'cancel', label: 'Cancel', variant: 'default' },
-      { id: 'confirm', label: props.labelFor?.(startingValues()) ?? props.confirmLabel, variant: props.variant === 'danger' ? 'danger' : 'primary' },
+      { id: 'confirm', label: props.confirmLabel, disabled: props.confirmDisabled, variant: props.variant === 'danger' ? 'danger' : 'primary' },
     ],
   });
 }

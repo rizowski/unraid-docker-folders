@@ -17,17 +17,9 @@
         <span>The stack is still in Docker Folders. Remove it again to retry, or tick Force.</span>
       </template>
       <template v-else>
-        <span class="text-text">Removed stack {{ outcome.project }}.</span>
+        <span class="text-sm text-text">Removed {{ outcome.project }}</span>
         <span v-if="!outcome.teardown">It had no containers to stop.</span>
-        <template v-else>
-          <span data-testid="stack-teardown-containers">{{ listLine('Containers removed', outcome.teardown.containers_removed) }}</span>
-          <span data-testid="stack-teardown-images">{{ listLine('Images removed', outcome.teardown.images_removed) }}</span>
-          <span v-if="outcome.teardown.images_kept.length" data-testid="stack-teardown-kept">
-            Images kept:
-            <template v-for="(kept, i) in outcome.teardown.images_kept" :key="kept.image">{{ i > 0 ? '; ' : '' }}<span class="text-text">{{ kept.image }}</span> ({{ kept.reason }})</template>
-          </span>
-          <span>Volumes were kept.</span>
-        </template>
+        <FactRows v-else :rows="rows" class="mt-1" data-testid="stack-teardown-facts" />
       </template>
     </div>
 
@@ -45,13 +37,24 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
+import FactRows from '@/components/common/FactRows.vue';
 import { useComposeStore } from '@/stores/compose';
 
 const composeStore = useComposeStore();
 const { teardownOutcome: outcome } = storeToRefs(composeStore);
 
-function listLine(what: string, items: string[]): string {
-  return items.length ? `${what}: ${items.join(', ')}` : `${what}: none`;
+function counted(items: string[], noun: string): string {
+  return items.length ? `${items.length} ${noun}${items.length === 1 ? '' : 's'}: ${items.join(', ')}` : `No ${noun}s`;
 }
+
+const rows = computed(() => {
+  const teardown = outcome.value?.teardown;
+  if (!teardown) return [];
+  return [
+    { label: 'Deleted', lines: [counted(teardown.containers_removed, 'container'), counted(teardown.images_removed, 'image')] },
+    { label: 'Kept', lines: ['Volumes', ...teardown.images_kept.map((kept) => `${kept.image} (${kept.reason})`)] },
+  ];
+});
 </script>
