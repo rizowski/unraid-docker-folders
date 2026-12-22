@@ -12,6 +12,8 @@
 
 import Dockerode from 'dockerode';
 import { isProbeContainer, PROBE_NAME_FILTER } from '../updates/docker-refs.js';
+import { registryAuthConfig } from './registry-auth.js';
+import type { RegistryAuthConfig } from './registry-auth.js';
 
 import type { BrowserDockerClient } from '../paths/path-browser.service.js';
 import type { ExecutorDockerClient } from '../schedules/schedule-executors.js';
@@ -104,6 +106,8 @@ interface DockerModem {
             method: string;
             statusCodes: Record<number, true | string>;
             abortSignal?: AbortSignal;
+            /** Sent as X-Registry-Auth by docker-modem. */
+            authconfig?: RegistryAuthConfig;
         },
         callback: (error: (Error & { statusCode?: number }) | null, data?: unknown) => void
     ): void;
@@ -144,15 +148,22 @@ export interface DockerEventsOptions {
     filters?: Record<string, string[]>;
 }
 
+export interface DockerNetworkSummary {
+    Name?: string;
+    Driver?: string;
+}
+
 export interface DockerClient {
     listContainers(options: { all: boolean; filters?: Record<string, string[]> }): Promise<DockerListContainer[]>;
+    listNetworks?(): Promise<DockerNetworkSummary[]>;
     getContainer(id: string): DockerContainerHandle;
     getImage(id: string): DockerImageHandle;
     getEvents(options: DockerEventsOptions): Promise<NodeJS.ReadableStream>;
     /**
      * The remote registry digest, via the daemon's own `/distribution`
-     * endpoint (so it uses whatever registry credentials the daemon has,
-     * exactly like `DockerClient::getRemoteImageDigest`). Not part of
+     * endpoint, exactly like `DockerClient::getRemoteImageDigest`. The daemon
+     * holds no registry login of its own, so the docker CLI login for the
+     * image's registry goes with the request (see `registry-auth.ts`). Not part of
      * dockerode's high-level API, hence the hand-rolled `dial()` call in
      * `createDockerClient()` below.
      */
@@ -185,11 +196,14 @@ const DISTRIBUTION_TIMEOUT_MS = 15_000;
  * way for the same reason.
  */
 function distributionInspect(dockerode: Dockerode, imageRef: string): Promise<DockerDistributionInfo> {
+    const authconfig = registryAuthConfig(imageRef);
     return new Promise((resolve, reject) => {
         (dockerode.modem as DockerModem).dial(
             {
                 path: `/distribution/${imageRef}/json`,
                 method: 'GET',
+                // docker-modem sends this as X-Registry-Auth (issue #69).
+                ...(authconfig ? { authconfig } : {}),
                 statusCodes: { 200: true, 404: 'no such image', 500: 'server error' },
                 abortSignal: AbortSignal.timeout(DISTRIBUTION_TIMEOUT_MS),
             },
@@ -287,12 +301,17 @@ export function createDockerClient(): EveryDockerClientShape {
     // signatures still match.
     const client: EveryDockerClientShape = {
         listContainers: (options) => listWithoutProbes((o) => dockerode.listContainers(o), options),
+        listNetworks: () => dockerode.listNetworks(),
         getContainer: (id) => dockerode.getContainer(id),
         getImage: (id) => dockerode.getImage(id),
         getNetwork: (name) => dockerode.getNetwork(name),
         getEvents: (options) => dockerode.getEvents(options),
         distributionInspect: (imageRef) => distributionInspect(dockerode, imageRef),
-        pullImage: (imageRef) => dockerode.pull(imageRef),
+        // dockerode sends `authconfig` as X-Registry-Auth; without it a private image fails with 401 (issue #69).
+        pullImage: (imageRef) => {
+            const authconfig = registryAuthConfig(imageRef);
+            return dockerode.pull(imageRef, authconfig ? { authconfig } : {});
+        },
         inspectContainerRaw: (id) => dockerode.getContainer(id).inspect(),
         inspectConfigMac: async (id) => {
             const info = await new Promise<{ Config?: { MacAddress?: unknown } }>((resolve, reject) => {

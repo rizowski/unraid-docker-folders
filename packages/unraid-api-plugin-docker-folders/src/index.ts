@@ -16,6 +16,7 @@ import { ContainerStatsService } from './containers/container-stats.service.js';
 import { ContainerListService } from './containers/container-list.service.js';
 import { ContainerWatchService } from './containers/container-watch.service.js';
 import { ContainerResolver } from './containers/container.resolver.js';
+import { ScheduleOrphanService } from './schedules/schedule-orphans.js';
 import { ContainerService } from './containers/container.service.js';
 import { SecurityService } from './containers/security.service.js';
 import { DOCKER_CLIENT_TOKEN, createDockerClient } from './containers/docker-client.js';
@@ -119,6 +120,7 @@ const scheduleExecutorsProvider = {
         DockerFoldersScheduleExecutors,
         scheduleExecutorsProvider,
         ScheduleService,
+        ScheduleOrphanService,
         SchedulerService,
         ScheduleResolver,
         UpdateLogService,

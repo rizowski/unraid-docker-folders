@@ -68,3 +68,19 @@ export interface ComposeValidationError {
   column?: number;
   message: string;
 }
+
+/**
+ * A plain-words explanation of a known compose failure, sent on the stream's
+ * `error` event by both backends. The original text stays in the log.
+ */
+export interface ComposeErrorExplanation {
+  code: string;
+  summary: string;
+  hint: string;
+  /** The value the failure is about (a port value, image, path). */
+  subject: string | null;
+  /** The compose service the failure names. */
+  service: string | null;
+  /** Names (never values) of ${VAR}s in the file that the environment already sets. */
+  env_vars: string[];
+}

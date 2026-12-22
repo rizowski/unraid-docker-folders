@@ -204,8 +204,25 @@ Dashboard. It does not render HTML directly. It sets
 `$mytiles['unraid-docker-folders-modern']['column2']`, which the dashboard's
 `DashStats.page` echoes with `customTiles()` (Unraid 6.12 and later). The tile
 body is an iframe of `assets/widget.html`, a second Vite entry
-(`src/frontend/src/widget/`) with search, folder collapse, and a
-Start/Stop/Edit/Logs kebab menu per container. A cog in the tile header posts
+(`src/frontend/src/widget/`) with search, folder collapse, three quick
+buttons per container, and a kebab menu that lists those three first, then a
+divider, then the rest. Use counts, shared with the Folders tab, decide which
+actions get a slot, but never where it sits: an action keeps its slot until a
+more used one takes that slot, so a click never reorders the row. The slot
+order is stored per surface (`docker-folders-quick-actions-order`), because
+the widget ranks only the actions it can run: Start/Stop, Restart, Edit, Logs
+and Console. Every row shows the same action in the same slot; one that does
+not fit the container (Restart on a stopped one) stays as a greyed-out button
+rather than being filled from the counts. A hand-picked set (up to three)
+overrides the counts and is not filled from them. The WebUI button is extra,
+outside the three. Below 360px the tile shows only the first two slots, and the
+kebab still lists all three.
+Stop and Restart, from a button or the kebab, ask first with an inline
+confirm line under the row (same wording as the card's dialog, counted only
+once confirmed). The Folders page confirm dialog is drawn by `Folders.page` in
+the parent window, and the dashboard tile has no handler for it. Start does
+not ask.
+A cog in the tile header posts
 a message to the frame, which opens the widget settings panel. Those settings
 (`widget/widgetSettings.ts`) save in localStorage, per browser. Rules for this file:
 - The tile string is a nowdoc (`<<<'EOT'`), because a heredoc would interpolate
@@ -644,6 +661,12 @@ contract and a fault there can take all of Unraid's GraphQL offline.
 
 Rules that are easy to break:
 
+- **Compose children must not inherit the Unraid API's environment.** The API
+  runs with variables such as `PORT=/var/run/unraid-api.sock`, and compose lets
+  the shell environment beat `.env` files and `${VAR:-default}`. The plugin's
+  compose runner passes an allowlist (`src/compose/child-env.ts`), as php-fpm's
+  cleared environment does for PHP. It sets `PWD` to the stack folder, because
+  stacks use `${PWD}` in bind mounts and PHP's `cd <dir> &&` shell sets it.
 - **Every plugin GraphQL type name starts with `DockerFolders`.** A name the
   Unraid API already uses fails the whole schema, and GraphQL goes offline for
   the entire server. A new root field must carry `DockerFolders` in its name
@@ -740,7 +763,7 @@ plugin's `src/compose/`.
 ## Testing Strategy
 
 ### Frontend (Vitest)
-731 tests across 47 files, colocated in `__tests__/` directories next to the code
+1066 tests across 81 files, colocated in `__tests__/` directories next to the code
 they cover (stores, utils, and components). Run with `yarn test:run` in
 `src/frontend`.
 
@@ -848,6 +871,34 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `utils/memoryPercent.ts`; stats responses are unchanged and already carry
   `hostMemory`. On `host` the bar color still follows the container's own limit.
   A folder's memory is always a share of the host.
+- Tailscale settings (`GET|POST /api/settings.php`, mirrored by the plugin's
+  `settings.get`/`settings.set`). Two are writable: `use_tailscale_webui`
+  (checkbox, default `0`) makes a Serve/Funnel container's
+  `https://<container>.<tailnet>.ts.net` URL its primary WebUI link, and
+  `non_tailscale_webui_host` (`auto` default, `tailscale`, `lan`) picks what
+  replaces `[IP]` for every other container. Five read-only keys are detected
+  on each GET and cannot be written: `tailscale_enabled` (`1`/`0`),
+  `tailscale_host_fqdn`, `tailscale_host_ip`, `tailscale_magicdns` and
+  `server_lan_ip`. PHP runs `tailscale status --json` and one
+  `ip -br -4 addr show scope global` (2s timeouts each) and caches the result
+  for 30s in `/var/run/unraid-docker-folders-modern.tailscale-host.json`
+  (created 0600, removed on uninstall). The plugin reads
+  `os.networkInterfaces()` and keeps its cache in memory. Per-container info
+  comes from Unraid's `/var/lib/docker/unraid-tailscale-status.json`; only if
+  that file is absent or invalid does the host peer list stand in, and then a
+  peer matches only the container's explicit
+  `net.unraid.docker.tailscale.hostname` label, never its name. A Tailscale
+  `dnsName`, host FQDN or MagicDNS suffix that is not a valid hostname is
+  dropped (backend and frontend). An
+  offline Tailscale node (`online === false`) is never the primary link. Only
+  a host peer entry's `Online` sets that flag. A `Self` entry, the server's or
+  a container's in Unraid's cache, always gives `online: null`, because older
+  Tailscale versions report their own `Self.Online` as false while connected.
+  PR #67 also changed the default path, with the setting off: `macvlan` and
+  `ipvlan` containers link to their own IP, every `[IP]` in the template is
+  replaced, a published TCP port is preferred for `[PORT:n]`, a WebUI template
+  that is not http(s) shows no link, and a Serve container always shows a
+  "Tailscale WebUI" item in its menu.
 - `GET /api/stats.php?ids=id1,id2` - Get live resource stats for containers
 - `GET /api/updates.php` - Image update availability
 - `POST /api/pull.php` - Pull updated images (supports batches). `containers=`
@@ -863,6 +914,26 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   container. Answers `{schedules_removed, folder, files_removed,
   directory_removed, files_note}`.
 - `GET /api/compose-stream.php` - Stream Compose command output
+- Compose preflight and error help: `up`, `pull` and `restart` (REST and
+  stream, both backends) first run `docker compose config --quiet` with the
+  same files, project name, env file, cwd and environment as the real command
+  (`ComposeManager::preflight()`, `ComposeService.preflight()`). Restart runs
+  it once, before `down`. A failure stops the action. A check that times out
+  (30 s) stops only a restart, because `down` could work and `up` then fail;
+  `up` and `pull` go ahead. A missing service `env_file` stops a pull too:
+  Compose 2.32.4 reads it there, although newer versions do not. The result has
+  compose's whole text in `output` and its first line that is not a warning in
+  `error`, which the
+  stream's `error` message repeats for the batch update view, which has no
+  log. The stream also writes the text to the log, and its `error` event
+  carries `explanation` (`{code, summary, hint, subject, service, env_vars}`)
+  from a table of known failures, for a failed check or a failed real
+  command. REST results carry no explanation in either backend.
+  `env_vars` lists names, never values, of the `${VAR}`s the file uses that the
+  environment already sets. The tables live in
+  `classes/ComposeErrorExplainer.php` and `compose/compose-errors.ts` and must
+  equal `tests/fixtures/compose-errors/patterns.json`; both test suites check
+  that and run the same cases. Add a new pattern to all three.
 - `GET|POST /api/schedules.php` - Container action schedules. The list GET also
   returns `runner` (`last_tick`, `stale_after`, `cron_installed`, `repaired`).
   A stale heartbeat makes that GET rewrite the cron file and rebuild root's
@@ -902,6 +973,78 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `formatSchedule()` (and `redactConfigJson()` in the plugin) replace it with
   `password_set`, and an update that sends it empty keeps the saved one.
   Never return it.
+- `GET /api/schedules.php?action=orphans` and `POST ...?action=remove_orphans`
+  (body `{ids}`) - Container schedules whose container Docker no longer lists
+  (#62). The list comes from `listContainersRaw()`, so a stopped container is
+  never an orphan, and a failed list reports none (`docker_available: false`).
+  Stack schedules are left out, because a stack with no containers is usually
+  `compose down`, not gone. `remove_orphans` checks each id again against a
+  fresh list. Plugin twin: `dockerFoldersOrphanedSchedules` and
+  `removeDockerFoldersOrphanedSchedules`.
+  Schedules are switched off, never deleted automatically (#62). The runner
+  sweeps (`ScheduleOrphans::run`, job `schedule-orphans`; plugin:
+  `ScheduleOrphanService.sweep`) at most every 5 minutes: it records
+  `schedules.missing_since` and `missing_sweeps` from a successful list, and a
+  schedule that is enabled and gone 10 minutes over at least 2 sweeps gets
+  `enabled = 0`, `disabled_reason = 'container_missing'` and one notification,
+  after the live list is read once more. A listed name resets the window.
+  The setting `schedules_reenable_on_return` (`'0'`/`'1'`, default off, a
+  checkbox on the settings page; PHP allowlist and plugin allowlist both
+  require `0` or `1`) decides what else happens: off, a `container_missing`
+  schedule stays disabled with its reason, so the UI still says why; on, the
+  sweep turns it back on from now (no catch-up run). It does so for any
+  `container_missing` schedule whose container is listed, so turning the
+  setting on later also turns on schedules whose container is already back
+  (on the next sweep). A schedule the user
+  switched off is never touched or turned on. A failed list changes nothing.
+  A sweep sends one notification per kind (disabled, turned on) that names
+  every schedule, because Unraid names a notice file from the second and the
+  event and several in one second overwrite each other. The disable text says
+  "It stays disabled until you turn it back on." or "It turns back on if the
+  container returns." to match the setting. Any user edit, toggle or bulk
+  toggle resets `consecutive_failures` to 0. `disabled_reason` is cleared
+  only by a real change of `enabled` or a retarget, because the edit form
+  always sends `enabled`, so a rename keeps the mark. `missing_sweeps` stops
+  at `MIN_SWEEPS`, so a container that stays gone stops writing to the flash.
+  The cron line stays while a `container_missing` schedule exists only when
+  `schedules_reenable_on_return` is on, because only then does the sweep that
+  turns it back on need the runner. Saving the setting rebuilds the cron. A container left as
+  `<name>-recreating-<ts>` counts as `<name>`. The backends share
+  `orphan-sweep.fixture.json`. "Remove orphaned" still deletes on demand.
+  A run whose container is missing from a successful list is recorded as
+  `skipped` ("Container '<x>' is missing"), with no notification.
+- Failed-run safety net: `consecutive_failures` counts runs that ended in
+  `error` (scheduled, manual, and the separate-process `update` run) and resets
+  on success; `skipped` neither counts nor resets. A Docker outage counts
+  like any failure (a container schedule lists Docker before it runs, only to
+  tell "missing" from "Docker down"; a failed list runs the action). The third failure in a row
+  (`MAX_CONSECUTIVE_FAILURES`) sets `enabled = 0`,
+  `disabled_reason = 'repeated_failures'` and sends one notification that
+  carries the last error. That run's result has `switched_off`, so it never
+  also gets a failure notice. It is
+  never turned back on automatically, and a manual run never turns it on.
+- Runner notices are batched per tick, because Unraid names a notice file from
+  the second and the event, so several sent in one second overwrite each other.
+  The once-a-minute runner (`run-schedules.php` calls
+  `ScheduleManager::notifyTick()`; plugin `notifyTick()` in
+  `schedule-notifications.ts`, called from `SchedulerService.tick`) sends one
+  notice per kind: failed, switched off after 3 failures, skipped. A kind with
+  one schedule keeps its single text; with several it names each schedule, and
+  an error is cut to 100 characters. A run from the runner leaves its
+  switch-off notice to the batch. If the loop throws, `runDueSchedules()` and
+  `runDue()` send the notices of the runs already done before they rethrow. "Run now" and the separate-process `update`
+  run send their own notice for their one schedule. Each kind has its own
+  notify event ("Docker Folders schedule failed", "... disabled", "... skipped";
+  the sweep uses "... container missing" and "... enabled"), so kinds sent in
+  the same second keep separate files.
+- `POST /api/containers.php?action=remove&id=<id>` also takes
+  `delete_schedules`. Without it the container's enabled schedules are
+  disabled at once with `container_missing` (they return with the container
+  only when `schedules_reenable_on_return` is on);
+  with it they are deleted. Plugin: `deleteSchedules` on
+  `removeDockerContainer`. The dialog shows "Also delete N schedules" only when
+  N > 0. Both go through `ScheduleManager::handleRemovedContainer` /
+  `handleRemovedContainerSchedules`.
 - `GET /api/paths.php?scope=host|container&path=<partial>&container=<name>` -
   Lists directories for the backup form's path suggestions. Read only. A host
   listing stays inside `BACKUP_ALLOWED_ROOTS`. A container listing stays inside

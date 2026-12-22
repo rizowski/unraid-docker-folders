@@ -36,7 +36,7 @@ vi.mock('node:fs', async (importOriginal) => {
  */
 vi.mock('../schedule-notifications.js', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../schedule-notifications.js')>();
-    return { ...actual, sendUnraidNotification: vi.fn(), notifyScheduleResult: vi.fn() };
+    return { ...actual, sendUnraidNotification: vi.fn(), notifyScheduleResult: vi.fn(), notifyTick: vi.fn() };
 });
 
 import { closeSync, existsSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -45,7 +45,7 @@ import { DOCKER_SOCKET_PATH } from '../../containers/docker-client.js';
 import { DatabaseService } from '../../db/database.service.js';
 import type { EventBusService } from '../../events/event-bus.service.js';
 import { createMigratedDatabase, type TempDatabase } from '../../folders/__tests__/migrate.js';
-import { notifyScheduleResult, sendUnraidNotification } from '../schedule-notifications.js';
+import { notifyTick, sendUnraidNotification } from '../schedule-notifications.js';
 import type { RunResult, ScheduleService } from '../schedule.service.js';
 import { RUNNER_ALIVE_FILE,
     SCHEDULER_TICK_FILE, SCHEDULER_TICK_STALE_SECONDS, SchedulerService } from '../scheduler.service.js';
@@ -84,7 +84,9 @@ describe('SchedulerService', () => {
         schedules = { runDue } as unknown as ScheduleService;
         runScheduledCheck = vi.fn().mockResolvedValue(undefined);
         watchRun = vi.fn().mockResolvedValue(undefined);
-        service = new SchedulerService(schedules, db, events, { runScheduledCheck } as never, { run: watchRun } as never);
+        service = new SchedulerService(schedules, db, events, { runScheduledCheck } as never, { run: watchRun } as never, {
+            sweep: vi.fn().mockResolvedValue([]),
+        } as never);
 
         // Defaults: PHP has not defined the gate (so ownsBackgroundWork() is
         // false out of the box), and the Docker socket is present. Each test
@@ -186,7 +188,7 @@ describe('SchedulerService', () => {
 
             await service.tick();
 
-            expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch\n');
+            expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch schedule-orphans\n');
             expect(runDue).not.toHaveBeenCalled();
             expect(watchRun).not.toHaveBeenCalled();
         });
@@ -312,7 +314,7 @@ describe('SchedulerService', () => {
 
                 service.onModuleInit();
 
-                expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch\n');
+                expect(vi.mocked(writeFileSync)).toHaveBeenCalledWith(RUNNER_ALIVE_FILE, 'schedules update-checks container-watch schedule-orphans\n');
                 expect(runDue).not.toHaveBeenCalled();
             } finally {
                 service.onModuleDestroy();
@@ -387,33 +389,33 @@ describe('SchedulerService', () => {
             setBackendMode('graphql');
         });
 
-        it('forwards a skipped run to notifyScheduleResult', async () => {
+        it('hands a skipped run to notifyTick', async () => {
             const skipped = result({ status: 'skipped', message: 'Skipped: 10m past scheduled time', late_by: 600 });
             runDue.mockResolvedValue([skipped]);
 
             await service.tick();
 
-            expect(notifyScheduleResult).toHaveBeenCalledWith(skipped);
+            expect(notifyTick).toHaveBeenCalledWith([skipped]);
         });
 
-        it('forwards a failed run to notifyScheduleResult', async () => {
+        it('hands a failed run to notifyTick', async () => {
             const failed = result({ success: false, status: 'error', message: 'container missing' });
             runDue.mockResolvedValue([failed]);
 
             await service.tick();
 
-            expect(notifyScheduleResult).toHaveBeenCalledWith(failed);
+            expect(notifyTick).toHaveBeenCalledWith([failed]);
         });
 
-        it('forwards every result from one tick, in order', async () => {
+        it('hands every result from one tick to notifyTick in one call, in order', async () => {
             const skipped = result({ status: 'skipped', message: 'Skipped: 10m past scheduled time', late_by: 600 });
             const failed = result({ success: false, status: 'error', message: 'container missing', target_id: 'sonarr' });
             runDue.mockResolvedValue([skipped, failed]);
 
             await service.tick();
 
-            expect(notifyScheduleResult).toHaveBeenNthCalledWith(1, skipped);
-            expect(notifyScheduleResult).toHaveBeenNthCalledWith(2, failed);
+            expect(notifyTick).toHaveBeenCalledTimes(1);
+            expect(notifyTick).toHaveBeenCalledWith([skipped, failed]);
         });
 
         it('announces "schedules executed" whenever anything ran', async () => {

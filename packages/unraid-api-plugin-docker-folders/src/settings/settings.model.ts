@@ -75,8 +75,11 @@ export const ALLOWED_SETTING_KEYS = [
     'default_retention_count',
     'sort_mode',
     'sort_folders',
+    'use_tailscale_webui',
+    'non_tailscale_webui_host',
     'memory_calculation',
     'memory_percent_basis',
+    'schedules_reenable_on_return',
 ] as const;
 
 export type AllowedSettingKey = (typeof ALLOWED_SETTING_KEYS)[number];

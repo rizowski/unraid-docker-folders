@@ -8,6 +8,7 @@ require_once dirname(__DIR__) . '/classes/ScheduleManager.php';
 require_once dirname(__DIR__) . '/classes/BackupManager.php';
 require_once dirname(__DIR__) . '/classes/PostgresBackup.php';
 require_once dirname(__DIR__) . '/classes/WebSocketPublisher.php';
+require_once dirname(__DIR__) . '/classes/ScheduleOrphans.php';
 
 header('Content-Type: application/json');
 
@@ -56,6 +57,13 @@ function handleGet()
     }
     $limit = isset($_GET['limit']) ? (int) $_GET['limit'] : 50;
     jsonResponse(['history' => $manager->getHistory($id, $limit)]);
+    return;
+  }
+
+  // Container schedules whose container no longer exists (#62). Empty, with
+  // docker_available false, when Docker does not answer.
+  if ($action === 'orphans') {
+    jsonResponse(ScheduleOrphans::listOrphans());
     return;
   }
 
@@ -154,7 +162,7 @@ function handlePost()
     return;
   }
 
-  // Apply many enable/disable changes at once. Body: { updates: [{ id, enabled }] }.
+  // Apply many enable/disable changes at once. Body: { updates: [{ id, enabled, pin? }] }.
   // Takes a per-row value because the UI stages changes in both directions and
   // commits them together.
   if ($action === 'bulk_toggle') {
@@ -179,6 +187,20 @@ function handlePost()
     $deleted = $manager->bulkDelete($ids);
     WebSocketPublisher::publish('schedules', 'deleted', ['count' => $deleted]);
     jsonResponse(['success' => true, 'deleted' => $deleted]);
+    return;
+  }
+
+  // Delete orphaned schedules by id, after checking each is still orphaned.
+  // Body: { ids: [1, 2] }.
+  if ($action === 'remove_orphans') {
+    $data = getRequestData();
+    $ids = isset($data['ids']) && is_array($data['ids']) ? $data['ids'] : null;
+    if ($ids === null) {
+      errorResponse('Missing ids array', 400);
+    }
+    $result = ScheduleOrphans::removeOrphans($ids);
+    ScheduleManager::announceDeleted($result['deleted']);
+    jsonResponse(['success' => true] + $result);
     return;
   }
 

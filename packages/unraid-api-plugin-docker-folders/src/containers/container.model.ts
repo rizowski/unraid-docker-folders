@@ -22,6 +22,18 @@ import { Field, Int, ObjectType } from '@nestjs/graphql';
  */
 
 @ObjectType()
+export class DockerFoldersTailscaleInfo {
+    @Field(() => String, { nullable: true })
+    dnsName!: string | null;
+
+    @Field(() => Boolean)
+    magicDnsEnabled!: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    online!: boolean | null;
+}
+
+@ObjectType()
 export class DockerFoldersPort {
     @Field(() => String, { nullable: true })
     ip?: string | null;
@@ -140,6 +152,11 @@ export class DockerFoldersContainer {
     @Field(() => String, { description: "HostConfig.NetworkMode, such as 'bridge' or 'host'." })
     networkMode!: string;
 
+    @Field(() => String, {
+        description: 'Docker network driver for networkMode (e.g. bridge, host, macvlan, ipvlan), or empty when unknown.',
+    })
+    networkDriver!: string;
+
     @Field(() => String, { description: "HostConfig.IpcMode, 'container:<ref>' when it joins another container." })
     ipcMode!: string;
 
@@ -210,6 +227,12 @@ export class DockerFoldersContainer {
 
     @Field(() => Int, { description: 'Seconds Unraid waits before starting this one. 0 when unset.' })
     autostartDelay!: number;
+
+    @Field(() => DockerFoldersTailscaleInfo, {
+        nullable: true,
+        description: "Per-container Tailscale status from Unraid's native cache, when present.",
+    })
+    tailscale!: DockerFoldersTailscaleInfo | null;
 }
 
 /** A security finding the user accepted. Keyed by name, so it survives a recreate. */

@@ -43,6 +43,9 @@
     <testsuite name="PullRateLimit">
       <file>PullRateLimitTest.php</file>
     </testsuite>
+    <testsuite name="RegistryAuth">
+      <file>RegistryAuthTest.php</file>
+    </testsuite>
     <testsuite name="UpdateCheck">
       <file>UpdateCheckTest.php</file>
       <file>PickLocalDigestTest.php</file>
@@ -78,12 +81,25 @@
     <testsuite name="ScheduleClaim">
       <file>ScheduleClaimTest.php</file>
     </testsuite>
+    <testsuite name="ContainerRemoveSchedules">
+      <file>ContainerRemoveSchedulesTest.php</file>
+    </testsuite>
+    <testsuite name="ScheduleRunSafety">
+      <file>ScheduleRunSafetyTest.php</file>
+    </testsuite>
+    <testsuite name="ScheduleOrphans">
+      <file>ScheduleOrphansTest.php</file>
+    </testsuite>
     <testsuite name="ScheduleMigration">
       <file>ScheduleMigrationTest.php</file>
     </testsuite>
     <testsuite name="ComposeExec">
       <file>ComposeExecTest.php</file>
       <file>ProcessRunnerTest.php</file>
+    </testsuite>
+    <testsuite name="ComposeErrorHelp">
+      <file>ComposeErrorExplainerTest.php</file>
+      <file>ComposePreflightTest.php</file>
     </testsuite>
     <testsuite name="ComposeServiceNames">
       <file>ComposeServiceNamesTest.php</file>
@@ -113,6 +129,9 @@
     </testsuite>
     <testsuite name="MemoryPercentBasis">
       <file>MemoryPercentBasisTest.php</file>
+    </testsuite>
+    <testsuite name="TailscaleStatus">
+      <file>TailscaleStatusTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>

@@ -24,6 +24,11 @@ export class DockerFoldersSchedule {
     @Field(() => String) action!: string;
     @Field(() => String) cronExpression!: string;
     @Field(() => Boolean) enabled!: boolean;
+    @Field(() => String, {
+        nullable: true,
+        description: "Why the plugin switched it off: 'container_missing' or 'repeated_failures'. Null otherwise.",
+    })
+    disabledReason!: string | null;
     @Field(() => String, { nullable: true }) backupConfigJson!: string | null;
     @Field(() => Int, { nullable: true }) lastRunAt!: number | null;
     @Field(() => String, { nullable: true }) lastRunStatus!: string | null;
@@ -53,6 +58,28 @@ export class DockerFoldersScheduleRunner {
     @Field(() => Int) staleAfter!: number;
     @Field(() => Boolean) cronInstalled!: boolean;
     @Field(() => Boolean) repaired!: boolean;
+}
+
+@ObjectType()
+export class DockerFoldersOrphanedSchedule {
+    @Field(() => Int) id!: number;
+    @Field(() => String) name!: string;
+    @Field(() => String) targetId!: string;
+    @Field(() => String) action!: string;
+    @Field(() => Boolean) enabled!: boolean;
+    @Field(() => String, { nullable: true }) disabledReason!: string | null;
+}
+
+@ObjectType()
+export class DockerFoldersOrphanedSchedules {
+    @Field(() => Boolean) dockerAvailable!: boolean;
+    @Field(() => [DockerFoldersOrphanedSchedule]) orphans!: DockerFoldersOrphanedSchedule[];
+}
+
+@ObjectType()
+export class DockerFoldersOrphanRemoval {
+    @Field(() => Int) deleted!: number;
+    @Field(() => Int) skipped!: number;
 }
 
 @ObjectType()
@@ -122,6 +149,14 @@ export class DockerFoldersScheduleToggle {
     @Field(() => Boolean)
     @IsBoolean()
     enabled!: boolean;
+
+    @Field(() => Boolean, {
+        nullable: true,
+        description: 'Clears what the plugin switched off even when enabled does not change.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    pin?: boolean;
 }
 
 /** What the backup form needs to offer Postgres mode. Never carries a password. */

@@ -710,7 +710,9 @@ class FolderManager
 
   /**
    * Remove a container from all folders by name.
-   * Called when a container is deleted from Docker.
+   * Called when a container is deleted from Docker. Its schedules are not
+   * handled here: the caller chooses to disable or delete them (#62), through
+   * ScheduleManager::handleRemovedContainer().
    */
   public function removeContainerByName($containerName)
   {

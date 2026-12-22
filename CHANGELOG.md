@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026.12.22-dev1
+### New
+- Stack actions now check the stack first and explain errors in plain words. (#66)
+
+## 2026.12.21-dev4
+### Fixed
+- Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)
+
+## 2026.12.21-dev3
+### New
+- Container cards and dashboard widget rows show quick action buttons for your most-used actions. (#41, #61)
+- A picker lets you choose which quick actions appear, or keep automatic ranking. (#41, #61)
+- The dashboard widget asks for confirmation before stopping or restarting a container. (#41, #61)
+
+### Improved
+- Unavailable quick actions stay in place greyed out, with the reason in a tooltip. (#41, #61)
+
+### Fixed
+- Cards no longer overflow on narrow screens or squeeze the Pull Update button. (#41, #61)
+
+## 2026.12.21-dev2
+### Fixed
+- Updating and checking private images now uses your saved registry login instead of failing. (#69, #70)
+
+## 2026.12.21-dev1
+### New
+- Container WebUI links can open through Tailscale, with a setting to choose the preferred host. (#67)
+
+## 2026.12.19-dev2
+### Fixed
+- Compose stacks no longer pick up wrong port or folder values when pulling or starting. (#65)
+
+## 2026.12.19-dev1
+### New
+- Removing a container offers to disable or delete its schedules too. (#62, #63)
+- Schedules for a missing container switch off automatically after a short while. (#62, #63)
+- A new setting turns schedules back on when their container returns. (#62, #63)
+- A Details popup lists orphaned schedules by container, with disable and delete actions. (#62, #63)
+- Schedules switch off after three failed runs in a row. (#62, #63)
+
+### Improved
+- Schedule notices from the same moment are combined and no longer overwrite each other. (#62, #63)
+
 ## 2026.12.13
 ### New
 - Updating a container now also rebuilds containers that share its network. (#49, #53, #56)
