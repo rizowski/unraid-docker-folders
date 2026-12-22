@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026.12.22
+### New
+- Container cards and widget rows show quick action buttons you can choose. (#41, #61)
+- Container web links can open through Tailscale, with new routing settings. (#67, #71)
+- Schedules of a removed container are switched off or deleted, with a review popup. (#62, #63)
+
+### Improved
+- Compose stacks are checked first, and errors come with a plain explanation. (#66)
+
+### Fixed
+- Updates now work for containers sharing another container's network, or on several networks. (#43, #45, #46, #49, #53, #56)
+- Private images now pull and check for updates using your saved registry login. (#69, #70)
+
+### Internal
+- Internal fixes and performance improvements.
+
 ## 2026.12.22-dev1
 ### New
 - Stack actions now check the stack first and explain errors in plain words. (#66)
