@@ -622,7 +622,18 @@ describe('backend selection', () => {
 
     const [, init] = vi.mocked(globalThis.fetch).mock.calls[0];
     const body = JSON.parse((init as RequestInit).body as string);
-    expect(body.variables).toEqual({ id: 'abc', removeImage: true });
+    expect(body.variables).toEqual({ id: 'abc', removeImage: true, deleteSchedules: false });
+  });
+
+  it('passes delete_schedules as deleteSchedules, and defaults it to false', async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(gqlResponse({ data: { removeDockerContainer: true } }));
+
+    await graphqlBackend.containers.action('remove', 'abc', { delete_schedules: true });
+    await graphqlBackend.containers.action('remove', 'abc');
+
+    const sent = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string).variables);
+    expect(sent[0].deleteSchedules).toBe(true);
+    expect(sent[1].deleteSchedules).toBe(false);
   });
 
   it('asks to keep the image when the caller said nothing', async () => {
@@ -661,6 +672,7 @@ describe('backend selection', () => {
 describe('graphql container list', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
+    vi.mocked(apiFetch).mockReset();
   });
 
   afterEach(() => {
@@ -678,10 +690,11 @@ describe('graphql container list', () => {
             containers: [
               {
                 id: 'abc', name: 'plex', image: 'plexinc/pms-docker', imageOutdated: true, state: 'running',
-                status: 'Up', command: '/init', created: 1, networkMode: 'bridge',
+                status: 'Up', command: '/init', created: 1, networkMode: 'bridge', networkDriver: 'bridge',
                 privileged: false, capAdd: [], exposedPorts: ['32400/tcp'], user: '',
                 imageUser: '', puid: '99', pgid: '100', umask: '', icon: null,
                 managed: 'dockerman', webui: null, autostart: true, autostartDelay: 0,
+                tailscale: { dnsName: 'plex.tailnet.ts.net', magicDnsEnabled: true, online: true },
                 ports: [
                   { ip: '0.0.0.0', privatePort: 32400, publicPort: 32400, type: 'tcp' },
                   { ip: null, privatePort: 1900, publicPort: null, type: 'udp' },
@@ -703,6 +716,8 @@ describe('graphql container list', () => {
     expect(ok).toBe(true);
     const [plex] = data.containers ?? [];
     expect(plex.labels).toEqual({ 'com.docker.compose.project': 'media' });
+    expect(plex.networkDriver).toBe('bridge');
+    expect(plex.tailscale).toEqual({ dnsName: 'plex.tailnet.ts.net', magicDnsEnabled: true, online: true });
     expect(plex.networkSettings).toEqual({ bridge: { IPAddress: '172.17.0.2' } });
     expect(plex.mounts).toEqual([
       { Type: 'bind', Source: '/mnt/user/media', Destination: '/media', RW: false },
@@ -715,6 +730,111 @@ describe('graphql container list', () => {
     const body = JSON.parse(String(vi.mocked(globalThis.fetch).mock.calls[0][1]?.body));
     expect(body.query).toContain('imageOutdated');
     expect(body.query).toContain('ipcMode pidMode');
+    expect(body.query).toContain('networkDriver');
+    expect(body.query).toContain('tailscale { dnsName magicDnsEnabled online }');
+  });
+
+  it('falls back to CONTAINER_LIST_LEGACY when an older API plugin lacks tailscale/networkDriver', async () => {
+    vi.mocked(globalThis.fetch)
+      .mockResolvedValueOnce(
+        gqlResponse(
+          {
+            errors: [{ message: 'Cannot query field "tailscale" on type "DockerFoldersContainer".' }],
+          },
+          400,
+        ),
+      )
+      .mockResolvedValueOnce(
+        gqlResponse({
+          data: {
+            dockerFoldersContainerList: {
+              containers: [
+                {
+                  id: 'abc', name: 'plex', image: 'plexinc/pms-docker', imageOutdated: false, state: 'running',
+                  status: 'Up', command: '/init', created: 1, networkMode: 'bridge',
+                  privileged: false, capAdd: [], exposedPorts: [], user: '',
+                  imageUser: '', puid: '', pgid: '', umask: '', icon: null,
+                  managed: 'dockerman', webui: 'http://[IP]:32400/', autostart: false, autostartDelay: 0,
+                  ports: [], hostPorts: [], mounts: [], networkSettings: [], labels: [],
+                },
+              ],
+              dismissals: [],
+            },
+          },
+        }),
+      );
+
+    const { ok, data } = await graphqlBackend.containers.list();
+
+    expect(ok).toBe(true);
+    expect(data.containers).toHaveLength(1);
+    expect(data.containers?.[0].name).toBe('plex');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    const retryBody = JSON.parse(String(vi.mocked(globalThis.fetch).mock.calls[1][1]?.body));
+    expect(retryBody.query).not.toContain('tailscale');
+    expect(retryBody.query).not.toContain('networkDriver');
+  });
+
+  it('also falls back to CONTAINER_LIST_LEGACY when networkDriver is unknown, but does not retry unrelated errors', async () => {
+    vi.mocked(globalThis.fetch)
+      .mockResolvedValueOnce(
+        gqlResponse(
+          {
+            errors: [{ message: 'Cannot query field "networkDriver" on type "DockerFoldersContainer".' }],
+          },
+          400,
+        ),
+      )
+      .mockResolvedValueOnce(
+        gqlResponse({
+          data: { dockerFoldersContainerList: { containers: [], dismissals: [] } },
+        }),
+      );
+
+    const retryRes = await graphqlBackend.containers.list();
+    expect(retryRes.ok).toBe(true);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+
+    vi.mocked(globalThis.fetch).mockReset();
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      gqlResponse({ errors: [{ message: 'Invalid CSRF token' }], data: null }),
+    );
+    const errRes = await graphqlBackend.containers.list();
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error).toBe('Invalid CSRF token');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads synthetic Tailscale settings and writes non-cron Tailscale settings via GraphQL', async () => {
+    vi.mocked(globalThis.fetch)
+      .mockResolvedValueOnce(
+        gqlResponse({
+          data: {
+            dockerFoldersSettings: [
+              { key: 'use_tailscale_webui', value: '1' },
+              { key: 'tailscale_host_fqdn', value: 'tower.tailnet.ts.net' },
+              { key: 'server_lan_ip', value: null },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        gqlResponse({
+          data: { setDockerFoldersSetting: { key: 'use_tailscale_webui', value: '1' } },
+        }),
+      );
+
+    const read = await graphqlBackend.settings.getAll();
+    expect(read.ok).toBe(true);
+    expect(read.data.settings).toEqual({
+      use_tailscale_webui: '1',
+      tailscale_host_fqdn: 'tower.tailnet.ts.net',
+      server_lan_ip: '',
+    });
+
+    const write = await graphqlBackend.settings.set('use_tailscale_webui', '1');
+    expect(write.ok).toBe(true);
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 
   // The plugin does not own the update-check cron line yet, so these two

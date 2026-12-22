@@ -70,14 +70,7 @@ class ContainerWatch
 
   public static function run()
   {
-    if (!file_exists(DOCKER_SOCKET) || dfmPluginRunnerOwns(self::JOB)) {
-      return;
-    }
-    $fp = @fopen(self::LOCK_PATH, 'w');
-    if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
-      return;
-    }
-    try {
+    dfmRunRunnerJob(self::JOB, self::LOCK_PATH, static function () {
       $now = time();
       $prev = self::loadSweep(self::STATE_PATH, $now);
       if ($prev !== null && $now - (int) $prev['at'] < self::MIN_INTERVAL) {
@@ -104,10 +97,7 @@ class ContainerWatch
       foreach ($plan['notify'] as $text) {
         sendUnraidNotification($text['subject'], $text['description'], 'warning');
       }
-    } finally {
-      flock($fp, LOCK_UN);
-      fclose($fp);
-    }
+    });
   }
 
   /**

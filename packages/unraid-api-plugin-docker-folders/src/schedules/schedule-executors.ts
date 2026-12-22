@@ -5,6 +5,7 @@ import { MODE_POSTGRES, modeOf, type PostgresConfig, validateConfig as validateP
 import { ContainerService } from '../containers/container.service.js';
 import { DOCKER_CLIENT_TOKEN } from '../containers/docker-client.js';
 import { UpdatesService } from '../updates/updates.service.js';
+import { liveContainerNames } from './schedule-orphans.js';
 import type { ActionOutcome, ScheduleExecutors, ScheduleRow } from './schedule.service.js';
 
 /**
@@ -43,6 +44,11 @@ export class DockerFoldersScheduleExecutors implements ScheduleExecutors {
         @Inject(STACK_ACTION_RUNNER_TOKEN) private readonly stacks: StackActionRunner,
         private readonly updates: UpdatesService
     ) {}
+
+    /** For the runner's missing-container check: null when the list failed. */
+    containerNames(): Promise<Set<string> | null> {
+        return liveContainerNames(this.docker);
+    }
 
     async containerAction(containerName: string, action: string): Promise<ActionOutcome> {
         // `updateContainer()` does its own container lookup (by the tag it

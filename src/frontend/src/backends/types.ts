@@ -31,6 +31,8 @@ import type {
   Schedule,
   ScheduleHistoryEntry,
   ScheduleRunnerState,
+  ScheduleToggle,
+  OrphanedSchedule,
 } from '@/types/schedule';
 import type {
   ComposeFileVersion,
@@ -126,14 +128,14 @@ export interface Backend {
     /**
      * Start, resume, stop, restart or remove one container.
      *
-     * `remove_image` is the only body field any caller sends, and only on
-     * `remove`, so it is named rather than left in an untyped bag: GraphQL has
+     * `remove_image` and `delete_schedules` are the only body fields any
+     * caller sends, and only on `remove`, so they are named rather than left in an untyped bag: GraphQL has
      * to spell each variable out, where PHP just forwarded the JSON.
      */
     action(
       action: ContainerAction,
       id: string,
-      body?: { remove_image?: boolean },
+      body?: { remove_image?: boolean; delete_schedules?: boolean },
     ): Promise<BackendResult<ErrorBody>>;
     /**
      * `delay` is only ever sent from the delay-confirm modal; PHP's own
@@ -201,8 +203,11 @@ export interface Backend {
     update(id: number, body: Partial<Schedule>): Promise<BackendResult<ErrorBody>>;
     remove(id: number): Promise<BackendResult<ErrorBody>>;
     toggle(id: number, body: { enabled: boolean }): Promise<BackendResult<ErrorBody>>;
-    bulkToggle(body: { updates: { id: number; enabled: boolean }[] }): Promise<BackendResult<ErrorBody>>;
+    bulkToggle(body: { updates: ScheduleToggle[] }): Promise<BackendResult<ErrorBody>>;
     bulkDelete(body: { ids: number[] }): Promise<BackendResult<ErrorBody>>;
+    /** `docker_available` false means Docker did not answer, and no schedule is reported. */
+    orphans(): Promise<BackendResult<{ docker_available?: boolean; orphans?: OrphanedSchedule[] }>>;
+    removeOrphans(body: { ids: number[] }): Promise<BackendResult<ErrorBody & { deleted?: number; skipped?: number }>>;
     run(id: number): Promise<BackendResult<ErrorBody & { success?: boolean }>>;
     history(id: number, limit: number): Promise<BackendResult<{ history?: ScheduleHistoryEntry[] }>>;
     backups(targetType: string, targetId: string): Promise<BackendResult<{ backups?: BackupEntry[] }>>;

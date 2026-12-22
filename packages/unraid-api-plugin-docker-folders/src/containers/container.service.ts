@@ -104,7 +104,7 @@ export class ContainerService {
      * container is already gone, so failing the call now would report a
      * removal that did happen as one that did not.
      */
-    async remove(id: string, removeImage = false): Promise<boolean> {
+    async remove(id: string, removeImage = false, deleteSchedules = false): Promise<boolean> {
         const container = this.docker.getContainer(id);
 
         let name: string | null = null;
@@ -128,7 +128,7 @@ export class ContainerService {
             // dispatch table does not match, so a second tab only catches up
             // on its poll. The service publishes "folder" from mutate(), which
             // is the name the table reads.
-            this.folders.forgetContainer(name);
+            this.folders.forgetContainer(name, deleteSchedules);
         }
 
         if (removeImage && imageId !== null) {

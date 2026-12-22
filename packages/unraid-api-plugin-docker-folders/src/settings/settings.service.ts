@@ -4,6 +4,7 @@ import { DatabaseService, type Row } from '../db/database.service.js';
 import { MEMORY_CALCULATION_MODES } from '../containers/container-stats.js';
 import { SORT_MODES } from '../folders/folder.model.js';
 import { normalizePath, pathIsWithinAny } from '../paths/paths.js';
+import { detectHostNetworkInfo } from '../util/tailscale.js';
 import { detectServerTimezone } from '../util/timezone.js';
 import { nowSeconds } from '../util/time.js';
 import { DockerFoldersSetting, isAllowedSettingKey } from './settings.model.js';
@@ -14,6 +15,14 @@ import { DockerFoldersSetting, isAllowedSettingKey } from './settings.model.js';
  * total host memory.
  */
 export const MEMORY_PERCENT_BASES = ['limit', 'host'] as const;
+
+/**
+ * The `non_tailscale_webui_host` setting, `NON_TAILSCALE_WEBUI_HOSTS` in config.php.
+ * Only the frontend reads it: `auto` follows window.location.hostname, `tailscale`
+ * uses the server's Tailscale MagicDNS FQDN (falling back to IPv4), and `lan` uses
+ * the server's detected LAN IP.
+ */
+export const NON_TAILSCALE_WEBUI_HOSTS = ['auto', 'tailscale', 'lan'] as const;
 
 /**
  * `settings.value` is a schemaless TEXT column, and `settings.php` caps a
@@ -70,26 +79,35 @@ export class SettingsService {
     constructor(private readonly db: DatabaseService) {}
 
     /**
-     * Every stored setting, plus the synthetic `server_timezone` entry.
+     * Every stored setting, plus the synthetic read-only entries (`server_timezone`
+     * and the auto-detected host Tailscale / LAN network facts).
      *
-     * `server_timezone` is read-only and not in `ALLOWED_SETTING_KEYS`, so
-     * `set()` can never be used to overwrite it — matching `handleGet()`,
-     * which computes it fresh from `date_default_timezone_get()` instead of
-     * reading it out of the table.
+     * None of the synthetic keys are in `ALLOWED_SETTING_KEYS`, so `set()` can
+     * never overwrite them — matching `handleGet()`, which computes them fresh
+     * instead of reading them out of the table.
      */
-    getAll(): DockerFoldersSetting[] {
+    async getAll(): Promise<DockerFoldersSetting[]> {
         const rows = this.db.read(
             (db) => db.prepare('SELECT key, value FROM settings').all() as Row[]
         );
 
-        const settings = rows.map(
-            (row): DockerFoldersSetting => ({
-                key: String(row.key),
-                value: row.value === null || row.value === undefined ? null : String(row.value),
-            })
-        );
+        const hostNet = await detectHostNetworkInfo();
+        const syntheticEntries: DockerFoldersSetting[] = [
+            { key: 'server_timezone', value: detectServerTimezone() },
+            ...Object.entries(hostNet).map(([key, value]) => ({ key, value })),
+        ];
+        const syntheticKeys = new Set(syntheticEntries.map((entry) => entry.key));
 
-        settings.push({ key: 'server_timezone', value: detectServerTimezone() });
+        const settings = rows
+            .map(
+                (row): DockerFoldersSetting => ({
+                    key: String(row.key),
+                    value: row.value === null || row.value === undefined ? null : String(row.value),
+                })
+            )
+            .filter((entry) => !syntheticKeys.has(entry.key));
+
+        settings.push(...syntheticEntries);
 
         return settings;
     }
@@ -126,9 +144,17 @@ export class SettingsService {
             throw new BadRequestException('Invalid memory_percent_basis');
         }
 
+        if (key === 'non_tailscale_webui_host' && !(NON_TAILSCALE_WEBUI_HOSTS as readonly string[]).includes(value)) {
+            throw new BadRequestException('Invalid non_tailscale_webui_host');
+        }
+
         // A checkbox: '0' or '1' only, as in settings.php.
         if (
-            (key === 'compose_auto_install' || key === 'confirm_stack_down' || key === 'confirm_recompose') &&
+            (key === 'compose_auto_install' ||
+                key === 'confirm_stack_down' ||
+                key === 'confirm_recompose' ||
+                key === 'schedules_reenable_on_return' ||
+                key === 'use_tailscale_webui') &&
             value !== '0' &&
             value !== '1'
         ) {

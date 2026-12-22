@@ -70,7 +70,9 @@ while (ob_get_level()) {
 function sendSSE($event, $data)
 {
   echo "event: {$event}\n";
-  echo "data: " . json_encode($data) . "\n\n";
+  // Compose output can hold bytes that are not UTF-8 (a path, say). Without
+  // the flag json_encode() returns false and the event arrives empty.
+  echo "data: " . json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE) . "\n\n";
   @flush();
 }
 
@@ -108,11 +110,15 @@ try {
     ]);
   } else {
     $err = $result['error'] ?? ('Exit code ' . ($result['exit_code'] ?? '?'));
-    sendSSE('error', [
+    $payload = [
       'message' => $isPull
         ? "Failed to pull images for {$project}: {$err}"
         : "Failed to start {$project}: {$err}",
-    ]);
+    ];
+    if (!empty($result['explanation'])) {
+      $payload['explanation'] = $result['explanation'];
+    }
+    sendSSE('error', $payload);
   }
 } catch (\Throwable $e) {
   sendSSE('error', ['message' => $e->getMessage()]);

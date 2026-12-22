@@ -9,12 +9,16 @@
 
 require_once __DIR__ . '/DockerStreamDemuxer.php';
 require_once __DIR__ . '/ProcessRunner.php';
+require_once __DIR__ . '/TailscaleStatus.php';
 // pullDigestFromStatus() is called by pullImage(). include/config.php loads this
 // file too; require_once resolves both paths to one file, so it loads once. The
 // file only declares constants and functions and requires nothing.
 require_once dirname(__DIR__) . '/include/unraidUpdateStatus.php';
 // Retry for a registry rate limit, used by pullImage(). Declares functions only.
 require_once dirname(__DIR__) . '/include/pullRateLimit.php';
+// X-Registry-Auth from the docker CLI config, for private images. Functions only;
+// needs dfmImageRegistry() from pullRateLimit.php above.
+require_once dirname(__DIR__) . '/include/registryAuth.php';
 // normalizePath() and safeProjectName() for the Compose label paths. Functions only.
 require_once dirname(__DIR__) . '/include/paths.php';
 
@@ -29,6 +33,10 @@ class DockerClient
   private $lastErrorReason = '';
   // The "Digest: sha256:..." line of the last pullImage() stream, or null.
   private $lastPullDigest = null;
+  /** The docker CLI config that registry credentials are read from. Tests point it elsewhere. */
+  protected $dockerConfigPath = DFM_DOCKER_CONFIG_PATH;
+  /** Headers for the next request() only, such as X-Registry-Auth. */
+  protected $nextRequestHeaders = [];
   private $imageInfoCache = [];
   /** Cached result of readHostMemoryTotal(), null until first read. */
   private $hostMemoryTotal = null;
@@ -194,6 +202,21 @@ class DockerClient
     // Build autostart lookup from Unraid XML templates
     $autostartMap = $this->getAutostartMap();
 
+    // Map network names -> drivers (e.g. br0 => macvlan) with one /networks call
+    // so the frontend can distinguish dedicated L2 container IPs from custom bridge NAT.
+    $networkDriverMap = $this->getNetworkDriverMap();
+
+    // Per-container Tailscale status from Unraid's native cache. Only fall back
+    // to host `tailscale status --json` peers if the cache file is absent or unreadable.
+    $tsCache = $this->readContainerTailscaleCache();
+    $hostPeers = null;
+    $loadHostPeers = function () use (&$hostPeers): array {
+      if ($hostPeers === null) {
+        $hostPeers = $this->loadHostTailscalePeers();
+      }
+      return $hostPeers;
+    };
+
     // Build the inspect-derived facts lookup: host port bindings (used for
     // port-conflict detection) plus the security-relevant HostConfig fields.
     // Stopped containers don't expose PublicPort in the list response, and the
@@ -227,6 +250,13 @@ class DockerClient
       $formatted['pgid'] = $facts['pgid'] ?? '';
       $formatted['umask'] = $facts['umask'] ?? '';
       $formatted['oomKilled'] = $oomMap[$container['Id']] ?? false;
+      $formatted['networkDriver'] = $networkDriverMap[$formatted['networkMode']] ?? '';
+      $formatted['tailscale'] = TailscaleStatus::resolveContainerTailscale(
+        $formatted['name'],
+        $formatted['labels'],
+        $tsCache,
+        $loadHostPeers
+      );
       $containers[] = $formatted;
     }
 
@@ -245,7 +275,7 @@ class DockerClient
    * @param array $ids Container IDs from the current list
    * @return array Map of id => facts array (see extractFacts)
    */
-  private function getContainerFactsMap(array $ids)
+  protected function getContainerFactsMap(array $ids)
   {
     $cache = $this->loadJsonCache(self::FACTS_CACHE_PATH);
     $changed = false;
@@ -946,6 +976,41 @@ class DockerClient
   }
 
   /**
+   * Map every Docker network name to its driver (`bridge`, `host`, `macvlan`, `ipvlan`, ...).
+   *
+   * @return array<string, string>
+   */
+  public function getNetworkDriverMap()
+  {
+    $response = $this->request('GET', '/networks');
+    if (!is_array($response)) {
+      return [];
+    }
+    $map = [];
+    foreach ($response as $network) {
+      if (!is_array($network)) continue;
+      $name = (string)($network['Name'] ?? '');
+      $driver = (string)($network['Driver'] ?? '');
+      if ($name !== '' && $driver !== '') {
+        $map[$name] = $driver;
+      }
+    }
+    return $map;
+  }
+
+  /** @return array{valid: bool, map: array} */
+  protected function readContainerTailscaleCache(): array
+  {
+    return TailscaleStatus::readContainerTailscaleMap();
+  }
+
+  /** @return array<string, array{dnsName: ?string, magicDnsEnabled: bool, online: ?bool}> */
+  protected function loadHostTailscalePeers(): array
+  {
+    return TailscaleStatus::getHostPeers();
+  }
+
+  /**
    * Get container log file size
    *
    * @param string $fullId Full container ID (64 chars)
@@ -1615,18 +1680,30 @@ class DockerClient
   /**
    * Get remote image digest via Docker distribution API
    *
-   * Uses the Docker daemon's /distribution endpoint which leverages
-   * the daemon's configured registry credentials.
+   * Uses the Docker daemon's /distribution endpoint. The daemon holds no
+   * registry credentials of its own, so the docker CLI login for the image's
+   * registry goes with the request as X-Registry-Auth (see registryAuth.php).
    *
    * @param string $imageName Full image reference (e.g. linuxserver/plex:latest)
    * @return string|null Remote digest or null on error
    */
   public function getRemoteImageDigest($imageName)
   {
+    $auth = $this->registryAuthHeader($imageName);
+    $this->nextRequestHeaders = $auth !== null ? [$auth] : [];
     $response = $this->request('GET', "/distribution/{$imageName}/json", null, 15);
     if (!$response) return null;
 
     return $response['Descriptor']['digest'] ?? null;
+  }
+
+  /**
+   * The X-Registry-Auth header for an image, or null when the docker CLI
+   * config holds no login for its registry.
+   */
+  protected function registryAuthHeader($imageName)
+  {
+    return dfmRegistryAuthHeader($imageName, $this->dockerConfigPath);
   }
 
   /** The bare "sha256:..." part of a RepoDigest "name@sha256:..."; the input when it has no '@'. */
@@ -3457,6 +3534,12 @@ class DockerClient
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
     curl_setopt($ch, CURLOPT_HEADER, false);
     curl_setopt($ch, CURLOPT_TIMEOUT, 600); // 10 minute timeout
+    // The daemon has no registry login of its own; without this a private
+    // image fails with 401 (issue #69).
+    $auth = $this->registryAuthHeader($imageName);
+    if ($auth !== null) {
+      curl_setopt($ch, CURLOPT_HTTPHEADER, [$auth]);
+    }
 
     // Docker answers 200 as soon as the pull starts, then streams progress.
     // A pull that fails after that, such as "manifest unknown", arrives as a
@@ -3759,7 +3842,7 @@ class DockerClient
    * (flat file, one container name per line). Autostart delay is stored in the
    * XML templates at /boot/config/plugins/dockerMan/templates-user/.
    */
-  private function getAutostartMap()
+  protected function getAutostartMap()
   {
     $map = [];
 
@@ -3982,6 +4065,9 @@ class DockerClient
     $this->lastError = '';
     $this->lastErrorCode = 0;
     $this->lastErrorReason = '';
+    // Set by the caller for this one request; never carried to the next.
+    $extraHeaders = $this->nextRequestHeaders;
+    $this->nextRequestHeaders = [];
 
     if (!file_exists($this->socketPath)) {
       $this->lastError = "Docker socket not found: {$this->socketPath}";
@@ -4002,7 +4088,9 @@ class DockerClient
     if ($data !== null) {
       $json = json_encode($data);
       curl_setopt($ch, CURLOPT_POSTFIELDS, $json);
-      curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json', 'Content-Length: ' . strlen($json)]);
+      curl_setopt($ch, CURLOPT_HTTPHEADER, array_merge(['Content-Type: application/json', 'Content-Length: ' . strlen($json)], $extraHeaders));
+    } elseif ($extraHeaders) {
+      curl_setopt($ch, CURLOPT_HTTPHEADER, $extraHeaders);
     }
 
     $response = curl_exec($ch);

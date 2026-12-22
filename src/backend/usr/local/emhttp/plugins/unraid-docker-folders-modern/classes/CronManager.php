@@ -52,7 +52,17 @@ class CronManager
       $db = Database::getInstance();
     }
 
-    $count = $db->fetchValue('SELECT COUNT(*) FROM schedules WHERE enabled = 1');
+    // With "turn schedules back on when a container returns" on, a schedule
+    // switched off because its container is gone still needs the runner: the
+    // orphan sweep that turns it back on runs from it (#62). With it off
+    // nothing turns it on, so it does not. Names spelled out so this file
+    // (restore-cron.php, the watchdog, settings) need not load ScheduleManager
+    // and ScheduleOrphans and the Docker and backup classes they pull in.
+    $reenable = $db->fetchValue('SELECT value FROM settings WHERE key = ?', ['schedules_reenable_on_return']) === '1';
+    $count = $db->fetchValue(
+      'SELECT COUNT(*) FROM schedules WHERE enabled = 1'
+        . ($reenable ? " OR disabled_reason = 'container_missing'" : '')
+    );
     $mode = $db->fetchValue('SELECT value FROM settings WHERE key = ?', ['backend_mode']);
 
     if ($count > 0 || $mode === 'graphql') {

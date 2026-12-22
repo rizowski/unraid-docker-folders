@@ -524,6 +524,14 @@ on the card's uptime/state line), and the image line. Right side: ports in
 monospace, a CPU/MEM pair of inline stats bars, and the same 32px action buttons,
 which in a row get the 6% `.action-btn` fill.
 
+**Action strip order** (card and row). Buttons that appear only in some states
+(Remove, Pull Update, Adopt) come first, on the left. After them the fixed
+group, anchored right so it lines up across rows: in a row WebUI, the quick
+actions, Autostart, kebab; on a card the quick actions, Autostart, WebUI,
+kebab. A quick action that does not fit a container keeps its slot as a
+greyed-out icon (30% opacity, like the disabled WebUI and Autostart icons)
+with the reason in its tooltip, so a column always holds the same action.
+
 New grouped views (a stacks view, say) should be a folder header plus container
 rows, not a new card type.
 

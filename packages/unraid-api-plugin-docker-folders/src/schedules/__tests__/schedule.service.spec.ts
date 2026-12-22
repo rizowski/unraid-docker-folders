@@ -232,6 +232,23 @@ describe('ScheduleService', () => {
             expect(row.cron_expression).toBe('0 3 * * *');
         });
 
+        it('starts the orphan window over when the target changes (#62)', () => {
+            const id = seed();
+            patchRow(id, { missing_since: 1_000_000, missing_sweeps: 11 });
+
+            service.update(id, { name: 'Renamed' });
+            expect(temp.rows('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [id])[0]).toEqual({
+                missing_since: 1_000_000,
+                missing_sweeps: 11,
+            });
+
+            service.update(id, { target_id: 'new-app' });
+            expect(temp.rows('SELECT missing_since, missing_sweeps FROM schedules WHERE id = ?', [id])[0]).toEqual({
+                missing_since: null,
+                missing_sweeps: 0,
+            });
+        });
+
         it('treats an explicit null as absent, the way PHP isset does', () => {
             const id = seed();
 

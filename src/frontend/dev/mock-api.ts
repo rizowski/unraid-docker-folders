@@ -167,7 +167,15 @@ const containers = [
       { Source: '/mnt/user/appdata/monitoring', Destination: '/shared', Type: 'bind', RW: true },
     ],
     networkSettings: { bridge: { IPAddress: '172.17.0.10' } },
-    labels: {},
+    labels: {
+      'net.unraid.docker.tailscale.hostname': 'grafana',
+      'net.unraid.docker.tailscale.webui': 'https://[hostname][magicdns]/',
+    },
+    tailscale: {
+      dnsName: 'grafana.tailnet.ts.net',
+      magicDnsEnabled: true,
+      online: true,
+    },
   },
   {
     // The other half of the umask fixture: same group as grafana, different
@@ -529,6 +537,8 @@ async function handleContainers(req: any, res: any, params: Record<string, strin
       autostart: c.autostart ?? ((c as any).managed === 'dockerman' && (c as any).state === 'running'),
       autostartDelay: (c as any).autostartDelay ?? 0,
       networkMode: (c as any).networkMode ?? 'bridge',
+      networkDriver: (c as any).networkDriver ?? ((c as any).networkMode === 'host' ? 'host' : 'bridge'),
+      tailscale: (c as any).tailscale ?? null,
       privileged: (c as any).privileged ?? false,
       capAdd: (c as any).capAdd ?? [],
       exposedPorts: (c as any).exposedPorts ?? [],
@@ -578,6 +588,7 @@ async function handleContainers(req: any, res: any, params: Record<string, strin
     const container = containers.find((c) => c.id === id);
     if (!container) return json(res, { error: true, message: 'Container not found' }, 404);
 
+    const removeBody: any = action === 'remove' ? await parseBody(req) : {};
     switch (action) {
       case 'start':
       case 'resume':
@@ -597,6 +608,13 @@ async function handleContainers(req: any, res: any, params: Record<string, strin
         // Also remove from any folder
         for (const f of folders) {
           f.containers = f.containers.filter((c: any) => c.container_id !== id);
+        }
+        // Its schedules are switched off, or deleted when asked (#62).
+        for (let i = mockSchedules.length - 1; i >= 0; i--) {
+          const s = mockSchedules[i] as any;
+          if (s.target_type !== 'container' || s.target_id !== container.name) continue;
+          if (removeBody.delete_schedules) mockSchedules.splice(i, 1);
+          else if (s.enabled) { s.enabled = false; s.disabled_reason = 'container_missing'; }
         }
         return json(res, { success: true, message: 'Container removed', container: null });
     }
@@ -729,7 +747,23 @@ const settings: Record<string, string> = {
   show_legacy_buttons: '0',
   sort_mode: 'manual',
   sort_folders: '0',
+  use_tailscale_webui: '0',
+  non_tailscale_webui_host: 'auto',
+  tailscale_enabled: '1',
+  tailscale_host_fqdn: 'tower.tailnet.ts.net',
+  tailscale_host_ip: '100.64.0.10',
+  tailscale_magicdns: 'tailnet.ts.net',
+  server_lan_ip: '192.168.1.10',
 };
+
+const READONLY_MOCK_SETTINGS = new Set([
+  'server_timezone',
+  'tailscale_enabled',
+  'tailscale_host_fqdn',
+  'tailscale_host_ip',
+  'tailscale_magicdns',
+  'server_lan_ip',
+]);
 
 async function handleSettings(req: any, res: any) {
   if (req.method === 'GET') {
@@ -739,6 +773,15 @@ async function handleSettings(req: any, res: any) {
   if (req.method === 'POST') {
     const data = await parseBody(req);
     if (data.key && data.value !== undefined) {
+      if (READONLY_MOCK_SETTINGS.has(data.key)) {
+        return json(res, { error: true, message: 'Invalid settings key' }, 400);
+      }
+      if (data.key === 'use_tailscale_webui' && data.value !== '0' && data.value !== '1') {
+        return json(res, { error: true, message: 'use_tailscale_webui must be "0" or "1"' }, 400);
+      }
+      if (data.key === 'non_tailscale_webui_host' && !['auto', 'tailscale', 'lan'].includes(data.value)) {
+        return json(res, { error: true, message: 'Invalid non_tailscale_webui_host' }, 400);
+      }
       settings[data.key] = data.value;
       return json(res, { success: true, key: data.key, value: data.value });
     }
@@ -1279,6 +1322,9 @@ async function handleSchedules(req: any, res: any, params: Record<string, string
     if (action === 'backups') {
       return json(res, { backups: [] });
     }
+    if (action === 'orphans') {
+      return json(res, { docker_available: true, orphans: [] });
+    }
     if (id) {
       const s = mockSchedules.find(s => s.id === id);
       return s ? json(res, { schedule: s }) : json(res, { error: true, message: 'Not found' }, 404);
@@ -1298,8 +1344,8 @@ async function handleSchedules(req: any, res: any, params: Record<string, string
 
   if (req.method === 'POST') {
     if (action === 'toggle' && id) {
-      const s = mockSchedules.find(s => s.id === id);
-      if (s) s.enabled = !s.enabled;
+      const s = mockSchedules.find(s => s.id === id) as any;
+      if (s) { s.enabled = !s.enabled; s.disabled_reason = null; }
       return json(res, { success: true });
     }
     if (action === 'bulk_toggle') {
