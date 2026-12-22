@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.22-dev1
+### New
+- Stack actions now check the stack first and explain errors in plain words. (#66)
+
 ## 2026.12.21-dev4
 ### Fixed
 - Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)
