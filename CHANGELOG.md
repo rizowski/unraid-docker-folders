@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.24-dev1
+### Fixed
+- Web UI links now open the correct address for containers on shared or dedicated networks. (#73, #75)
+- The tooltip now says when a Web UI address is not a valid link. (#73, #75)
+
+## 2026.12.22-dev1
+### New
+- Stack actions now check the stack first and explain errors in plain words. (#66)
+
 ## 2026.12.21-dev4
 ### Fixed
 - Tailscale WebUI links no longer disappear for connected containers on older Tailscale versions. (#67, #71)

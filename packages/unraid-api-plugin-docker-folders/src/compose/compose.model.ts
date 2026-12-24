@@ -1,5 +1,6 @@
 import { Field, InputType, Int, ObjectType } from '@nestjs/graphql';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
+import type { ComposeErrorExplanation } from './compose-errors.js';
 
 /**
  * GraphQL types for Compose, ported from `ComposeManager.php` and the shapes
@@ -380,6 +381,8 @@ export interface DockerFoldersComposeStreamEvent {
     stream?: 'out' | 'err';
     /** Set on 'status' and 'complete'. */
     project?: string;
+    /** Set on 'error' when the failure is a known one. Plain-words explanation; `message` keeps the original. */
+    explanation?: ComposeErrorExplanation;
     /** Set on 'done' — matches `compose-stream.php`'s final `sendSSE('done', ['finished' => true])`. */
     finished?: true;
 }

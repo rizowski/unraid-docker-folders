@@ -10,11 +10,13 @@ import {
   isAliveContainer,
   isCrashedContainer,
   isShownWhenHidingStopped,
+  networkOwnerOf,
   openContainerTerminal,
   parseNonTailscaleWebuiHost,
   resolveLocalWebuiUrl,
   resolveTailscaleWebuiUrl,
 } from '../containerDisplay';
+import { makeContainer } from '@/test/fixtures';
 
 describe('containerStatus', () => {
   it('marks a healthy running container as success', () => {
@@ -312,7 +314,7 @@ describe('containerWebuiUrl', () => {
     );
   });
 
-  it('default path (no options, setting off): macvlan/ipvlan containers link to their own IP, every [IP] is replaced, published TCP port wins', () => {
+  it('default path (no options, setting off): macvlan/ipvlan containers link to their own IP, every [IP] is replaced, the container port is kept', () => {
     for (const networkDriver of ['macvlan', 'ipvlan'] as const) {
       const container = {
         webui: 'http://[IP]:[PORT:80]/?self=[IP]',
@@ -325,8 +327,21 @@ describe('containerWebuiUrl', () => {
         networkDriver,
         networkSettings: { br0: { IPAddress: '192.168.1.53' } },
       };
-      expect(containerWebuiUrl(container)).toBe('http://192.168.1.53:8081/?self=192.168.1.53');
+      expect(containerWebuiUrl(container)).toBe('http://192.168.1.53:80/?self=192.168.1.53');
     }
+    // On a bridge the published TCP port wins.
+    expect(
+      containerWebuiUrl({
+        webui: 'http://[IP]:[PORT:80]/',
+        ports: [
+          { IP: '', PrivatePort: 80, PublicPort: 0, Type: 'tcp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 5353, Type: 'udp' },
+          { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 8081, Type: 'tcp' },
+        ],
+        networkMode: 'bridge',
+        networkDriver: 'bridge',
+      }),
+    ).toBe(`http://${window.location.hostname}:8081/`);
     // Non-http(s) templates show no link.
     expect(containerWebuiUrl({ webui: 'ftp://[IP]:21/', ports: [] })).toBeNull();
   });
@@ -372,6 +387,65 @@ describe('containerWebuiUrl', () => {
         { nonTailscaleHost: 'lan', lanIp: '192.168.1.10' },
       ),
     ).toBe('https://qbit.example.com/');
+  });
+
+  it('keeps the container port on a dedicated IP when a second bridge network publishes it', () => {
+    const container = {
+      webui: 'http://[IP]:[PORT:80]/',
+      ports: [{ IP: '0.0.0.0', PrivatePort: 80, PublicPort: 18474, Type: 'tcp' }],
+      networkMode: 'br0',
+      networkDriver: 'macvlan',
+      networkSettings: { proxynet: { IPAddress: '172.18.0.2' }, br0: { IPAddress: '192.0.2.52' } },
+    };
+    expect(resolveLocalWebuiUrl(container)).toBe('http://192.0.2.52:80/');
+    // The same when the template spells the container's IP out.
+    expect(resolveLocalWebuiUrl({ ...container, webui: 'http://192.0.2.52:[PORT:80]/' })).toBe('http://192.0.2.52:80/');
+    // A template that names the server instead needs the port published there.
+    expect(resolveLocalWebuiUrl({ ...container, webui: 'http://server.example.com:[PORT:80]/' })).toBe(
+      'http://server.example.com:18474/',
+    );
+  });
+
+  it("uses the network owner's address and ports for a container that joins its network", () => {
+    const app = { webui: 'http://[IP]:[PORT:80]/', ports: [], networkMode: 'container:id-vpn', networkDriver: '' };
+
+    const vpnOnBr0 = {
+      ports: [],
+      networkMode: 'br0',
+      networkDriver: 'ipvlan',
+      networkSettings: { br0: { IPAddress: '192.0.2.50' } },
+    };
+    expect(resolveLocalWebuiUrl(app, { networkOwner: vpnOnBr0 })).toBe('http://192.0.2.50:80/');
+
+    const vpnOnBridge = {
+      ports: [{ IP: '0.0.0.0', PrivatePort: 80, PublicPort: 18475, Type: 'tcp' }],
+      networkMode: 'bridge',
+      networkDriver: 'bridge',
+      networkSettings: { bridge: { IPAddress: '172.17.0.3' } },
+    };
+    expect(resolveLocalWebuiUrl(app, { networkOwner: vpnOnBridge, nonTailscaleHost: 'lan', lanIp: '192.0.2.10' })).toBe(
+      'http://192.0.2.10:18475/',
+    );
+    // Without a known owner the link still falls back to the server.
+    expect(resolveLocalWebuiUrl(app, { networkOwner: null })).toBe(`http://${window.location.hostname}:80/`);
+  });
+
+  it('finds the container that owns a joined network by id or name, through a chain, and never loops', () => {
+    const vpn = makeContainer({ id: 'id-vpn', name: 'vpn', networkMode: 'br0' });
+    const byId = makeContainer({ id: 'id-a', name: 'a', networkMode: 'container:id-vpn' });
+    const byName = makeContainer({ id: 'id-b', name: 'b', networkMode: 'container:vpn' });
+    const chained = makeContainer({ id: 'id-c', name: 'c', networkMode: 'container:id-a' });
+    const orphan = makeContainer({ id: 'id-d', name: 'd', networkMode: 'container:gone' });
+    const loopA = makeContainer({ id: 'id-e', name: 'e', networkMode: 'container:id-f' });
+    const loopB = makeContainer({ id: 'id-f', name: 'f', networkMode: 'container:id-e' });
+    const all = [vpn, byId, byName, chained, orphan, loopA, loopB];
+
+    expect(networkOwnerOf(byId, all)).toBe(vpn);
+    expect(networkOwnerOf(byName, all)).toBe(vpn);
+    expect(networkOwnerOf(chained, all)).toBe(vpn);
+    expect(networkOwnerOf(vpn, all)).toBeNull();
+    expect(networkOwnerOf(orphan, all)).toBeNull();
+    expect(networkOwnerOf(loopA, all)).toBeNull();
   });
 
   it('rejects unsafe URL schemes, incomplete Tailscale placeholders, and missing webui', () => {
@@ -437,6 +511,10 @@ describe('containerWebuiUrl', () => {
       'radarr is not running, so its WebUI is unavailable.',
     );
     expect(containerWebuiDisabledTitle({ name: 'postgres', webui: null, ports: [] })).toContain('No WebUI configured');
+    // Configured, but not a link a browser can open.
+    const invalid = containerWebuiDisabledTitle({ name: 'app', webui: '192.0.2.50:8080', ports: [] });
+    expect(invalid).toContain('http://');
+    expect(invalid).not.toContain('No WebUI configured');
   });
 
   it('parses nonTailscaleWebuiHost values safely', () => {

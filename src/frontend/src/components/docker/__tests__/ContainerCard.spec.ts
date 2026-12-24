@@ -71,6 +71,23 @@ async function allMenuLabels(wrapper: CardWrapper): Promise<string[]> {
 }
 
 describe('ContainerCard', () => {
+  it("links a container that joins another container's network to that container's address", async () => {
+    const wrapper = mountCard({ webui: 'http://[IP]:[PORT:80]/', ports: [], networkMode: 'container:id-vpn', networkDriver: '' });
+    useDockerStore().containers = [
+      baseContainer({
+        id: 'id-vpn',
+        name: 'vpn',
+        networkMode: 'br0',
+        networkDriver: 'macvlan',
+        networkSettings: { br0: { IPAddress: '192.0.2.50' } },
+      }),
+    ];
+    await flushPromises();
+    const links = wrapper.findAll('a[title="Open WebUI"]');
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) expect(link.attributes('href')).toBe('http://192.0.2.50:80/');
+  });
+
   beforeEach(() => {
     setActivePinia(createPinia());
   });

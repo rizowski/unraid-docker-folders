@@ -763,7 +763,7 @@ plugin's `src/compose/`.
 ## Testing Strategy
 
 ### Frontend (Vitest)
-731 tests across 47 files, colocated in `__tests__/` directories next to the code
+1066 tests across 81 files, colocated in `__tests__/` directories next to the code
 they cover (stores, utils, and components). Run with `yarn test:run` in
 `src/frontend`.
 
@@ -941,6 +941,26 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   folder's Folder Options menu (and the stacks pane). `ComposeManager::teardownStack`
   and `compose-teardown.ts` are the two ports: change them together.
 - `GET /api/compose-stream.php` - Stream Compose command output
+- Compose preflight and error help: `up`, `pull` and `restart` (REST and
+  stream, both backends) first run `docker compose config --quiet` with the
+  same files, project name, env file, cwd and environment as the real command
+  (`ComposeManager::preflight()`, `ComposeService.preflight()`). Restart runs
+  it once, before `down`. A failure stops the action. A check that times out
+  (30 s) stops only a restart, because `down` could work and `up` then fail;
+  `up` and `pull` go ahead. A missing service `env_file` stops a pull too:
+  Compose 2.32.4 reads it there, although newer versions do not. The result has
+  compose's whole text in `output` and its first line that is not a warning in
+  `error`, which the
+  stream's `error` message repeats for the batch update view, which has no
+  log. The stream also writes the text to the log, and its `error` event
+  carries `explanation` (`{code, summary, hint, subject, service, env_vars}`)
+  from a table of known failures, for a failed check or a failed real
+  command. REST results carry no explanation in either backend.
+  `env_vars` lists names, never values, of the `${VAR}`s the file uses that the
+  environment already sets. The tables live in
+  `classes/ComposeErrorExplainer.php` and `compose/compose-errors.ts` and must
+  equal `tests/fixtures/compose-errors/patterns.json`; both test suites check
+  that and run the same cases. Add a new pattern to all three.
 - `GET|POST /api/schedules.php` - Container action schedules. The list GET also
   returns `runner` (`last_tick`, `stale_after`, `cron_installed`, `repaired`).
   A stale heartbeat makes that GET rewrite the cron file and rebuild root's
