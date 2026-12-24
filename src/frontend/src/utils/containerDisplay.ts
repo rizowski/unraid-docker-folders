@@ -282,11 +282,13 @@ export function resolveLocalWebuiUrl(container: WebuiContainerInput, opts: Webui
   }
 
   const host = formatUrlHost(rawHost);
+  const withHost = tpl.replace(/\[IP\]/g, host);
   // Published ports exist only on the server's address. On its own IP the
   // container answers on the container port, even when a second bridge network
-  // publishes that port on the server.
-  const ports = dedicatedIp ? [] : network.ports;
-  const resolved = fillWebuiPorts(tpl.replace(/\[IP\]/g, host), ports);
+  // publishes that port on the server. A template can also name the server
+  // itself, and then the published port is the right one.
+  const onOwnIp = !!dedicatedIp && withHost.includes(host);
+  const resolved = fillWebuiPorts(withHost, onOwnIp ? [] : network.ports);
   return validateSafeHttpUrl(resolved);
 }
 

@@ -398,6 +398,12 @@ describe('containerWebuiUrl', () => {
       networkSettings: { proxynet: { IPAddress: '172.18.0.2' }, br0: { IPAddress: '192.0.2.52' } },
     };
     expect(resolveLocalWebuiUrl(container)).toBe('http://192.0.2.52:80/');
+    // The same when the template spells the container's IP out.
+    expect(resolveLocalWebuiUrl({ ...container, webui: 'http://192.0.2.52:[PORT:80]/' })).toBe('http://192.0.2.52:80/');
+    // A template that names the server instead needs the port published there.
+    expect(resolveLocalWebuiUrl({ ...container, webui: 'http://server.example.com:[PORT:80]/' })).toBe(
+      'http://server.example.com:18474/',
+    );
   });
 
   it("uses the network owner's address and ports for a container that joins its network", () => {
