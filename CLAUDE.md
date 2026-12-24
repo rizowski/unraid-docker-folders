@@ -908,11 +908,45 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   because a second pull fails for a locally built image. The plugin takes
   `recreateOnly` on the same mutation and subscription.
 - `GET|POST /api/compose.php` - Read and apply Compose files
-- `POST /api/compose.php?action=remove&project=<name>` - Remove a stack from
-  the plugin (body: `{delete_files}`, default false). 409 while containers of the
-  stack exist, 503 when Docker fails, 404 for an unknown stack. Never touches a
-  container. Answers `{schedules_removed, folder, files_removed,
-  directory_removed, files_note}`.
+- `POST /api/compose.php?action=remove&project=<name>` - Remove a stack from the
+  plugin (record, schedules, folder; `delete_files`, default false, also the
+  plugin's own copy of the files). 503 when Docker fails, 404 for an unknown
+  stack. Answers `{schedules_removed, folder, files_removed, directory_removed,
+  files_note, teardown}`. It refuses with 409 while the stack's containers exist, unless
+  `stop_containers` takes them down first. That option is gated on
+  `management_enabled` like Stack Down. It also runs when no containers exist,
+  if management is on, so a retry cleans up the images and networks of a try that
+  failed after it removed the containers. A project with no record gets the 404
+  before Docker is touched. Soft (`stop_containers` alone) runs
+  `docker compose down --remove-orphans` with the stack's usual
+  `-p`/`-f`/`--env-file`/cwd and the normal stop timeout. `force` (only with
+  `stop_containers`) runs `down -t 0`, then `docker rm -f` by the project label.
+  Both pass `--profile '*'`, because down otherwise leaves the containers of an
+  inactive profile. A soft down that fails with the flag runs again without it.
+  Only containers left behind fail a teardown: a down that failed with none left counts as done, and
+  `output` starts with a note.
+  Networks that carry the project label go by id after a force run or a failed
+  down. A network Docker refuses is kept and noted in `output`.
+  Do not use `down --rmi all`: it untags an image a container outside the stack
+  uses when that image has a second tag, and it leaves the older build a pull
+  untagged. The teardown removes images itself, the same way in both modes: the
+  ones the containers ran, and the ones the containers' image names point at now.
+  Names from the compose file count only when no container is left (a retry),
+  because the file can name images the stack never ran. An image that a
+  container outside the stack runs or names is kept, and so is one whose users
+  cannot be checked. An image with a tag the stack never used loses only the
+  stack's own tags, with the reason `Other tags remain: <tags>`. Only force uses
+  `docker rmi -f <id>`. Volumes are always kept. Each removed
+  container then gets a container Remove's cleanup: out of every folder, its
+  schedules switched off, even when the teardown failed part way. A container
+  counts as removed only when Docker confirmed, by name, which are left. If the teardown fails, the answer is 409 with the reason and what
+  is left, and the plugin's record stays so the user can retry or force. On
+  success the result has `teardown` (`containers_removed`, `containers_left`,
+  `images_removed`, `images_kept` as `{image, reason}`, `output`). The plugin's
+  `removeDockerFoldersComposeStack` takes `stopContainers` and `force` and
+  answers the same fields in camelCase. The UI is "Remove Stack" in the stack
+  folder's Folder Options menu (and the stacks pane). `ComposeManager::teardownStack`
+  and `compose-teardown.ts` are the two ports: change them together.
 - `GET /api/compose-stream.php` - Stream Compose command output
 - Compose preflight and error help: `up`, `pull` and `restart` (REST and
   stream, both backends) first run `docker compose config --quiet` with the

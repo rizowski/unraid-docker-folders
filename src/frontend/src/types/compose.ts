@@ -50,6 +50,27 @@ export interface ComposeRemoveResult {
   directory_removed: boolean;
   /** Why files were left in place, when they were. */
   files_note: string | null;
+  /** What `stop_containers` did. Absent or null when it was not asked for or the stack had no containers. */
+  teardown?: ComposeTeardown | null;
+}
+
+/** Containers and images a Remove with `stop_containers` took down. Volumes are always kept. */
+export interface ComposeTeardown {
+  containers_removed: string[];
+  containers_left: string[];
+  images_removed: string[];
+  /** Images that stayed, such as one a container outside the stack uses. */
+  images_kept: { image: string; reason: string }[];
+  output: string;
+}
+
+/** The last Remove Stack that took the containers down: what it removed, or why it failed. */
+export interface StackTeardownOutcome {
+  project: string;
+  /** Why it failed; null when it worked. */
+  error: string | null;
+  /** What it removed; null when it failed or the stack had no containers left. */
+  teardown: ComposeTeardown | null;
 }
 
 export interface ComposeImportResult {

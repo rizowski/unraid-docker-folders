@@ -48,4 +48,39 @@ describe('ConfirmModal', () => {
     await wrapper.setProps({ isOpen: true });
     expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
   });
+
+  it('confirms keyed checkboxes as a third argument, and starts them ticked when asked', async () => {
+    const wrapper = mountConfirm({
+      checkboxes: [
+        { id: 'stop', label: 'one', checked: true },
+        { id: 'force', label: 'two' },
+        { id: 'files', label: 'three' },
+      ],
+    });
+    const boxes = wrapper.findAll('input[type="checkbox"]');
+    expect(boxes).toHaveLength(3);
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true);
+    await wrapper.find('[data-testid="confirm-box-files"]').setValue(true);
+    await confirmButton(wrapper).trigger('click');
+    expect(wrapper.emitted('confirm')).toEqual([[false, false, { stop: true, force: false, files: true }]]);
+  });
+
+  it('shows what goes and what stays, and a hint under a keyed box', () => {
+    const wrapper = mountConfirm({
+      message: '',
+      facts: [{ label: 'Deletes', lines: ['2 containers: db, web', '2 images'] }, { label: 'Keeps', lines: ['Volumes'] }],
+      checkboxes: [{ id: 'force', label: 'Force', hint: 'For containers that will not stop' }],
+    });
+    expect(wrapper.findAll('dt').map((el) => el.text())).toEqual(['Deletes', 'Keeps']);
+    expect(wrapper.findAll('dd')[0].findAll('span').map((el) => el.text())).toEqual(['2 containers: db, web', '2 images']);
+    expect(wrapper.text()).toContain('For containers that will not stop');
+  });
+
+  it('cannot be confirmed while confirmDisabled is set', async () => {
+    const wrapper = mountConfirm({ confirmDisabled: true, confirmLabel: 'Remove Stack' });
+    const button = wrapper.findAll('button').find((b) => b.text() === 'Remove Stack')!;
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(wrapper.emitted('confirm')).toBeUndefined();
+  });
 });
