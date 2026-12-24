@@ -150,6 +150,7 @@ export interface DockerEventsOptions {
 
 export interface DockerNetworkSummary {
     Name?: string;
+    Id?: string;
     Driver?: string;
 }
 

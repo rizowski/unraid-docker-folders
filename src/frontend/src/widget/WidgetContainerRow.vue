@@ -123,6 +123,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useStatsStore } from '@/stores/stats';
 import { useUpdatesStore } from '@/stores/updates';
 import type { Schedule } from '@/types/schedule';
+import { useWebuiOptions } from '@/composables/useWebuiOptions';
 import { containerEditUrl, containerStatus, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, openContainerTerminal, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
 import { WIDGET_QUICK_ACTIONS, coreQuickMenuItems, coreQuickUnavailable, quickCommand, quickNeedsConfirm, recordQuickAction, resolveQuickActions, toQuickButtons, topMenuItems, visibleQuickIds, withoutTop, type QuickActionId } from '@/utils/quickActions';
 import { useNarrowFrame } from './useNarrowFrame';
@@ -161,9 +162,10 @@ const status = computed(() => containerStatus(props.container, props.distinguish
 const isRunning = computed(() => props.container.state === 'running');
 const isCompose = computed(() => !!props.container.labels?.['com.docker.compose.project']);
 const editUrl = computed(() => containerEditUrl(props.container));
+const webuiOptions = useWebuiOptions(() => props.container);
 // Only while running, the same rule as the Folders page card: a stopped container serves no page.
 const webuiUrl = computed(() =>
-  props.showWebui && isRunning.value ? containerWebuiUrl(props.container, settingsStore.webuiUrlOptions) : null,
+  props.showWebui && isRunning.value ? containerWebuiUrl(props.container, webuiOptions.value) : null,
 );
 const webuiTitle = computed(() => {
   const tsUrl = settingsStore.useTailscaleWebui ? resolveTailscaleWebuiUrl(props.container) : null;
@@ -174,7 +176,7 @@ const webuiTitle = computed(() => {
 // The two reasons the icon is disabled need different wording, because "no
 // WebUI configured" is wrong for a configured container that is stopped.
 const webuiDisabledTitle = computed(() =>
-  containerWebuiDisabledTitle(props.container, settingsStore.webuiUrlOptions),
+  containerWebuiDisabledTitle(props.container, webuiOptions.value),
 );
 
 // Stats are registered by WidgetApp for every running container, not per row:

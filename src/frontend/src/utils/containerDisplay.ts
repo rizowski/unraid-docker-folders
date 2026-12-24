@@ -4,6 +4,7 @@
  */
 
 import type { Container } from '@/stores/docker';
+import { parentRef } from '@/utils/updateWaits';
 
 /**
  * The generic Docker whale, shown when a container's template names no icon.
@@ -151,10 +152,16 @@ export interface WebuiUrlOptions {
   tailscaleHost?: string | null;
   /** Server's detected LAN IPv4 address. */
   lanIp?: string | null;
+  /** Container whose network this one joins (`networkOwnerOf`), or null when it has its own. */
+  networkOwner?: NetworkSource | null;
 }
 
-type WebuiContainerInput = Pick<Container, 'webui' | 'ports'> &
-  Partial<Pick<Container, 'name' | 'labels' | 'tailscale' | 'networkMode' | 'networkDriver' | 'networkSettings'>>;
+type NetworkSource = Pick<Container, 'ports'> &
+  Partial<Pick<Container, 'networkMode' | 'networkDriver' | 'networkSettings'>>;
+
+type WebuiContainerInput = NetworkSource &
+  Pick<Container, 'webui'> &
+  Partial<Pick<Container, 'name' | 'labels' | 'tailscale'>>;
 
 function validateSafeHttpUrl(candidate: string): string | null {
   try {
@@ -189,13 +196,31 @@ function fillWebuiPorts(template: string, ports?: Container['ports']): string {
  * than sharing the Unraid host IP. User-created Docker `bridge` networks use
  * internal NAT IPs (`172.x.x.x`) and must NOT be treated as dedicated L2 IPs.
  */
-function dedicatedL2ContainerIp(container: WebuiContainerInput): string | null {
+function dedicatedL2ContainerIp(container: NetworkSource): string | null {
   const driver = container.networkDriver;
   if (driver !== 'macvlan' && driver !== 'ipvlan') return null;
   const mode = container.networkMode;
   if (!mode) return null;
   const ip = container.networkSettings?.[mode]?.IPAddress?.trim();
   return ip || null;
+}
+
+/**
+ * The container whose network a `container:<id or name>` container uses,
+ * followed through a chain of joins. Null when the container has its own
+ * network, or when the owner is not in the list.
+ */
+export function networkOwnerOf(container: Container, all: Container[]): Container | null {
+  const seen = new Set<string>();
+  let current = container;
+  for (let ref = parentRef(current.networkMode); ref !== null; ref = parentRef(current.networkMode)) {
+    if (seen.has(current.id)) return null;
+    seen.add(current.id);
+    const next = all.find((c) => c.id === ref || c.name === ref);
+    if (!next) return null;
+    current = next;
+  }
+  return current === container ? null : current;
 }
 
 /** Dot separated LDH labels: no userinfo, port, path or whitespace may reach the URL authority. */
@@ -236,12 +261,16 @@ export function resolveTailscaleWebuiUrl(container: WebuiContainerInput): string
  * `opts.nonTailscaleHost` (defaulting to `window.location.hostname`) and
  * `[PORT:n]` from published ports. Non-templated literal URLs (e.g.
  * `https://app.example.com`) pass through unchanged after scheme validation.
+ *
+ * A container that joins another container's network has no address or ports
+ * of its own, so both come from `opts.networkOwner`.
  */
 export function resolveLocalWebuiUrl(container: WebuiContainerInput, opts: WebuiUrlOptions = {}): string | null {
   const tpl = container.webui?.trim();
   if (!tpl) return null;
 
-  const dedicatedIp = dedicatedL2ContainerIp(container);
+  const network = opts.networkOwner ?? container;
+  const dedicatedIp = dedicatedL2ContainerIp(network);
   let rawHost: string;
   if (dedicatedIp) {
     rawHost = dedicatedIp;
@@ -254,7 +283,13 @@ export function resolveLocalWebuiUrl(container: WebuiContainerInput, opts: Webui
   }
 
   const host = formatUrlHost(rawHost);
-  const resolved = fillWebuiPorts(tpl.replace(/\[IP\]/g, host), container.ports);
+  const withHost = tpl.replace(/\[IP\]/g, host);
+  // Published ports exist only on the server's address. On its own IP the
+  // container answers on the container port, even when a second bridge network
+  // publishes that port on the server. A template can also name the server
+  // itself, and then the published port is the right one.
+  const onOwnIp = !!dedicatedIp && withHost.includes(host);
+  const resolved = fillWebuiPorts(withHost, onOwnIp ? [] : network.ports);
   return validateSafeHttpUrl(resolved);
 }
 
@@ -276,14 +311,16 @@ export function containerWebuiUrl(container: WebuiContainerInput, opts: WebuiUrl
 
 /**
  * Tooltip for a disabled WebUI icon: distinguishes a configured container that
- * is simply stopped from one with no WebUI configured at all.
+ * is simply stopped from one whose WebUI is not a usable link, and from one
+ * with no WebUI configured at all.
  */
 export function containerWebuiDisabledTitle(
   container: WebuiContainerInput & Pick<Container, 'name'>,
   opts: WebuiUrlOptions = {},
 ): string {
-  return containerWebuiUrl(container, opts)
-    ? `${container.name} is not running, so its WebUI is unavailable.`
+  if (containerWebuiUrl(container, opts)) return `${container.name} is not running, so its WebUI is unavailable.`;
+  return container.webui?.trim()
+    ? 'The WebUI address is not a valid link. It must start with http:// or https://.'
     : "No WebUI configured. Set the WebUI field in the container's Unraid template to enable this.";
 }
 

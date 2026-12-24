@@ -23,7 +23,7 @@ const mockGetPeers = vi.mocked(getHostTailscalePeers);
 
 function makeDocker(
     containers: DockerListContainer[],
-    networks: { Name: string; Driver: string }[] = [{ Name: 'bridge', Driver: 'bridge' }]
+    networks: { Name: string; Id?: string; Driver: string }[] = [{ Name: 'bridge', Driver: 'bridge' }]
 ): DockerClient {
     return {
         listContainers: async () => containers,
@@ -80,6 +80,27 @@ describe('ContainerListService', () => {
         expect(app.pidMode).toBe('container:id-vpn');
         expect(pihole.networkMode).toBe('br0');
         expect(pihole.networkDriver).toBe('macvlan');
+    });
+
+    it('reports the network name and driver of a container attached by network id', async () => {
+        const id = '598ced5d99ed1f7be6b0d87d8314714e188171475bbf4d3221fc6c11136c9047';
+        const attachedBy = (mode: string) => ({
+            Id: `id-${mode}`,
+            Names: ['/app'],
+            Image: 'nginx:alpine',
+            State: 'running',
+            Status: 'Up 1 hour',
+            HostConfig: { NetworkMode: mode },
+        });
+        const docker = makeDocker(
+            [attachedBy(id), attachedBy(id.slice(0, 12))],
+            [{ Name: 'br0', Id: id, Driver: 'macvlan' }]
+        );
+
+        for (const container of await new ContainerListService(docker, watch).listContainers()) {
+            expect(container.networkMode).toBe('br0');
+            expect(container.networkDriver).toBe('macvlan');
+        }
     });
 
     it('falls back to empty networkDriver when docker.listNetworks() rejects', async () => {
