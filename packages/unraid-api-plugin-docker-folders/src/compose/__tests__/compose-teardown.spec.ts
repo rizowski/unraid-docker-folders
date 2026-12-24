@@ -16,6 +16,9 @@ function fakeDocker() {
         /** Containers that are not the stack's. */
         outside: [] as { id: string; name: string; imageId: string; image: string }[],
         configImages: [] as string[],
+        profileBreaks: false,
+        vanishOnce: false,
+        imageInspectFails: false,
         downFails: false,
         /** With downFails: the containers are gone all the same. */
         downRemoves: false,
@@ -49,7 +52,7 @@ function fakeDocker() {
             calls.push({ args, options });
             switch (args[0]) {
                 case 'compose':
-                    if (args.at(-1) === '--images') return state.downFails ? fail('broken file') : ok(state.configImages.join('\n'));
+                    if (args.at(-1) === '--images') return state.downFails || (state.profileBreaks && args.includes('--profile')) ? fail('broken file') : ok(state.configImages.join('\n'));
                     if (state.downFails) {
                         if (state.downRemoves) state.containers = [];
                         return fail('container will not stop');
@@ -66,6 +69,10 @@ function fakeDocker() {
                     return ok([...state.containers, ...(all ? state.outside : [])].map((c) => c.id).join('\n'));
                 }
                 case 'inspect': {
+                    if (state.vanishOnce && downRan()) {
+                        state.vanishOnce = false;
+                        return fail('No such container');
+                    }
                     if (state.inspectFailsAfterDown && downRan()) return fail('daemon not answering');
                     const picked = [...state.containers, ...state.outside].filter((c) => args.slice(5).includes(c.id));
                     return ok(picked.map((c) => `/${c.name}|${c.imageId}|${c.image}`).join('\n'));
@@ -79,6 +86,7 @@ function fakeDocker() {
                         const found = [...state.tags].find(([, tags]) => tags.includes(normalizeImageRef(args[4])));
                         return found ? ok(`${found[0]}\n`) : fail('No such image');
                     }
+                    if (state.imageInspectFails) return fail('Cannot connect to the Docker daemon');
                     return state.images.has(args[4]) ? ok(JSON.stringify(state.tags.get(args[4]) ?? [])) : fail('No such image');
                 case 'network': {
                     if (args[1] === 'ls') {
@@ -123,7 +131,7 @@ function fakeDocker() {
 /** The `rm` and `rmi` commands that ran, in order. */
 const removals = (fake: ReturnType<typeof fakeDocker>) => fake.calls.map((c) => c.args.join(' ')).filter((c) => c.startsWith('rm'));
 
-const options = (force: boolean) => ({ projectName: 'shop', composeArgs: COMPOSE_ARGS, cwd: '/s', force, timeoutMs: 600_000 });
+const options = (force: boolean) => ({ projectName: 'shop', composeArgs: COMPOSE_ARGS, hasComposeFile: true, cwd: '/s', force, timeoutMs: 600_000 });
 
 describe('teardownComposeStack', () => {
     let fake: ReturnType<typeof fakeDocker>;
@@ -233,6 +241,70 @@ describe('teardownComposeStack', () => {
 
         expect(result.success).toBe(true);
         expect(result.imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+    });
+
+    it('leaves images only the compose file names alone while the stack has containers', async () => {
+        fake.state.images.add('sha-other');
+        fake.state.tags.set('sha-other', ['alpine:3']);
+        fake.state.configImages = ['nginx:1', 'alpine:3'];
+
+        await teardownComposeStack(fake.runner, options(true));
+
+        expect([...fake.state.images]).toEqual(['sha-other']);
+    });
+
+    it('a retry does not read a file the record does not name', async () => {
+        fake.state.containers = [];
+        fake.state.configImages = ['nginx:1'];
+
+        const result = await teardownComposeStack(fake.runner, { ...options(false), hasComposeFile: false });
+
+        expect(result.imagesRemoved).toEqual([]);
+        expect(removals(fake)).toEqual([]);
+    });
+
+    it('a retry says when it cannot read which images the stack had', async () => {
+        fake.state.containers = [];
+        fake.state.downFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.success).toBe(true);
+        expect(result.imagesKept).toEqual([{ image: 'Images the compose file names', reason: 'Could not read the compose file' }]);
+    });
+
+    it('drops the profile flag when the file does not load with it', async () => {
+        fake.state.profileBreaks = true;
+
+        expect((await teardownComposeStack(fake.runner, options(false))).success).toBe(true);
+        const downs = fake.calls.filter((c) => c.args.includes('down'));
+        expect(downs.map((c) => c.args)).toEqual([['compose', ...COMPOSE_ARGS, 'down', '--remove-orphans']]);
+    });
+
+    it('treats a digest the image store lists as a tag as the stack\'s own', async () => {
+        fake.state.containers = [{ id: 'c1', name: 'shop-web-1', imageId: 'sha-web', image: 'docker.io/library/nginx:1@sha256:abc' }];
+        fake.state.tags.set('sha-web', ['nginx@sha256:abc']);
+
+        const result = await teardownComposeStack(fake.runner, options(true));
+
+        expect(result.imagesKept).toEqual([]);
+        expect(removals(fake).filter((c) => c.startsWith('rmi'))).toEqual(['rmi -f sha-web']);
+    });
+
+    it('a container that goes away during the image check does not keep the images', async () => {
+        fake.state.outside = [{ id: 'o1', name: 'job', imageId: 'sha-job', image: 'job:1' }];
+        fake.state.vanishOnce = true;
+
+        expect((await teardownComposeStack(fake.runner, options(false))).imagesRemoved).toEqual(['nginx:1', 'postgres:16']);
+    });
+
+    it('does not report an image Docker cannot read as removed', async () => {
+        fake.state.imageInspectFails = true;
+
+        const result = await teardownComposeStack(fake.runner, options(false));
+
+        expect(result.imagesRemoved).toEqual([]);
+        expect(result.imagesKept[0].reason).toBe('Could not read it from Docker');
     });
 
     it('counts no container removed when it cannot tell which are left', async () => {

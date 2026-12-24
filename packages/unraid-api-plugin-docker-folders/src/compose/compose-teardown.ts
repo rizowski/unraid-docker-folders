@@ -29,6 +29,8 @@ export interface TeardownOptions {
     projectName: string;
     /** `-p`, `-f` and `--env-file` arguments, as `stackArgs` builds them. */
     composeArgs: string[];
+    /** Whether the record names a compose file. Without one, Compose searches parent directories. */
+    hasComposeFile: boolean;
     cwd: string | undefined;
     force: boolean;
     timeoutMs: number;
@@ -49,6 +51,21 @@ export function normalizeImageRef(ref: string): string {
     if (named === '') return named;
     const name = named.replace(/^(?:index\.|registry-1\.)?docker\.io\//, '').replace(/^library\/(?=[^/]+$)/, '');
     return hasTag(name) ? name : `${name}:latest`;
+}
+
+/**
+ * The names an image reference can have among an image's tags: its normalized
+ * tag, and for a digest also `name@digest`, which Docker's containerd image
+ * store lists as a tag. Same rules as `ComposeManager::imageRefTags`.
+ */
+function imageRefTags(ref: string): string[] {
+    const names = [normalizeImageRef(ref)];
+    const at = ref.indexOf('@');
+    if (at !== -1) {
+        const name = normalizeImageRef(ref.slice(0, at));
+        names.push(name.slice(0, name.lastIndexOf(':')) + ref.slice(at));
+    }
+    return [...new Set(names)];
 }
 
 /** The non-empty lines of a command's output. */
@@ -86,8 +103,6 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         imagesKept: [],
     };
 
-    // Without `--profile *`, down leaves the containers of a service whose profile is not active.
-    const compose = ['compose', ...options.composeArgs, '--profile', '*'];
     const docker: Docker = async (args) => {
         const run = await runner.exec(args, { timeoutMs: 120_000 });
         if (run.timedOut) return { success: false, output: 'docker timed out after 120 seconds' };
@@ -108,8 +123,26 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         return result;
     }
     const names = containers.map((c) => c.name);
-    const config = await runner.exec([...compose, 'config', '--images'], { cwd, timeoutMs: 120_000 });
-    const images = await stackImages(docker, containers, config.success ? lines(config.stdout) : []);
+
+    // Without `--profile *`, down leaves the containers of a service whose
+    // profile is not active. The flag is dropped when the file does not load
+    // with it, as when an inactive service's env_file is missing.
+    let compose = ['compose', ...options.composeArgs, '--profile', '*'];
+    const readConfig = () => runner.exec([...compose, 'config', '--images'], { cwd, timeoutMs: 120_000 });
+    let config = await readConfig();
+    if (!config.success) {
+        compose = ['compose', ...options.composeArgs];
+        if (containers.length === 0) config = await readConfig();
+    }
+    // The compose file's image names count only on a retry, when no container
+    // is left to ask: the file can name images the stack never ran (the
+    // record keeps one file of a multi-file stack).
+    let fileRefs: string[] = [];
+    if (containers.length === 0 && options.hasComposeFile) {
+        if (config.success) fileRefs = lines(config.stdout);
+        else result.imagesKept.push({ image: 'Images the compose file names', reason: 'Could not read the compose file' });
+    }
+    const images = await stackImages(docker, containers, fileRefs);
 
     const down = await runner.exec([...compose, 'down', ...(force ? ['-t', '0'] : []), '--remove-orphans'], { cwd, timeoutMs });
     const downOutput = `${down.stdout}\n${down.stderr}`.trim();
@@ -185,17 +218,17 @@ async function inspectContainers(docker: Docker, ids: string[]): Promise<Contain
  * The images a teardown may remove, by id: each one a stack container runs,
  * and each one a name in the stack points at now. See `ComposeManager::stackImages`.
  */
-async function stackImages(docker: Docker, containers: ContainerImage[], configRefs: string[]): Promise<Map<string, StackImage>> {
+async function stackImages(docker: Docker, containers: ContainerImage[], fileRefs: string[]): Promise<Map<string, StackImage>> {
     const images = new Map<string, StackImage>();
-    for (const ref of new Set([...containers.map((c) => c.ref), ...configRefs])) {
+    for (const ref of new Set([...containers.map((c) => c.ref), ...fileRefs])) {
         if (ref === '') continue;
         const found = await docker(['image', 'inspect', '--format', '{{.Id}}', ref]);
         if (!found.success) continue;
         const id = found.output.trim();
-        images.set(id, { label: ref, refs: [...(images.get(id)?.refs ?? []), normalizeImageRef(ref)] });
+        images.set(id, { label: ref, refs: [...(images.get(id)?.refs ?? []), ...imageRefTags(ref)] });
     }
     for (const { image, ref } of containers) {
-        if (!images.has(image)) images.set(image, { label: ref !== '' ? `${ref} (older build)` : image, refs: [] });
+        if (!images.has(image)) images.set(image, { label: ref !== '' ? `${ref} (older build)` : image, refs: imageRefTags(ref) });
     }
     return images;
 }
@@ -203,24 +236,31 @@ async function stackImages(docker: Docker, containers: ContainerImage[], configR
 /** Remove a stack's images once its containers are gone. See `ComposeManager::removeStackImages` for what is kept. */
 async function removeStackImages(docker: Docker, images: Map<string, StackImage>, force: boolean, result: TeardownResult): Promise<void> {
     // The stack's containers are gone, so every one listed is outside it.
-    const ids = images.size > 0 ? await containerIds(docker) : [];
-    const outside = ids === null ? null : await inspectContainers(docker, ids);
+    // A container that goes away between the two calls (a `--rm` job, say)
+    // fails the inspect, so it is tried again.
+    let outside: ContainerImage[] | string | null = [];
+    for (let attempt = 0; images.size > 0 && attempt < 3; attempt++) {
+        const ids = await containerIds(docker);
+        outside = ids === null ? null : await inspectContainers(docker, ids);
+        if (Array.isArray(outside)) break;
+    }
 
     for (const [id, { label, refs }] of images) {
         const keep = (reason: string) => result.imagesKept.push({ image: label, reason });
         const present = await docker(['image', 'inspect', '--format', '{{json .RepoTags}}', id]);
         if (!present.success) {
-            result.imagesRemoved.push(label);
+            if (/no such image/i.test(present.output)) result.imagesRemoved.push(label);
+            else keep('Could not read it from Docker');
             continue;
         }
-        if (outside === null || typeof outside === 'string') {
+        if (!Array.isArray(outside)) {
             // Fail closed: an image whose users are unknown is never removed.
             keep('Could not check which containers use it');
             continue;
         }
         const tags = parseTags(present.output);
         const own = tags.filter((tag) => refs.includes(tag));
-        const users = outside.filter((c) => c.image === id || own.includes(normalizeImageRef(c.ref)));
+        const users = outside.filter((c) => c.image === id || imageRefTags(c.ref).some((tag) => own.includes(tag)));
         if (users.length > 0) {
             keep(`Used by ${users.map((c) => c.name).join(', ')}`);
             continue;

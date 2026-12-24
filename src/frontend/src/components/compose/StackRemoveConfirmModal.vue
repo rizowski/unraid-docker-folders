@@ -51,7 +51,7 @@ const blocked = hasContainers && composeStore.composeActionsDisabled;
 // A removal that failed may have deleted the containers and not their images,
 // so a retry runs the teardown even with no container left.
 const lastAction = composeStore.stackActionStatus.get(props.project);
-const retry = lastAction?.kind === 'remove' && lastAction.error !== undefined && !composeStore.composeActionsDisabled;
+const retry = lastAction?.teardown === true && lastAction.error !== undefined && !composeStore.composeActionsDisabled;
 const canTearDown = (hasContainers && !blocked) || retry;
 
 const message = blocked

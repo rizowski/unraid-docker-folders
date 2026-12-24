@@ -13,6 +13,8 @@ export interface StackActionStatus {
   kind: 'stop' | 'down' | 'remove';
   /** Set once it fails. Until then the action is still running. */
   error?: string;
+  /** The failed action was a removal that also took containers down, so it may have left images or networks behind. */
+  teardown?: boolean;
 }
 
 /** The action's name for a failure line. One entry per kind, so a new kind fails type-check here. */
@@ -301,7 +303,7 @@ export const useComposeStore = defineStore('compose', () => {
       console.error('Error removing stack:', e);
     } finally {
       if (result) stackActionStatus.value.delete(project);
-      else stackActionStatus.value.set(project, { kind: 'remove', error: failure });
+      else stackActionStatus.value.set(project, { kind: 'remove', error: failure, ...(teardown?.stopContainers ? { teardown: true } : {}) });
       // The stack's row is gone after a success, so a teardown reports here.
       // A failure's message already names the containers left.
       if (teardown?.stopContainers) {

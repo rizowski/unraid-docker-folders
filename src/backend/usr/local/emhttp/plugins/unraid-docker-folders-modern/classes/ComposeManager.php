@@ -858,7 +858,8 @@ class ComposeManager
    * `docker rm -f` on whatever still carries the project label.
    *
    * Both pass `--profile '*'`: without it, down leaves the containers of a
-   * service whose profile is not active. A down that failed with no container
+   * service whose profile is not active. The flag is dropped when the file
+   * does not load with it, as when an inactive service's env_file is missing. A down that failed with no container
    * left counts as done: the networks that carry the project label then go by
    * id, and the output starts with a note, then the down's own text.
    *
@@ -892,7 +893,6 @@ class ComposeManager
       $result['error'] = 'Stack not found';
       return $result;
     }
-    $cmd .= " --profile '*'";
     if ($stack['working_dir'] && is_dir($stack['working_dir'])) {
       $cmd = 'cd ' . escapeshellarg($stack['working_dir']) . ' && ' . $cmd;
     }
@@ -910,7 +910,25 @@ class ComposeManager
       return $result;
     }
     $names = array_column($containers, 'name');
-    $images = $this->stackImages($cmd, $containers);
+    $config = $this->execCommand($cmd . " --profile '*' config --images");
+    if ($config['success']) {
+      $cmd .= " --profile '*'";
+    } elseif (!$containers) {
+      $config = $this->execCommand($cmd . ' config --images');
+    }
+    // The compose file's image names count only on a retry, when no container
+    // is left to ask: the file can name images the stack never ran (the record
+    // keeps one file of a multi-file stack). Without a stored file, Compose
+    // would search parent directories and read another project's.
+    $fileRefs = [];
+    if (!$containers && $stack['compose_file']) {
+      if ($config['success']) {
+        $fileRefs = self::splitLines($config['output']);
+      } else {
+        $result['images_kept'][] = ['image' => 'Images the compose file names', 'reason' => 'Could not read the compose file'];
+      }
+    }
+    $images = $this->stackImages($containers, $fileRefs);
 
     $down = $this->execCommand($cmd . ' down' . ($force ? ' -t 0' : '') . ' --remove-orphans 2>&1', self::STACK_COMMAND_TIMEOUT);
     $downOutput = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
@@ -961,7 +979,8 @@ class ComposeManager
       $result['output'] = trim($result['output'] . "\n" . implode("\n", $this->removeProjectNetworks($projectName)));
     }
 
-    list($result['images_removed'], $result['images_kept']) = $this->removeStackImages($images, $force);
+    list($result['images_removed'], $kept) = $this->removeStackImages($images, $force);
+    $result['images_kept'] = array_merge($result['images_kept'], $kept);
     $result['success'] = true;
     return $result;
   }
@@ -970,35 +989,28 @@ class ComposeManager
    * The images a teardown may remove: each one a stack container runs, and
    * each one a name in the stack points at now. The two differ after a pull
    * that was not applied: the containers run the older build, which lost its
-   * tag to the new one. Names come from the containers and, best effort, from
-   * the compose file, so a retry still finds the images of containers an
-   * earlier try removed.
+   * tag to the new one.
    *
-   * @param string $cmd The stack's compose command, without a subcommand
    * @param array $containers inspectContainers() of the stack
+   * @param string[] $fileRefs Image names from the compose file
    * @return array image id => ['label' => display name, 'refs' => the stack's names for it, as tags]
    */
-  private function stackImages($cmd, array $containers)
+  private function stackImages(array $containers, array $fileRefs)
   {
-    $refs = array_column($containers, 'ref');
-    $config = $this->execCommand($cmd . ' config --images');
-    if ($config['success']) {
-      $refs = array_merge($refs, self::splitLines($config['output']));
-    }
-
+    $refs = array_merge(array_column($containers, 'ref'), $fileRefs);
     $images = [];
     foreach (array_unique(array_filter($refs)) as $ref) {
       $id = $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $ref]);
       if ($id['success']) {
-        $images[trim($id['output'])]['label'] = $ref;
-        $images[trim($id['output'])]['refs'][] = self::normalizeImageRef($ref);
+        $id = trim($id['output']);
+        $images[$id] = ['label' => $ref, 'refs' => array_merge($images[$id]['refs'] ?? [], self::imageRefTags($ref))];
       }
     }
     foreach ($containers as $container) {
       if (!isset($images[$container['image']])) {
         $images[$container['image']] = [
           'label' => $container['ref'] !== '' ? $container['ref'] . ' (older build)' : $container['image'],
-          'refs' => [],
+          'refs' => self::imageRefTags($container['ref']),
         ];
       }
     }
@@ -1022,14 +1034,26 @@ class ComposeManager
     $removed = [];
     $kept = [];
     // The stack's containers are gone, so every one listed is outside it.
-    $ids = $images ? $this->containerIds() : [];
-    $outside = $ids === null ? null : $this->inspectContainers($ids);
+    // A container that goes away between the two calls (a `--rm` job, say)
+    // fails the inspect, so it is tried again.
+    $outside = [];
+    for ($try = 0; $images && $try < 3; $try++) {
+      $ids = $this->containerIds();
+      $outside = $ids === null ? null : $this->inspectContainers($ids);
+      if (is_array($outside)) {
+        break;
+      }
+    }
 
     foreach ($images as $id => $image) {
       $label = $image['label'];
       $tags = $this->imageTags($id);
       if ($tags === null) {
         $removed[] = $label;
+        continue;
+      }
+      if ($tags === false) {
+        $kept[] = ['image' => $label, 'reason' => 'Could not read it from Docker'];
         continue;
       }
       if (!is_array($outside)) {
@@ -1040,7 +1064,7 @@ class ComposeManager
       $own = array_values(array_intersect($tags, $image['refs']));
       $users = [];
       foreach ($outside as $container) {
-        if ($container['image'] === $id || in_array(self::normalizeImageRef($container['ref']), $own, true)) {
+        if ($container['image'] === $id || array_intersect(self::imageRefTags($container['ref']), $own)) {
           $users[] = $container['name'];
         }
       }
@@ -1135,12 +1159,12 @@ class ComposeManager
     return $containers;
   }
 
-  /** An image's tags, as `docker image inspect` lists them. Null when it is not on disk. */
+  /** An image's tags, as `docker image inspect` lists them. Null when it is not on disk, false when Docker does not say. */
   private function imageTags($imageId)
   {
     $r = $this->dockerRun(['image', 'inspect', '--format', '{{json .RepoTags}}', $imageId]);
     if (!$r['success']) {
-      return null;
+      return stripos($r['output'], 'no such image') !== false ? null : false;
     }
     $tags = json_decode(trim($r['output']), true);
     return is_array($tags) ? array_values(array_filter($tags, 'is_string')) : [];
@@ -1171,6 +1195,24 @@ class ComposeManager
     $ref = preg_replace('#^(?:index\.|registry-1\.)?docker\.io/#', '', $ref);
     $ref = preg_replace('#^library/(?=[^/]+$)#', '', $ref);
     return $hasTag($ref) ? $ref : $ref . ':latest';
+  }
+
+  /**
+   * The names an image reference can have among an image's tags. That is its
+   * normalized tag, and for a digest also `name@digest`, which Docker's
+   * containerd image store lists as a tag.
+   *
+   * @return string[]
+   */
+  private static function imageRefTags($ref)
+  {
+    $names = [self::normalizeImageRef($ref)];
+    $at = strpos((string) $ref, '@');
+    if ($at !== false) {
+      $name = self::normalizeImageRef(substr($ref, 0, $at));
+      $names[] = substr($name, 0, strrpos($name, ':')) . substr($ref, $at);
+    }
+    return array_values(array_unique($names));
   }
 
   /** Run `docker <args>` without a shell, with a 120 second limit. */

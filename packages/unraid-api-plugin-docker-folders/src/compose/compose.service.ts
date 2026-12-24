@@ -546,6 +546,7 @@ export class ComposeService {
         return teardownComposeStack(this.runner, {
             projectName,
             composeArgs: args,
+            hasComposeFile: Boolean(stack?.compose_file),
             cwd: this.cwdFor(stack),
             force,
             timeoutMs: STACK_COMMAND_TIMEOUT_MS,

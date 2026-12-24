@@ -28,7 +28,7 @@ D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/log"
 case "$1" in
   compose)
-    case "$*" in *" config --images") [ -f "$D/down_fails" ] && exit 1; cat "$D/config_images" 2>/dev/null; exit 0 ;; esac
+    case "$*" in *" config --images") [ -f "$D/down_fails" ] && exit 1; [ -f "$D/profile_breaks" ] && case "$*" in *--profile*) exit 1 ;; esac; cat "$D/config_images" 2>/dev/null; exit 0 ;; esac
     if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; [ -f "$D/down_removes" ] && : > "$D/containers"; exit 1; fi
     [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
     exit 0 ;;
@@ -38,6 +38,7 @@ case "$1" in
     [ -f "$D/ps_all_fails" ] && { echo "daemon not answering" >&2; exit 1; }
     awk '{print $1}' "$D/outside" 2>/dev/null; exit 0 ;;
   inspect)
+    [ -f "$D/vanish_once" ] && [ $# -gt 5 ] && grep -q ' down ' "$D/log" && { rm "$D/vanish_once"; echo "No such container" >&2; exit 1; }
     [ -f "$D/inspect_fails" ] && grep -q ' down ' "$D/log" && { echo "daemon not answering" >&2; exit 1; }
     shift 5
     for id in "$@"; do cat "$D/containers" "$D/outside" 2>/dev/null | awk -v id="$id" '$1==id {print "/" $2 "|" $3 "|" $4}'; done; exit 0 ;;
@@ -49,7 +50,8 @@ case "$1" in
       ref=$(echo "$5" | sed 's#^docker.io/library/##'); case "$ref" in *:*) ;; *) ref="$ref:latest" ;; esac
       id=$(awk -v t="$ref" '$2==t {print $1; exit}' "$D/tags"); [ -n "$id" ] || exit 1; echo "$id"; exit 0
     fi
-    grep -qx "$5" "$D/images" || exit 1
+    [ -f "$D/image_inspect_fails" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    grep -qx "$5" "$D/images" || { echo "Error: No such image: $5" >&2; exit 1; }
     awk -v id="$5" 'BEGIN {printf "["} $1==id {printf "%s\"%s\"", (n++ ? "," : ""), $2} END {print "]"}' "$D/tags"; exit 0 ;;
   network)
     case "$2" in
@@ -322,6 +324,86 @@ SH;
         $this->assertTrue($result['success']);
         $this->assertSame([], $result['containers_removed']);
         $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+    }
+
+    #[Test]
+    public function imagesOnlyTheComposeFileNamesAreLeftAloneWhileTheStackHasContainers(): void
+    {
+        $this->flag('images', "sha-web\nsha-db\nsha-other\n");
+        $this->flag('tags', "sha-web nginx:1\nsha-db postgres:16\nsha-other alpine:3\n");
+        $this->flag('config_images', "nginx:1\nalpine:3\n");
+
+        $this->manager->teardownStack('shop', true);
+
+        $this->assertSame("sha-other\n", file_get_contents($this->root . '/images'));
+    }
+
+    #[Test]
+    public function aRetryDoesNotReadAFileTheRecordDoesNotName(): void
+    {
+        $this->db->update('compose_stacks', ['compose_file' => null], 'project_name = ?', ['shop']);
+        $this->flag('containers', '');
+        $this->flag('config_images', "nginx:1\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertSame([], $result['images_removed']);
+        $this->assertSame([], $this->removals());
+    }
+
+    #[Test]
+    public function aRetrySaysWhenItCannotReadWhichImagesTheStackHad(): void
+    {
+        $this->flag('containers', '');
+        $this->flag('down_fails');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([['image' => 'Images the compose file names', 'reason' => 'Could not read the compose file']], $result['images_kept']);
+    }
+
+    #[Test]
+    public function theProfileFlagIsDroppedWhenTheFileDoesNotLoadWithIt(): void
+    {
+        $this->flag('profile_breaks');
+
+        $this->assertTrue($this->manager->teardownStack('shop', false)['success']);
+        $down = array_values(array_filter($this->log(), fn ($l) => str_contains($l, ' down ')));
+        $this->assertCount(1, $down);
+        $this->assertStringNotContainsString('--profile', $down[0]);
+    }
+
+    #[Test]
+    public function aDigestTheImageStoreListsAsATagIsTheStacksOwn(): void
+    {
+        $this->flag('containers', "c1 shop-web-1 sha-web docker.io/library/nginx:1@sha256:abc\n");
+        $this->flag('tags', "sha-web nginx@sha256:abc\nsha-db postgres:16\n");
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertSame([], $result['images_kept']);
+        $this->assertSame(['rmi -f sha-web'], array_values(array_filter($this->removals(), fn ($l) => str_starts_with($l, 'rmi'))));
+    }
+
+    #[Test]
+    public function aContainerThatGoesAwayDuringTheImageCheckDoesNotKeepTheImages(): void
+    {
+        $this->flag('outside', "o1 job sha-job job:1\n");
+        $this->flag('vanish_once');
+
+        $this->assertSame(['nginx:1', 'postgres:16'], $this->manager->teardownStack('shop', false)['images_removed']);
+    }
+
+    #[Test]
+    public function anImageDockerCannotReadIsNotReportedAsRemoved(): void
+    {
+        $this->flag('image_inspect_fails');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertSame([], $result['images_removed']);
+        $this->assertSame('Could not read it from Docker', $result['images_kept'][0]['reason']);
     }
 
     #[Test]

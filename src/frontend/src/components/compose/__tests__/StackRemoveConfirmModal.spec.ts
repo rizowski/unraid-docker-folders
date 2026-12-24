@@ -90,7 +90,7 @@ describe('StackRemoveConfirmModal without containers', () => {
   it('offers the teardown again after a failed removal, for what it left behind', () => {
     useComposeStore().stacks = [makeStack('immich')];
     enableManagement();
-    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Docker stopped answering' });
+    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Docker stopped answering', teardown: true });
     const wrapper = mountFull();
     const modal = wrapper.findComponent(ConfirmModal);
     expect(modal.props().facts?.[0].lines).toEqual(['Images and networks the last try left behind', 'The folder and its schedules']);
@@ -99,10 +99,18 @@ describe('StackRemoveConfirmModal without containers', () => {
     expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: true, force: false }]]);
   });
 
+  it('offers no teardown after a failed removal that did not try one', () => {
+    useComposeStore().stacks = [makeStack('immich')];
+    enableManagement();
+    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Failed' });
+    expect(mountModal().checkboxes).toEqual([]);
+    expect(mountModal().facts?.[0].lines).toEqual(['The folder and its schedules']);
+  });
+
   it('offers no teardown after a failed removal while Compose management is off', () => {
     useComposeStore().stacks = [makeStack('immich')];
     enableManagement(false);
-    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Failed' });
+    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Failed', teardown: true });
     expect(mountModal().checkboxes).toEqual([]);
     expect(mountModal().confirmDisabled).toBe(false);
   });

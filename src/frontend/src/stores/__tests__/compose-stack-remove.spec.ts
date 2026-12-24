@@ -73,7 +73,7 @@ describe('compose store – removeStack', () => {
     const store = useComposeStore();
     const result = await store.removeStack('Immich', false, { stopContainers: true, force: false });
     expect(result).toBeNull();
-    expect(store.stackActionStatus.get('Immich')).toEqual({ kind: 'remove', error: 'Containers left: web.' });
+    expect(store.stackActionStatus.get('Immich')).toEqual({ kind: 'remove', error: 'Containers left: web.', teardown: true });
   });
 
   it('keeps what a teardown did for the notice, since the row is gone', async () => {
