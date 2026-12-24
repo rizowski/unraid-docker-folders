@@ -202,9 +202,9 @@ class DockerClient
     // Build autostart lookup from Unraid XML templates
     $autostartMap = $this->getAutostartMap();
 
-    // Map network names -> drivers (e.g. br0 => macvlan) with one /networks call
+    // Look up each network's name and driver (e.g. br0, macvlan) with one /networks call
     // so the frontend can distinguish dedicated L2 container IPs from custom bridge NAT.
-    $networkDriverMap = $this->getNetworkDriverMap();
+    $networkMap = $this->getNetworkMap();
 
     // Per-container Tailscale status from Unraid's native cache. Only fall back
     // to host `tailscale status --json` peers if the cache file is absent or unreadable.
@@ -250,7 +250,11 @@ class DockerClient
       $formatted['pgid'] = $facts['pgid'] ?? '';
       $formatted['umask'] = $facts['umask'] ?? '';
       $formatted['oomKilled'] = $oomMap[$container['Id']] ?? false;
-      $formatted['networkDriver'] = $networkDriverMap[$formatted['networkMode']] ?? '';
+      // NetworkMode holds the network's id when the container was attached by id,
+      // but networkSettings is keyed by name, so report the name.
+      $network = $networkMap[$formatted['networkMode']] ?? null;
+      $formatted['networkMode'] = $network['name'] ?? $formatted['networkMode'];
+      $formatted['networkDriver'] = $network['driver'] ?? '';
       $formatted['tailscale'] = TailscaleStatus::resolveContainerTailscale(
         $formatted['name'],
         $formatted['labels'],
@@ -976,26 +980,34 @@ class DockerClient
   }
 
   /**
-   * Map every Docker network name to its driver (`bridge`, `host`, `macvlan`, `ipvlan`, ...).
+   * Every Docker network's name and driver (`bridge`, `host`, `macvlan`, `ipvlan`, ...),
+   * keyed by each value HostConfig.NetworkMode can hold: name, id and 12-character id.
    *
-   * @return array<string, string>
+   * @return array<string, array{name: string, driver: string}>
    */
-  public function getNetworkDriverMap()
+  public function getNetworkMap()
   {
     $response = $this->request('GET', '/networks');
     if (!is_array($response)) {
       return [];
     }
-    $map = [];
+    $byName = [];
+    $byId = [];
     foreach ($response as $network) {
       if (!is_array($network)) continue;
       $name = (string)($network['Name'] ?? '');
       $driver = (string)($network['Driver'] ?? '');
-      if ($name !== '' && $driver !== '') {
-        $map[$name] = $driver;
+      $id = (string)($network['Id'] ?? '');
+      if ($name === '' || $driver === '') continue;
+      $entry = ['name' => $name, 'driver' => $driver];
+      $byName[$name] = $entry;
+      if ($id !== '') {
+        $byId[$id] = $entry;
+        $byId[substr($id, 0, 12)] = $entry;
       }
     }
-    return $map;
+    // A name wins over an id, as it does in Docker.
+    return $byName + $byId;
   }
 
   /** @return array{valid: bool, map: array} */

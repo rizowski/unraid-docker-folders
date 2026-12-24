@@ -571,17 +571,20 @@ final class TailscaleStatusTest extends TestCase
             }
         };
 
-        // 1. getNetworkDriverMap handles valid, malformed, and failed /networks responses
+        // 1. getNetworkMap handles valid, malformed, and failed /networks responses
         $client->networksResponse = [
             ['Name' => 'bridge', 'Driver' => 'bridge'],
             ['Name' => 'br0', 'Driver' => 'macvlan'],
             ['Name' => '', 'Driver' => 'ipvlan'],
             'malformed',
         ];
-        $this->assertSame(['bridge' => 'bridge', 'br0' => 'macvlan'], $client->getNetworkDriverMap());
+        $this->assertSame([
+            'bridge' => ['name' => 'bridge', 'driver' => 'bridge'],
+            'br0' => ['name' => 'br0', 'driver' => 'macvlan'],
+        ], $client->getNetworkMap());
 
         $client->networksResponse = false;
-        $this->assertSame([], $client->getNetworkDriverMap());
+        $this->assertSame([], $client->getNetworkMap());
 
         // 2. listContainers attaches networkDriver + tailscale via cache and lazy peer fallback
         $client->networksResponse = [
@@ -635,6 +638,19 @@ final class TailscaleStatusTest extends TestCase
         $this->assertSame('pihole.example.ts.net', $listed[1]['tailscale']['dnsName']);
         // Peer loader is shared lazily across both containers (called once)
         $this->assertSame(1, $client->hostPeersCalls);
+
+        // A container attached by network id reports the network's name and driver
+        $networkId = '598ced5d99ed1f7be6b0d87d8314714e188171475bbf4d3221fc6c11136c9047';
+        $client->networksResponse = [['Name' => 'br0', 'Id' => $networkId, 'Driver' => 'macvlan']];
+        $named = $client->containersResponse;
+        foreach ([$networkId, substr($networkId, 0, 12)] as $mode) {
+            $client->containersResponse[1]['HostConfig']['NetworkMode'] = $mode;
+            $byId = $client->listContainers();
+            $this->assertSame('br0', $byId[1]['networkMode']);
+            $this->assertSame('macvlan', $byId[1]['networkDriver']);
+        }
+        $client->containersResponse = $named;
+        $client->hostPeersCalls = 1;
 
         // 3. Valid cache hits without invoking hostPeers again
         $client->tsCache = [

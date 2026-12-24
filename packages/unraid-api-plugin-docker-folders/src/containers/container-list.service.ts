@@ -151,10 +151,10 @@ export class ContainerListService {
             return hostPeersPromise;
         };
 
-        const [facts, oom, networkDrivers] = await Promise.all([
+        const [facts, oom, networks] = await Promise.all([
             this.factsFor(raw.map((container) => container.Id)),
             this.oomFor(raw),
-            this.networkDriversMap(),
+            this.networkMap(),
         ]);
 
         const now = nowSeconds();
@@ -165,7 +165,10 @@ export class ContainerListService {
                 const known = facts.get(container.Id);
                 const listImage = container.Image ?? '';
                 const configImage = known?.configImage ?? '';
-                const networkMode = container.HostConfig?.NetworkMode ?? 'bridge';
+                const rawMode = container.HostConfig?.NetworkMode ?? 'bridge';
+                // NetworkMode holds the network's id when the container was attached by id,
+                // but networkSettings is keyed by name, so report the name.
+                const network = networks.get(rawMode);
                 const tailscale = await resolveContainerTailscale(name, labels, tsCache, loadHostPeers);
 
                 return {
@@ -180,8 +183,8 @@ export class ContainerListService {
                     ports: mapPorts(container),
                     mounts: mapMounts(container),
                     networkSettings: mapNetworks(container),
-                    networkMode,
-                    networkDriver: networkDrivers.get(networkMode) ?? '',
+                    networkMode: network?.name ?? rawMode,
+                    networkDriver: network?.driver ?? '',
                     ipcMode: known?.ipcMode ?? '',
                     pidMode: known?.pidMode ?? '',
                     labels: mapLabels(labels),
@@ -207,22 +210,31 @@ export class ContainerListService {
         );
     }
 
-    private async networkDriversMap(): Promise<Map<string, string>> {
-        const map = new Map<string, string>();
-        if (!this.docker.listNetworks) return map;
+    /**
+     * Every Docker network's name and driver, keyed by each value
+     * HostConfig.NetworkMode can hold: name, id and 12-character id.
+     */
+    private async networkMap(): Promise<Map<string, { name: string; driver: string }>> {
+        const byName = new Map<string, { name: string; driver: string }>();
+        const byId = new Map<string, { name: string; driver: string }>();
+        if (!this.docker.listNetworks) return byName;
         try {
-            const networks = await this.docker.listNetworks();
-            for (const net of networks) {
-                const name = typeof net.Name === 'string' ? net.Name : '';
-                const driver = typeof net.Driver === 'string' ? net.Driver : '';
-                if (name && driver) {
-                    map.set(name, driver);
+            for (const net of await this.docker.listNetworks()) {
+                const name = asString(net.Name);
+                const driver = asString(net.Driver);
+                const id = asString(net.Id);
+                if (!name || !driver) continue;
+                byName.set(name, { name, driver });
+                if (id) {
+                    byId.set(id, { name, driver });
+                    byId.set(id.slice(0, 12), { name, driver });
                 }
             }
         } catch (error) {
             this.logger.warn(`Could not list Docker networks: ${String(error)}`);
         }
-        return map;
+        // A name wins over an id, as it does in Docker.
+        return new Map([...byId, ...byName]);
     }
 
     private async oomFor(raw: DockerListContainer[]): Promise<Map<string, OomAnswer>> {

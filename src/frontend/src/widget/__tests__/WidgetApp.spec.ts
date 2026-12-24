@@ -281,6 +281,18 @@ describe('WidgetApp', () => {
     wrapper.unmount();
   });
 
+  it("links a row that joins another container's network to that container's published port", async () => {
+    const { wrapper } = await mountWidget(
+      [
+        makeContainer({ id: 'c1', name: 'vpn', ports: [{ IP: '0.0.0.0', PrivatePort: 80, PublicPort: 18475, Type: 'tcp' }] }),
+        makeContainer({ id: 'c2', name: 'app', webui: 'http://[IP]:[PORT:80]/', ports: [], networkMode: 'container:c1', networkDriver: '' }),
+      ],
+      [],
+    );
+    expect(wrapper.find('a[title="Open WebUI for app"]').attributes('href')).toBe(`http://${window.location.hostname}:18475/`);
+    wrapper.unmount();
+  });
+
   it('shows a status dot in place of the icon when icons are off', async () => {
     saveSettings({ startCollapsed: false, showIcons: false });
     const { wrapper } = await mountWidget(containers, []);

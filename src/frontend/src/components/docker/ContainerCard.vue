@@ -383,7 +383,7 @@ import ChevronIcon from '@/components/common/ChevronIcon.vue';
 import ImageLink from '@/components/common/ImageLink.vue';
 import ContainerDetails from '@/components/docker/ContainerDetails.vue';
 import ContainerIcon from '@/components/docker/ContainerIcon.vue';
-import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
+import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, networkOwnerOf, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
 import { imageRegistryUrl } from '@/utils/imageRegistry';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import IconTrash from '@/components/icons/IconTrash.vue';
@@ -879,14 +879,18 @@ const status = computed(() => containerStatus(props.container, distinguishHealth
 const editUrl = computed(() => containerEditUrl(props.container));
 
 const tailscaleWebui = computed(() => resolveTailscaleWebuiUrl(props.container));
-const localWebui = computed(() => resolveLocalWebuiUrl(props.container, settingsStore.webuiUrlOptions));
-const resolvedWebui = computed(() => containerWebuiUrl(props.container, settingsStore.webuiUrlOptions));
+const webuiOptions = computed(() => ({
+  ...settingsStore.webuiUrlOptions,
+  networkOwner: networkOwnerOf(props.container, dockerStore.containers),
+}));
+const localWebui = computed(() => resolveLocalWebuiUrl(props.container, webuiOptions.value));
+const resolvedWebui = computed(() => containerWebuiUrl(props.container, webuiOptions.value));
 const isUsingTailscaleWebui = computed(
   () => settingsStore.useTailscaleWebui && !!tailscaleWebui.value && resolvedWebui.value === tailscaleWebui.value,
 );
 const webuiTitle = computed(() => (isUsingTailscaleWebui.value ? 'Open Tailscale WebUI' : 'Open WebUI'));
 const webuiDisabledTitle = computed(() =>
-  containerWebuiDisabledTitle(props.container, settingsStore.webuiUrlOptions),
+  containerWebuiDisabledTitle(props.container, webuiOptions.value),
 );
 
 // Same gate as the footer WebUI link, so the two can never disagree about
