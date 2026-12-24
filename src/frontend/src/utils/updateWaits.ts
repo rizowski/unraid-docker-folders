@@ -1,13 +1,14 @@
 import type { Container } from '@/stores/docker';
 import type { UpdateUnit } from '@/utils/updateUnits';
 
+/** The `<ref>` of a `container:<ref>` mode, or null for any other mode. */
+export function parentRef(mode?: string): string | null {
+  return mode?.startsWith('container:') ? mode.slice('container:'.length) : null;
+}
+
 /** The `container:<ref>` parents of a container: network, ipc and pid. */
 export function parentRefs(c: Container): string[] {
-  const refs: string[] = [];
-  for (const mode of [c.networkMode, c.ipcMode, c.pidMode]) {
-    if (mode?.startsWith('container:')) refs.push(mode.slice('container:'.length));
-  }
-  return refs;
+  return [c.networkMode, c.ipcMode, c.pidMode].flatMap((mode) => parentRef(mode) ?? []);
 }
 
 /**

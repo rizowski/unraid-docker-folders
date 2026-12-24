@@ -383,7 +383,8 @@ import ChevronIcon from '@/components/common/ChevronIcon.vue';
 import ImageLink from '@/components/common/ImageLink.vue';
 import ContainerDetails from '@/components/docker/ContainerDetails.vue';
 import ContainerIcon from '@/components/docker/ContainerIcon.vue';
-import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, networkOwnerOf, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
+import { useWebuiOptions } from '@/composables/useWebuiOptions';
+import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
 import { imageRegistryUrl } from '@/utils/imageRegistry';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import IconTrash from '@/components/icons/IconTrash.vue';
@@ -879,10 +880,7 @@ const status = computed(() => containerStatus(props.container, distinguishHealth
 const editUrl = computed(() => containerEditUrl(props.container));
 
 const tailscaleWebui = computed(() => resolveTailscaleWebuiUrl(props.container));
-const webuiOptions = computed(() => ({
-  ...settingsStore.webuiUrlOptions,
-  networkOwner: networkOwnerOf(props.container, dockerStore.containers),
-}));
+const webuiOptions = useWebuiOptions(() => props.container);
 const localWebui = computed(() => resolveLocalWebuiUrl(props.container, webuiOptions.value));
 const resolvedWebui = computed(() => containerWebuiUrl(props.container, webuiOptions.value));
 const isUsingTailscaleWebui = computed(

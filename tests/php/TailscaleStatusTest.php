@@ -639,19 +639,6 @@ final class TailscaleStatusTest extends TestCase
         // Peer loader is shared lazily across both containers (called once)
         $this->assertSame(1, $client->hostPeersCalls);
 
-        // A container attached by network id reports the network's name and driver
-        $networkId = '598ced5d99ed1f7be6b0d87d8314714e188171475bbf4d3221fc6c11136c9047';
-        $client->networksResponse = [['Name' => 'br0', 'Id' => $networkId, 'Driver' => 'macvlan']];
-        $named = $client->containersResponse;
-        foreach ([$networkId, substr($networkId, 0, 12)] as $mode) {
-            $client->containersResponse[1]['HostConfig']['NetworkMode'] = $mode;
-            $byId = $client->listContainers();
-            $this->assertSame('br0', $byId[1]['networkMode']);
-            $this->assertSame('macvlan', $byId[1]['networkDriver']);
-        }
-        $client->containersResponse = $named;
-        $client->hostPeersCalls = 1;
-
         // 3. Valid cache hits without invoking hostPeers again
         $client->tsCache = [
             'valid' => true,
@@ -663,6 +650,16 @@ final class TailscaleStatusTest extends TestCase
         $this->assertSame('cached.example.ts.net', $listedCached[0]['tailscale']['dnsName']);
         $this->assertNull($listedCached[1]['tailscale']);
         $this->assertSame(1, $client->hostPeersCalls);
+
+        // 4. A container attached by network id reports the network's name and driver
+        $networkId = '598ced5d99ed1f7be6b0d87d8314714e188171475bbf4d3221fc6c11136c9047';
+        $client->networksResponse = [['Name' => 'br0', 'Id' => $networkId, 'Driver' => 'macvlan']];
+        foreach ([$networkId, substr($networkId, 0, 12)] as $mode) {
+            $client->containersResponse[1]['HostConfig']['NetworkMode'] = $mode;
+            $byId = $client->listContainers();
+            $this->assertSame('br0', $byId[1]['networkMode']);
+            $this->assertSame('macvlan', $byId[1]['networkDriver']);
+        }
     }
 
     #[Test]

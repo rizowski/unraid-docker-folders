@@ -991,8 +991,7 @@ class DockerClient
     if (!is_array($response)) {
       return [];
     }
-    $byName = [];
-    $byId = [];
+    $map = [];
     foreach ($response as $network) {
       if (!is_array($network)) continue;
       $name = (string)($network['Name'] ?? '');
@@ -1000,14 +999,13 @@ class DockerClient
       $id = (string)($network['Id'] ?? '');
       if ($name === '' || $driver === '') continue;
       $entry = ['name' => $name, 'driver' => $driver];
-      $byName[$name] = $entry;
+      // A name wins over an id, as it does in Docker.
+      $map[$name] = $entry;
       if ($id !== '') {
-        $byId[$id] = $entry;
-        $byId[substr($id, 0, 12)] = $entry;
+        $map += [$id => $entry, substr($id, 0, 12) => $entry];
       }
     }
-    // A name wins over an id, as it does in Docker.
-    return $byName + $byId;
+    return $map;
   }
 
   /** @return array{valid: bool, map: array} */

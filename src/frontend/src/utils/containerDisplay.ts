@@ -4,6 +4,7 @@
  */
 
 import type { Container } from '@/stores/docker';
+import { parentRef } from '@/utils/updateWaits';
 
 /**
  * The generic Docker whale, shown when a container's template names no icon.
@@ -158,8 +159,9 @@ export interface WebuiUrlOptions {
 type NetworkSource = Pick<Container, 'ports'> &
   Partial<Pick<Container, 'networkMode' | 'networkDriver' | 'networkSettings'>>;
 
-type WebuiContainerInput = Pick<Container, 'webui' | 'ports'> &
-  Partial<Pick<Container, 'name' | 'labels' | 'tailscale' | 'networkMode' | 'networkDriver' | 'networkSettings'>>;
+type WebuiContainerInput = NetworkSource &
+  Pick<Container, 'webui'> &
+  Partial<Pick<Container, 'name' | 'labels' | 'tailscale'>>;
 
 function validateSafeHttpUrl(candidate: string): string | null {
   try {
@@ -211,10 +213,9 @@ function dedicatedL2ContainerIp(container: NetworkSource): string | null {
 export function networkOwnerOf(container: Container, all: Container[]): Container | null {
   const seen = new Set<string>();
   let current = container;
-  while (current.networkMode?.startsWith('container:')) {
+  for (let ref = parentRef(current.networkMode); ref !== null; ref = parentRef(current.networkMode)) {
     if (seen.has(current.id)) return null;
     seen.add(current.id);
-    const ref = current.networkMode.slice('container:'.length);
     const next = all.find((c) => c.id === ref || c.name === ref);
     if (!next) return null;
     current = next;

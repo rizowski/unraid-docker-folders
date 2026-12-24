@@ -215,26 +215,25 @@ export class ContainerListService {
      * HostConfig.NetworkMode can hold: name, id and 12-character id.
      */
     private async networkMap(): Promise<Map<string, { name: string; driver: string }>> {
-        const byName = new Map<string, { name: string; driver: string }>();
-        const byId = new Map<string, { name: string; driver: string }>();
-        if (!this.docker.listNetworks) return byName;
+        const map = new Map<string, { name: string; driver: string }>();
+        if (!this.docker.listNetworks) return map;
         try {
             for (const net of await this.docker.listNetworks()) {
                 const name = asString(net.Name);
                 const driver = asString(net.Driver);
                 const id = asString(net.Id);
                 if (!name || !driver) continue;
-                byName.set(name, { name, driver });
-                if (id) {
-                    byId.set(id, { name, driver });
-                    byId.set(id.slice(0, 12), { name, driver });
+                const entry = { name, driver };
+                // A name wins over an id, as it does in Docker.
+                map.set(name, entry);
+                for (const key of id ? [id, id.slice(0, 12)] : []) {
+                    if (!map.has(key)) map.set(key, entry);
                 }
             }
         } catch (error) {
             this.logger.warn(`Could not list Docker networks: ${String(error)}`);
         }
-        // A name wins over an id, as it does in Docker.
-        return new Map([...byId, ...byName]);
+        return map;
     }
 
     private async oomFor(raw: DockerListContainer[]): Promise<Map<string, OomAnswer>> {
