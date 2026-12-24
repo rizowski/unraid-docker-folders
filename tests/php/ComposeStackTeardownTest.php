@@ -28,7 +28,8 @@ D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/log"
 case "$1" in
   compose)
-    case "$*" in *" config --images") [ -f "$D/down_fails" ] && exit 1; [ -f "$D/profile_breaks" ] && case "$*" in *--profile*) exit 1 ;; esac; cat "$D/config_images" 2>/dev/null; exit 0 ;; esac
+    case "$*" in *" config --images") [ -f "$D/down_fails" ] && exit 1; cat "$D/config_images" 2>/dev/null; exit 0 ;; esac
+    [ -f "$D/profile_breaks" ] && case "$*" in *--profile*) echo "env file not found" >&2; exit 14 ;; esac
     if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; [ -f "$D/down_removes" ] && : > "$D/containers"; exit 1; fi
     [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
     exit 0 ;;
@@ -364,14 +365,15 @@ SH;
     }
 
     #[Test]
-    public function theProfileFlagIsDroppedWhenTheFileDoesNotLoadWithIt(): void
+    public function softDownRunsAgainWithoutTheProfileFlagWhenItFailsWithIt(): void
     {
         $this->flag('profile_breaks');
 
         $this->assertTrue($this->manager->teardownStack('shop', false)['success']);
         $down = array_values(array_filter($this->log(), fn ($l) => str_contains($l, ' down ')));
-        $this->assertCount(1, $down);
-        $this->assertStringNotContainsString('--profile', $down[0]);
+        $this->assertCount(2, $down);
+        $this->assertStringContainsString('--profile *', $down[0]);
+        $this->assertStringNotContainsString('--profile', $down[1]);
     }
 
     #[Test]

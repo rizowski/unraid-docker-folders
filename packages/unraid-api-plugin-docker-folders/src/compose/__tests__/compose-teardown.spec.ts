@@ -52,7 +52,8 @@ function fakeDocker() {
             calls.push({ args, options });
             switch (args[0]) {
                 case 'compose':
-                    if (args.at(-1) === '--images') return state.downFails || (state.profileBreaks && args.includes('--profile')) ? fail('broken file') : ok(state.configImages.join('\n'));
+                    if (args.at(-1) === '--images') return state.downFails ? fail('broken file') : ok(state.configImages.join('\n'));
+                    if (state.profileBreaks && args.includes('--profile')) return fail('env file not found');
                     if (state.downFails) {
                         if (state.downRemoves) state.containers = [];
                         return fail('container will not stop');
@@ -273,12 +274,15 @@ describe('teardownComposeStack', () => {
         expect(result.imagesKept).toEqual([{ image: 'Images the compose file names', reason: 'Could not read the compose file' }]);
     });
 
-    it('drops the profile flag when the file does not load with it', async () => {
+    it('soft: runs down again without the profile flag when it fails with it', async () => {
         fake.state.profileBreaks = true;
 
         expect((await teardownComposeStack(fake.runner, options(false))).success).toBe(true);
         const downs = fake.calls.filter((c) => c.args.includes('down'));
-        expect(downs.map((c) => c.args)).toEqual([['compose', ...COMPOSE_ARGS, 'down', '--remove-orphans']]);
+        expect(downs.map((c) => c.args)).toEqual([
+            ['compose', ...COMPOSE_ARGS, '--profile', '*', 'down', '--remove-orphans'],
+            ['compose', ...COMPOSE_ARGS, 'down', '--remove-orphans'],
+        ]);
     });
 
     it('treats a digest the image store lists as a tag as the stack\'s own', async () => {

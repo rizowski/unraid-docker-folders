@@ -858,10 +858,11 @@ class ComposeManager
    * `docker rm -f` on whatever still carries the project label.
    *
    * Both pass `--profile '*'`: without it, down leaves the containers of a
-   * service whose profile is not active. The flag is dropped when the file
-   * does not load with it, as when an inactive service's env_file is missing. A down that failed with no container
-   * left counts as done: the networks that carry the project label then go by
-   * id, and the output starts with a note, then the down's own text.
+   * service whose profile is not active. A soft down that fails with the flag
+   * runs again without it, because an inactive service (a missing env_file,
+   * say) can stop the file from loading. A down that failed with no container left counts as done: the networks that
+   * carry the project label then go by id, and the output starts with a note,
+   * then the down's own text.
    *
    * The images are removed here, not with `down --rmi all`, which untags an
    * image a container outside the stack uses when it has a second tag, and
@@ -910,18 +911,13 @@ class ComposeManager
       return $result;
     }
     $names = array_column($containers, 'name');
-    $config = $this->execCommand($cmd . " --profile '*' config --images");
-    if ($config['success']) {
-      $cmd .= " --profile '*'";
-    } elseif (!$containers) {
-      $config = $this->execCommand($cmd . ' config --images');
-    }
     // The compose file's image names count only on a retry, when no container
     // is left to ask: the file can name images the stack never ran (the record
     // keeps one file of a multi-file stack). Without a stored file, Compose
     // would search parent directories and read another project's.
     $fileRefs = [];
     if (!$containers && $stack['compose_file']) {
+      $config = $this->execCommand($cmd . ' config --images');
       if ($config['success']) {
         $fileRefs = self::splitLines($config['output']);
       } else {
@@ -930,7 +926,14 @@ class ComposeManager
     }
     $images = $this->stackImages($containers, $fileRefs);
 
-    $down = $this->execCommand($cmd . ' down' . ($force ? ' -t 0' : '') . ' --remove-orphans 2>&1', self::STACK_COMMAND_TIMEOUT);
+    $downArgs = ' down' . ($force ? ' -t 0' : '') . ' --remove-orphans 2>&1';
+    $down = $this->execCommand($cmd . " --profile '*'" . $downArgs, self::STACK_COMMAND_TIMEOUT);
+    // An inactive service can stop the file from loading with the flag, so a
+    // failed soft down runs again without it. Not after a timeout (exit -1),
+    // which would only wait as long again. Force does not need it to work.
+    if (!$force && !$down['success'] && ($down['exit_code'] ?? 0) !== -1 && $this->projectContainerIds($projectName)) {
+      $down = $this->execCommand($cmd . $downArgs, self::STACK_COMMAND_TIMEOUT);
+    }
     $downOutput = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
     $result['output'] = $downOutput;
 
@@ -1000,9 +1003,9 @@ class ComposeManager
     $refs = array_merge(array_column($containers, 'ref'), $fileRefs);
     $images = [];
     foreach (array_unique(array_filter($refs)) as $ref) {
-      $id = $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $ref]);
-      if ($id['success']) {
-        $id = trim($id['output']);
+      $found = $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $ref]);
+      if ($found['success']) {
+        $id = trim($found['output']);
         $images[$id] = ['label' => $ref, 'refs' => array_merge($images[$id]['refs'] ?? [], self::imageRefTags($ref))];
       }
     }

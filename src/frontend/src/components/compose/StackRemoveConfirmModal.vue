@@ -50,9 +50,8 @@ const hasContainers = containers.length > 0;
 const blocked = hasContainers && composeStore.composeActionsDisabled;
 // A removal that failed may have deleted the containers and not their images,
 // so a retry runs the teardown even with no container left.
-const lastAction = composeStore.stackActionStatus.get(props.project);
-const retry = lastAction?.teardown === true && lastAction.error !== undefined && !composeStore.composeActionsDisabled;
-const canTearDown = (hasContainers && !blocked) || retry;
+const retry = composeStore.stackActionStatus.get(props.project)?.teardown === true;
+const canTearDown = (hasContainers || retry) && !composeStore.composeActionsDisabled;
 
 const message = blocked
   ? `This stack still has ${count(containers.length, 'container')}, and Docker Folders cannot delete them now (${composeStore.composeDisabledReason ?? 'Compose management is unavailable'}). Delete the containers first.`

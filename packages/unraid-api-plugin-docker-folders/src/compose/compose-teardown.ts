@@ -124,27 +124,26 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     }
     const names = containers.map((c) => c.name);
 
-    // Without `--profile *`, down leaves the containers of a service whose
-    // profile is not active. The flag is dropped when the file does not load
-    // with it, as when an inactive service's env_file is missing.
-    let compose = ['compose', ...options.composeArgs, '--profile', '*'];
-    const readConfig = () => runner.exec([...compose, 'config', '--images'], { cwd, timeoutMs: 120_000 });
-    let config = await readConfig();
-    if (!config.success) {
-        compose = ['compose', ...options.composeArgs];
-        if (containers.length === 0) config = await readConfig();
-    }
     // The compose file's image names count only on a retry, when no container
     // is left to ask: the file can name images the stack never ran (the
     // record keeps one file of a multi-file stack).
     let fileRefs: string[] = [];
     if (containers.length === 0 && options.hasComposeFile) {
+        const config = await runner.exec(['compose', ...options.composeArgs, 'config', '--images'], { cwd, timeoutMs: 120_000 });
         if (config.success) fileRefs = lines(config.stdout);
         else result.imagesKept.push({ image: 'Images the compose file names', reason: 'Could not read the compose file' });
     }
     const images = await stackImages(docker, containers, fileRefs);
 
-    const down = await runner.exec([...compose, 'down', ...(force ? ['-t', '0'] : []), '--remove-orphans'], { cwd, timeoutMs });
+    const runDown = (profile: string[]) =>
+        runner.exec(['compose', ...options.composeArgs, ...profile, 'down', ...(force ? ['-t', '0'] : []), '--remove-orphans'], { cwd, timeoutMs });
+    // Without `--profile *`, down leaves the containers of a service whose
+    // profile is not active. Such a service can also stop the file from
+    // loading with the flag (a missing env_file, say), so a failed soft down
+    // runs again without it. Not after a timeout, which would only wait as
+    // long again. Force does not need it to work.
+    let down = await runDown(['--profile', '*']);
+    if (!force && !down.success && !down.timedOut && (await projectIds())?.length) down = await runDown([]);
     const downOutput = `${down.stdout}\n${down.stderr}`.trim();
     result.output = downOutput;
 

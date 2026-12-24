@@ -922,8 +922,9 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   `-p`/`-f`/`--env-file`/cwd and the normal stop timeout. `force` (only with
   `stop_containers`) runs `down -t 0`, then `docker rm -f` by the project label.
   Both pass `--profile '*'`, because down otherwise leaves the containers of an
-  inactive profile, unless the file does not load with it. Only containers left behind fail a teardown: a down that
-  failed with none left counts as done, and `output` starts with a note.
+  inactive profile. A soft down that fails with the flag runs again without it.
+  Only containers left behind fail a teardown: a down that failed with none left counts as done, and
+  `output` starts with a note.
   Networks that carry the project label go by id after a force run or a failed
   down. A network Docker refuses is kept and noted in `output`.
   Do not use `down --rmi all`: it untags an image a container outside the stack
