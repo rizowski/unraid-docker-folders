@@ -50,7 +50,7 @@ function withContainers(ownFiles = false, management = true) {
   useDockerStore().containers = [container('a', 'web', 'nginx:1', 'immich'), container('b', 'db', 'postgres:16', 'immich')];
 }
 
-const FORCE_BOX = { id: 'force', label: 'Force', hint: 'For containers that will not stop, or a broken compose file' };
+const FORCE_BOX = { id: 'force', label: 'Force', hint: 'Kills containers without waiting. Also works with a broken compose file.' };
 const FILES_BOX = { id: 'files', label: 'Delete the compose files too' };
 
 describe('StackRemoveConfirmModal without containers', () => {
@@ -85,6 +85,26 @@ describe('StackRemoveConfirmModal without containers', () => {
     const wrapper = mountFull();
     wrapper.findComponent(ConfirmModal).vm.$emit('confirm', false, false, { files: true });
     expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: true, stopContainers: false, force: false }]]);
+  });
+
+  it('offers the teardown again after a failed removal, for what it left behind', () => {
+    useComposeStore().stacks = [makeStack('immich')];
+    enableManagement();
+    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Docker stopped answering' });
+    const wrapper = mountFull();
+    const modal = wrapper.findComponent(ConfirmModal);
+    expect(modal.props().facts?.[0].lines).toEqual(['Images and networks the last try left behind', 'The folder and its schedules']);
+    expect(modal.props().checkboxes).toEqual([FORCE_BOX]);
+    modal.vm.$emit('confirm', false, false, { force: false });
+    expect(wrapper.emitted('confirm')).toEqual([[{ deleteFiles: false, stopContainers: true, force: false }]]);
+  });
+
+  it('offers no teardown after a failed removal while Compose management is off', () => {
+    useComposeStore().stacks = [makeStack('immich')];
+    enableManagement(false);
+    useComposeStore().stackActionStatus.set('immich', { kind: 'remove', error: 'Failed' });
+    expect(mountModal().checkboxes).toEqual([]);
+    expect(mountModal().confirmDisabled).toBe(false);
   });
 
   it('does not start a teardown when containers appear while the dialog is open', async () => {

@@ -53,10 +53,10 @@ class ComposeManager
    */
   const STACK_COMMAND_TIMEOUT = 600;
 
-  /** First line of a force teardown's output when `docker compose down` failed. The plugin port uses the same text. */
   const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 
-  const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, so force removal took the stack down directly.';
+  /** First line of a teardown's output when `docker compose down` failed but no container is left. The plugin port uses the same text. */
+  const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, but the stack\'s containers are gone.';
 
   // The answer of "docker compose version", or null before the first ask.
   // See isComposeAvailable().
@@ -847,41 +847,55 @@ class ComposeManager
   /**
    * Stop and delete a stack's containers and the images its services use, so
    * removeStack() can then drop the plugin's record. Volumes are never touched.
+   * Refused with code not_found, before Docker is asked anything, for a
+   * project the plugin has no record of.
    *
-   * Soft ($force false): `docker compose down --rmi all --remove-orphans` with
-   * the stack's usual -p/-f/--env-file/cwd and Compose's normal stop timeout.
-   * Any failure stops there and reports what is left. Then each image a
-   * stack container ran that is still on disk (an older build a pull
-   * untagged, say) gets a plain `docker rmi <id>`.
+   * Soft ($force false): `docker compose down --remove-orphans` with the
+   * stack's usual -p/-f/--env-file/cwd and Compose's normal stop timeout. It
+   * fails when containers are left, and reports them.
    *
    * Force: `docker compose down -t 0` (kill) as a best effort, then
-   * `docker rm -f` on whatever still carries the project label, then, for
-   * each image the stack's containers used, the stack's own tags come off it
-   * (`docker rmi <tag>`, an untag) when it carries another tag too, and is
-   * kept; an image with no other tag gets `docker rmi -f <id>`. An image that
-   * a container outside the stack still uses is kept, in either mode, and so
-   * is one with a tag the stack never used.
-   * Force also removes the networks that carry the project label, by id,
-   * which a failed down leaves behind; a network Docker refuses is kept and
-   * noted in the output. On a force success after a failed down, the output
-   * starts with a note saying so, then the down's own text.
+   * `docker rm -f` on whatever still carries the project label.
+   *
+   * Both pass `--profile '*'`: without it, down leaves the containers of a
+   * service whose profile is not active. A down that failed with no container
+   * left counts as done: the networks that carry the project label then go by
+   * id, and the output starts with a note, then the down's own text.
+   *
+   * The images are removed here, not with `down --rmi all`, which untags an
+   * image a container outside the stack uses when it has a second tag, and
+   * leaves the older build a pull untagged. See stackImages() for which images
+   * count, and removeStackImages() for which of them are kept.
    *
    * @param string $projectName
    * @param bool $force
-   * @return array success, error, output, containers_removed, containers_left,
-   *               images_removed, images_kept [{image, reason}]
+   * @return array success, error, code (not_found, or null), output,
+   *               containers_removed, containers_left, images_removed,
+   *               images_kept [{image, reason}]
    */
   public function teardownStack($projectName, $force)
   {
     $result = [
       'success' => false,
       'error' => null,
+      'code' => null,
       'output' => '',
       'containers_removed' => [],
       'containers_left' => [],
       'images_removed' => [],
       'images_kept' => [],
     ];
+
+    list($cmd, $stack) = $this->buildComposeCmd($projectName);
+    if (!$stack) {
+      $result['code'] = 'not_found';
+      $result['error'] = 'Stack not found';
+      return $result;
+    }
+    $cmd .= " --profile '*'";
+    if ($stack['working_dir'] && is_dir($stack['working_dir'])) {
+      $cmd = 'cd ' . escapeshellarg($stack['working_dir']) . ' && ' . $cmd;
+    }
 
     $ids = $this->projectContainerIds($projectName);
     if ($ids === null) {
@@ -890,31 +904,15 @@ class ComposeManager
     }
 
     // Names and images are read before anything is removed.
-    $names = [];
-    $images = []; // image id => ['label' => display name, 'refs' => the stack's names for it, as tags]
-    if ($ids) {
-      $inspect = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}'], $ids));
-      if (!$inspect['success']) {
-        $result['error'] = 'Cannot read the stack\'s containers: ' . trim($inspect['output']);
-        return $result;
-      }
-      foreach (self::splitLines($inspect['output']) as $line) {
-        $parts = explode('|', $line, 3);
-        if (count($parts) !== 3) {
-          continue;
-        }
-        $names[] = ltrim($parts[0], '/');
-        $images[$parts[1]]['label'] = $parts[2] !== '' ? $parts[2] : $parts[1];
-        $images[$parts[1]]['refs'][] = self::normalizeImageRef($parts[2]);
-      }
+    $containers = $this->inspectContainers($ids);
+    if (!is_array($containers)) {
+      $result['error'] = 'Cannot read the stack\'s containers: ' . $containers;
+      return $result;
     }
+    $names = array_column($containers, 'name');
+    $images = $this->stackImages($cmd, $containers);
 
-    list($cmd, $stack) = $this->buildComposeCmd($projectName);
-    if ($stack && $stack['working_dir'] && is_dir($stack['working_dir'])) {
-      $cmd = 'cd ' . escapeshellarg($stack['working_dir']) . ' && ' . $cmd;
-    }
-    $cmd .= $force ? ' down -t 0 --remove-orphans 2>&1' : ' down --rmi all --remove-orphans 2>&1';
-    $down = $this->execCommand($cmd, self::STACK_COMMAND_TIMEOUT);
+    $down = $this->execCommand($cmd . ' down' . ($force ? ' -t 0' : '') . ' --remove-orphans 2>&1', self::STACK_COMMAND_TIMEOUT);
     $downOutput = trim((string) ($down['output'] ?? '') . "\n" . (string) ($down['error'] ?? ''));
     $result['output'] = $downOutput;
 
@@ -925,12 +923,12 @@ class ComposeManager
       $left = $this->projectContainerIds($projectName);
     }
 
-    if (!$force && !$down['success']) {
-      $result['error'] = 'docker compose down failed: ' . ($result['output'] !== '' ? $result['output'] : 'no output');
-    } elseif ($left === null) {
+    if ($left === null) {
       $result['error'] = 'Cannot check which containers are left. Is Docker running?';
     } elseif ($left) {
-      $result['error'] = 'Some containers could not be removed.';
+      $result['error'] = !$force && !$down['success']
+        ? 'docker compose down failed: ' . ($result['output'] !== '' ? $result['output'] : 'no output')
+        : 'Some containers could not be removed.';
     }
 
     // A container counts as removed only when Docker confirmed what is left,
@@ -938,11 +936,9 @@ class ComposeManager
     $leftNames = [];
     $confirmed = $left !== null;
     if ($left) {
-      $read = $this->dockerRun(array_merge(['inspect', '--format', '{{.Name}}'], $left));
-      $confirmed = $read['success'];
-      $leftNames = $read['success'] ? array_map(function ($n) {
-        return ltrim($n, '/');
-      }, self::splitLines($read['output'])) : $left;
+      $read = $this->inspectContainers($left);
+      $confirmed = is_array($read);
+      $leftNames = $confirmed ? array_column($read, 'name') : $left;
     }
     if ($result['error'] !== null && $leftNames) {
       $result['error'] .= ' Containers left: ' . implode(', ', $leftNames) . '.';
@@ -955,57 +951,121 @@ class ComposeManager
       return $result;
     }
 
-    if ($force) {
-      // A failed down leads with its own error, which reads as the result of
-      // a run that went on to succeed, so it is labelled as a note.
-      if (!$down['success']) {
-        $result['output'] = trim(self::TEARDOWN_DOWN_FAILED_NOTE . "\ndocker compose down said:\n"
-          . ($downOutput !== '' ? '' : "no output\n") . $result['output']);
-      }
+    // A failed down leads with its own error, which reads as the result of a
+    // run that went on to succeed, so it is labelled as a note.
+    if (!$down['success']) {
+      $result['output'] = trim(self::TEARDOWN_DOWN_FAILED_NOTE . "\ndocker compose down said:\n"
+        . ($downOutput !== '' ? '' : "no output\n") . $result['output']);
+    }
+    if ($force || !$down['success']) {
       $result['output'] = trim($result['output'] . "\n" . implode("\n", $this->removeProjectNetworks($projectName)));
     }
+
+    list($result['images_removed'], $result['images_kept']) = $this->removeStackImages($images, $force);
+    $result['success'] = true;
+    return $result;
+  }
+
+  /**
+   * The images a teardown may remove: each one a stack container runs, and
+   * each one a name in the stack points at now. The two differ after a pull
+   * that was not applied: the containers run the older build, which lost its
+   * tag to the new one. Names come from the containers and, best effort, from
+   * the compose file, so a retry still finds the images of containers an
+   * earlier try removed.
+   *
+   * @param string $cmd The stack's compose command, without a subcommand
+   * @param array $containers inspectContainers() of the stack
+   * @return array image id => ['label' => display name, 'refs' => the stack's names for it, as tags]
+   */
+  private function stackImages($cmd, array $containers)
+  {
+    $refs = array_column($containers, 'ref');
+    $config = $this->execCommand($cmd . ' config --images');
+    if ($config['success']) {
+      $refs = array_merge($refs, self::splitLines($config['output']));
+    }
+
+    $images = [];
+    foreach (array_unique(array_filter($refs)) as $ref) {
+      $id = $this->dockerRun(['image', 'inspect', '--format', '{{.Id}}', $ref]);
+      if ($id['success']) {
+        $images[trim($id['output'])]['label'] = $ref;
+        $images[trim($id['output'])]['refs'][] = self::normalizeImageRef($ref);
+      }
+    }
+    foreach ($containers as $container) {
+      if (!isset($images[$container['image']])) {
+        $images[$container['image']] = [
+          'label' => $container['ref'] !== '' ? $container['ref'] . ' (older build)' : $container['image'],
+          'refs' => [],
+        ];
+      }
+    }
+    return $images;
+  }
+
+  /**
+   * Remove a stack's images once its containers are gone. Kept: an image a
+   * container outside the stack runs, or names (that container needs the tag
+   * for its next recreate), and one with a tag the stack never used, which
+   * only loses the stack's own tags. An image goes by id with `-f` only on
+   * force. Otherwise its tags come off one by one, which deletes it with the
+   * last, and an untagged one goes by a plain `docker rmi <id>`.
+   *
+   * @param array $images stackImages()
+   * @param bool $force
+   * @return array [string[] removed, [{image, reason}] kept]
+   */
+  private function removeStackImages(array $images, $force)
+  {
+    $removed = [];
+    $kept = [];
+    // The stack's containers are gone, so every one listed is outside it.
+    $ids = $images ? $this->containerIds() : [];
+    $outside = $ids === null ? null : $this->inspectContainers($ids);
 
     foreach ($images as $id => $image) {
       $label = $image['label'];
       $tags = $this->imageTags($id);
       if ($tags === null) {
-        $result['images_removed'][] = $label;
+        $removed[] = $label;
         continue;
       }
-      $users = $this->containersUsingImage($id);
-      if ($users === null) {
-        // Fail closed: an image whose users are unknown is never force-removed.
-        $result['images_kept'][] = ['image' => $label, 'reason' => 'Could not check which containers use it'];
+      if (!is_array($outside)) {
+        // Fail closed: an image whose users are unknown is never removed.
+        $kept[] = ['image' => $label, 'reason' => 'Could not check which containers use it'];
         continue;
+      }
+      $own = array_values(array_intersect($tags, $image['refs']));
+      $users = [];
+      foreach ($outside as $container) {
+        if ($container['image'] === $id || in_array(self::normalizeImageRef($container['ref']), $own, true)) {
+          $users[] = $container['name'];
+        }
       }
       if ($users) {
-        $result['images_kept'][] = ['image' => $label, 'reason' => 'Used by ' . implode(', ', $users)];
+        $kept[] = ['image' => $label, 'reason' => 'Used by ' . implode(', ', $users)];
         continue;
       }
-      // An image is removed by id only once no tag is left on it: `rmi -f
-      // <id>` would delete a tag the stack never used too. Soft mode's down
-      // already took the stack's tags off; force untags them here.
-      $own = $force ? array_values(array_intersect($tags, $image['refs'])) : [];
+      // `rmi -f <id>` would delete a tag the stack never used too, so it runs
+      // only when no such tag is left.
       $others = array_values(array_diff($tags, $own));
-      if ($others) {
-        $untag = $own ? $this->dockerRun(array_merge(['rmi'], $own)) : null;
-        $reason = 'Other tags remain: ' . implode(', ', $others);
-        if ($untag && !$untag['success']) {
-          $reason = trim($untag['output']) ?: 'Docker refused to untag it';
-        }
-        $result['images_kept'][] = ['image' => $label, 'reason' => $reason];
+      if ($others && !$own) {
+        $kept[] = ['image' => $label, 'reason' => 'Other tags remain: ' . implode(', ', $others)];
         continue;
       }
-      $rmi = $this->dockerRun($force ? ['rmi', '-f', $id] : ['rmi', $id]);
-      if ($rmi['success']) {
-        $result['images_removed'][] = $label;
+      $byId = $force ? ['-f', $id] : [$id];
+      $rmi = $this->dockerRun(array_merge(['rmi'], $others || ($own && !$force) ? $own : $byId));
+      if (!$rmi['success']) {
+        $kept[] = ['image' => $label, 'reason' => trim($rmi['output']) !== '' ? trim($rmi['output']) : 'Docker refused to remove it'];
+      } elseif ($others) {
+        $kept[] = ['image' => $label, 'reason' => 'Other tags remain: ' . implode(', ', $others)];
       } else {
-        $result['images_kept'][] = ['image' => $label, 'reason' => trim($rmi['output']) !== '' ? trim($rmi['output']) : 'Docker refused to remove it'];
+        $removed[] = $label;
       }
     }
-
-    $result['success'] = true;
-    return $result;
+    return [$removed, $kept];
   }
 
   /**
@@ -1042,18 +1102,37 @@ class ComposeManager
   /** Ids of every container, running or not, that carries the project label. Null when Docker does not answer. */
   private function projectContainerIds($projectName)
   {
-    $r = $this->dockerRun(['ps', '-a', '-q', '--filter', 'label=' . self::COMPOSE_PROJECT_LABEL . '=' . $projectName]);
-    if (!$r['success']) {
-      return null;
-    }
-    return self::splitLines($r['output']);
+    return $this->containerIds(['--filter', 'label=' . self::COMPOSE_PROJECT_LABEL . '=' . $projectName]);
   }
 
-  /** Names of the containers (any state) created from an image. Null when Docker does not answer. */
-  private function containersUsingImage($imageId)
+  /** Full ids of every container, running or not. Null when Docker does not answer. */
+  private function containerIds(array $filter = [])
   {
-    $r = $this->dockerRun(['ps', '-a', '--filter', 'ancestor=' . $imageId, '--format', '{{.Names}}']);
+    $r = $this->dockerRun(array_merge(['ps', '-a', '-q', '--no-trunc'], $filter));
     return $r['success'] ? self::splitLines($r['output']) : null;
+  }
+
+  /**
+   * Name, image id and image name (`ref`, as the container was created with)
+   * of each container.
+   *
+   * @return array|string [{name, image, ref}], or Docker's error text
+   */
+  private function inspectContainers(array $ids)
+  {
+    if (!$ids) {
+      return [];
+    }
+    $r = $this->dockerRun(array_merge(['inspect', '--type', 'container', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}'], $ids));
+    if (!$r['success']) {
+      return trim($r['output']) !== '' ? trim($r['output']) : 'no output';
+    }
+    $containers = [];
+    foreach (self::splitLines($r['output']) as $line) {
+      list($name, $image, $ref) = array_pad(explode('|', $line, 3), 3, '');
+      $containers[] = ['name' => ltrim($name, '/'), 'image' => $image, 'ref' => $ref];
+    }
+    return $containers;
   }
 
   /** An image's tags, as `docker image inspect` lists them. Null when it is not on disk. */

@@ -22,43 +22,33 @@ final class ComposeStackTeardownTest extends TestCase
 
     private const FAKE_DOCKER = <<<'SH'
 #!/bin/sh
-# State lives in $FAKE_DOCKER_DIR. containers: "id name imageId imageName" per line.
-# networks: "id project" per line. tags: "imageId tag" per line.
+# State lives in $FAKE_DOCKER_DIR. containers (the stack's) and outside: "id name imageId imageName"
+# per line. networks: "id project" per line. tags: "imageId tag" per line.
 D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/log"
 case "$1" in
   compose)
-    if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; exit 1; fi
-    # --rmi all: untag each tag the stack's containers name; an image goes once
-    # no tag is left. An image a pull untagged keeps (compose removes the newer one).
-    case "$*" in
-      *--rmi*) refs=$(awk '{print $4}' "$D/containers"); : > "$D/images.new"
-        for i in $(cat "$D/images"); do
-          if [ -f "$D/consumers_$i" ]; then echo "$i" >> "$D/images.new"; continue; fi
-          for r in $refs; do awk -v i="$i" -v r="$r" '!($1==i && $2==r)' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"; done
-          { [ -f "$D/untagged_$i" ] || grep -q "^$i " "$D/tags"; } && echo "$i" >> "$D/images.new"
-        done; mv "$D/images.new" "$D/images" ;;
-    esac
+    case "$*" in *" config --images") [ -f "$D/down_fails" ] && exit 1; cat "$D/config_images" 2>/dev/null; exit 0 ;; esac
+    if [ -f "$D/down_fails" ]; then echo "container will not stop" >&2; [ -f "$D/down_removes" ] && : > "$D/containers"; exit 1; fi
     [ -f "$D/stuck" ] || { : > "$D/containers"; awk '$2!="shop"' "$D/networks" > "$D/networks.new"; mv "$D/networks.new" "$D/networks"; }
     exit 0 ;;
   ps)
-    case "$*" in
-      *ancestor=*) [ -f "$D/ancestor_fails" ] && { echo "daemon not answering" >&2; exit 1; }; id=$(echo "$*" | sed 's/.*ancestor=\([^ ]*\).*/\1/'); cat "$D/consumers_$id" 2>/dev/null; exit 0 ;;
-    esac
-    awk '{print $1}' "$D/containers"; exit 0 ;;
+    awk '{print $1}' "$D/containers"
+    case "$*" in *--filter*) exit 0 ;; esac
+    [ -f "$D/ps_all_fails" ] && { echo "daemon not answering" >&2; exit 1; }
+    awk '{print $1}' "$D/outside" 2>/dev/null; exit 0 ;;
   inspect)
-    [ -f "$D/inspect_fails" ] && case "$3" in *'|'*) ;; *) echo "daemon not answering" >&2; exit 1 ;; esac
-    fmt="$3"; shift 3
-    for id in "$@"; do
-      case "$fmt" in
-        *'|'*) awk -v id="$id" '$1==id {print "/" $2 "|" $3 "|" $4}' "$D/containers" ;;
-        *) awk -v id="$id" '$1==id {print "/" $2}' "$D/containers" ;;
-      esac
-    done; exit 0 ;;
+    [ -f "$D/inspect_fails" ] && grep -q ' down ' "$D/log" && { echo "daemon not answering" >&2; exit 1; }
+    shift 5
+    for id in "$@"; do cat "$D/containers" "$D/outside" 2>/dev/null | awk -v id="$id" '$1==id {print "/" $2 "|" $3 "|" $4}'; done; exit 0 ;;
   rm)
     if [ -f "$D/rm_fails" ]; then echo "cannot remove" >&2; exit 1; fi
     : > "$D/containers"; exit 0 ;;
   image)
+    if [ "$4" = "{{.Id}}" ]; then
+      ref=$(echo "$5" | sed 's#^docker.io/library/##'); case "$ref" in *:*) ;; *) ref="$ref:latest" ;; esac
+      id=$(awk -v t="$ref" '$2==t {print $1; exit}' "$D/tags"); [ -n "$id" ] || exit 1; echo "$id"; exit 0
+    fi
     grep -qx "$5" "$D/images" || exit 1
     awk -v id="$5" 'BEGIN {printf "["} $1==id {printf "%s\"%s\"", (n++ ? "," : ""), $2} END {print "]"}' "$D/tags"; exit 0 ;;
   network)
@@ -79,7 +69,10 @@ case "$1" in
         grep -vx "$a" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"
         awk -v i="$a" '$1!=i' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"
       else
+        id=$(awk -v t="$a" '$2==t {print $1; exit}' "$D/tags")
         awk -v t="$a" '$2!=t' "$D/tags" > "$D/tags.new"; mv "$D/tags.new" "$D/tags"
+        # The last tag takes the image with it.
+        grep -q "^$id " "$D/tags" || { grep -vx "$id" "$D/images" > "$D/images.new"; mv "$D/images.new" "$D/images"; }
       fi
     done; exit 0 ;;
 esac
@@ -155,33 +148,39 @@ SH;
         return array_values(array_filter(explode("\n", (string) file_get_contents($this->root . '/log'))));
     }
 
+    /** The `rm` and `rmi` commands that ran, in order. @return string[] */
+    private function removals(): array
+    {
+        return array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rm')));
+    }
+
     private function flag(string $name, string $content = '1'): void
     {
         file_put_contents($this->root . '/' . $name, $content);
     }
 
     #[Test]
-    public function softTeardownRunsComposeDownWithRmiAllAndTheStacksUsualArguments(): void
+    public function softTeardownRunsComposeDownWithTheStacksUsualArguments(): void
     {
         $result = $this->manager->teardownStack('shop', false);
 
         $this->assertTrue($result['success']);
-        $down = array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'compose')));
+        $down = array_values(array_filter($this->log(), fn ($l) => str_contains($l, ' down ')));
         $this->assertCount(1, $down);
         $wd = $this->root . '/stack';
-        $this->assertSame("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env down --rmi all --remove-orphans", $down[0]);
+        $this->assertSame("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env --profile * down --remove-orphans", $down[0]);
         $this->assertStringNotContainsString(' -v', $down[0]);
         $this->assertStringNotContainsString(' -t ', $down[0]);
         $this->assertSame(['shop-web-1', 'shop-db-1'], $result['containers_removed']);
         $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
         $this->assertSame([], $result['images_kept']);
-        $this->assertFalse(in_array(true, array_map(fn ($l) => str_starts_with($l, 'rm') || str_starts_with($l, 'rmi'), $this->log()), true));
+        $this->assertSame(['rmi nginx:1', 'rmi postgres:16'], $this->removals());
     }
 
     #[Test]
     public function softTeardownKeepsAnImageAnotherContainerUses(): void
     {
-        $this->flag('consumers_sha-db', "other-db\n");
+        $this->flag('outside', "o1 other-db sha-db postgres:16\n");
 
         $result = $this->manager->teardownStack('shop', false);
 
@@ -190,44 +189,139 @@ SH;
         $this->assertSame([['image' => 'postgres:16', 'reason' => 'Used by other-db']], $result['images_kept']);
     }
 
-    #[Test]
-    public function softTeardownRemovesByIdAnImageComposeLeftBecauseAPullUntaggedIt(): void
+    /** A pull that was not applied: the tag moved to a newer image, the container still runs the old one. */
+    private function pullWithoutApply(): void
     {
-        $this->flag('untagged_sha-web'); // compose down --rmi all removes the tag's newer image, not this one
+        $this->flag('images', "sha-web\nsha-web-new\nsha-db\n");
+        $this->flag('tags', "sha-web-new nginx:1\nsha-db postgres:16\n");
+    }
+
+    #[Test]
+    public function softTeardownRemovesBothTheOldAndThePulledImage(): void
+    {
+        $this->pullWithoutApply();
 
         $result = $this->manager->teardownStack('shop', false);
 
         $this->assertTrue($result['success']);
-        $this->assertContains('rmi sha-web', $this->log());
-        $this->assertNotContains('rmi -f sha-web', $this->log());
-        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
-        $this->assertSame([], $result['images_kept']);
+        $this->assertSame(['rmi nginx:1', 'rmi postgres:16', 'rmi sha-web'], $this->removals());
+        $this->assertSame(['nginx:1', 'postgres:16', 'nginx:1 (older build)'], $result['images_removed']);
+        $this->assertSame('', file_get_contents($this->root . '/images'));
+    }
+
+    #[Test]
+    public function forceTeardownRemovesBothTheOldAndThePulledImage(): void
+    {
+        $this->pullWithoutApply();
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertSame(['nginx:1', 'postgres:16', 'nginx:1 (older build)'], $result['images_removed']);
+        $this->assertSame('', file_get_contents($this->root . '/images'));
+    }
+
+    #[Test]
+    public function aPulledImageStaysWhenAContainerOutsideTheStackNeedsItsName(): void
+    {
+        // The outside container still runs the old build too, and needs the tag to apply its update.
+        $this->pullWithoutApply();
+        $this->flag('outside', "o1 other-web sha-web nginx:1\n");
+
+        $result = $this->manager->teardownStack('shop', true);
+
+        $this->assertSame(['rm' => [], 'kept' => ['nginx:1', 'nginx:1 (older build)']], [
+            'rm' => array_values(array_filter($this->removals(), fn ($l) => str_contains($l, 'web') || str_contains($l, 'nginx'))),
+            'kept' => array_column($result['images_kept'], 'image'),
+        ]);
     }
 
     #[Test]
     public function softTeardownReportsAnImageDockerWouldNotRemoveWithoutForce(): void
     {
-        $this->flag('untagged_sha-web');
-        $this->flag('rmi_fails_sha-web');
+        $this->flag('rmi_fails_nginx:1');
 
         $result = $this->manager->teardownStack('shop', false);
 
         $this->assertTrue($result['success']);
-        $this->assertSame('nginx:1', $result['images_kept'][0]['image']);
-        $this->assertStringContainsString('image in use', $result['images_kept'][0]['reason']);
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'conflict: image in use']], $result['images_kept']);
     }
 
     #[Test]
-    public function softTeardownKeepsAnImageThatStillHasAnotherTag(): void
+    public function softTeardownOnlyTakesTheStacksTagOffAnImageThatHasAnother(): void
     {
         $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
 
         $result = $this->manager->teardownStack('shop', false);
 
         $this->assertTrue($result['success']);
-        $this->assertSame([], array_values(array_filter($this->log(), fn ($l) => str_starts_with($l, 'rmi'))));
+        $this->assertSame(['rmi nginx:1', 'rmi postgres:16'], $this->removals());
         $this->assertSame([['image' => 'nginx:1', 'reason' => 'Other tags remain: nginx:latest']], $result['images_kept']);
         $this->assertSame("sha-web nginx:latest\n", file_get_contents($this->root . '/tags'));
+    }
+
+    #[Test]
+    public function softTeardownRemovesAnImageWhoseOnlyTagsAreTheStacks(): void
+    {
+        $this->flag('containers', "c1 shop-web-1 sha-web nginx\nc2 shop-db-1 sha-web docker.io/library/nginx:1\n");
+        $this->flag('tags', "sha-web nginx:latest\nsha-web nginx:1\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertSame(['rmi nginx:latest nginx:1'], $this->removals());
+        $this->assertSame([], $result['images_kept']);
+        $this->assertSame("sha-db\n", file_get_contents($this->root . '/images'));
+    }
+
+    #[Test]
+    public function softTeardownKeepsTheTagsOfAnImageAnOutsideContainerUses(): void
+    {
+        $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
+        $this->flag('outside', "o1 other-web sha-web nginx:1\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertSame([['image' => 'nginx:1', 'reason' => 'Used by other-web']], $result['images_kept']);
+        $this->assertStringContainsString("sha-web nginx:1\n", (string) file_get_contents($this->root . '/tags'));
+    }
+
+    #[Test]
+    public function aStackThePluginDoesNotKnowIsRefusedBeforeDockerIsTouched(): void
+    {
+        foreach ([false, true] as $force) {
+            $result = $this->manager->teardownStack('stranger', $force);
+
+            $this->assertFalse($result['success']);
+            $this->assertSame('not_found', $result['code']);
+        }
+        $this->assertSame([], $this->log());
+    }
+
+    #[Test]
+    public function aSoftDownThatFailedAfterItRemovedTheContainersStillCleansUp(): void
+    {
+        $this->flag('down_fails');
+        $this->flag('down_removes');
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(['shop-web-1', 'shop-db-1'], $result['containers_removed']);
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
+        $this->assertSame("net-other other\n", file_get_contents($this->root . '/networks'));
+        $this->assertStringStartsWith('Note: docker compose down failed', $result['output']);
+    }
+
+    #[Test]
+    public function aRetryWithNoContainersLeftRemovesTheImagesTheComposeFileNames(): void
+    {
+        $this->flag('containers', '');
+        $this->flag('config_images', "nginx:1\npostgres:16\n");
+
+        $result = $this->manager->teardownStack('shop', false);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([], $result['containers_removed']);
+        $this->assertSame(['nginx:1', 'postgres:16'], $result['images_removed']);
     }
 
     #[Test]
@@ -270,9 +364,9 @@ SH;
         $this->assertTrue($result['success']);
         $wd = $this->root . '/stack';
         $log = $this->log();
-        $this->assertContains("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env down -t 0 --remove-orphans", $log);
+        $this->assertContains("compose -p shop -f $wd/docker-compose.yml --env-file $wd/.env --profile * down -t 0 --remove-orphans", $log);
         $idx = fn (string $prefix) => array_values(array_filter(array_keys($log), fn ($i) => str_starts_with($log[$i], $prefix)));
-        $down = $idx('compose')[0];
+        $down = array_key_first(array_filter($log, fn ($l) => str_contains($l, ' down ')));
         $rm = $idx('rm -f')[0];
         $rmiFirst = $idx('rmi -f')[0];
         $this->assertLessThan($rm, $down);
@@ -351,7 +445,7 @@ SH;
         $result = $this->manager->teardownStack('shop', true);
 
         $this->assertTrue($result['success']);
-        $this->assertStringStartsWith('Note: docker compose down failed, so force removal took the stack down directly.', $result['output']);
+        $this->assertStringStartsWith("Note: docker compose down failed, but the stack's containers are gone.", $result['output']);
         $this->assertStringContainsString("docker compose down said:\ncontainer will not stop", $result['output']);
     }
 
@@ -423,7 +517,7 @@ SH;
     #[Test]
     public function forceTeardownKeepsAnImageARunningContainerOutsideTheStackUses(): void
     {
-        $this->flag('consumers_sha-web', "other-web\n");
+        $this->flag('outside', "o1 other-web sha-web nginx:latest\n");
         $this->flag('tags', "sha-web nginx:1\nsha-web nginx:latest\nsha-db postgres:16\n");
 
         $result = $this->manager->teardownStack('shop', true);
@@ -437,7 +531,7 @@ SH;
     #[Test]
     public function forceTeardownKeepsAnImageWhenItCannotCheckWhoUsesIt(): void
     {
-        $this->flag('ancestor_fails');
+        $this->flag('ps_all_fails');
 
         $result = $this->manager->teardownStack('shop', true);
 

@@ -914,22 +914,27 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   stack. Answers `{schedules_removed, folder, files_removed, directory_removed,
   files_note, teardown}`. It refuses with 409 while the stack's containers exist, unless
   `stop_containers` takes them down first. That option is gated on
-  `management_enabled` like Stack Down, and only runs when containers exist. Soft
-  (`stop_containers` alone) runs `docker compose down --rmi all --remove-orphans`
-  with the stack's usual `-p`/`-f`/`--env-file`/cwd and the normal stop timeout.
-  `force` (only with `stop_containers`) runs `down -t 0`, `docker rm -f` by the
-  project label, then, for each image the stack's containers used, `docker rmi -f
-  <id>` when the stack's tags are its only tags, or else `docker rmi <tag>` on the
-  stack's own tags only (an untag), keeping the image and its other tags, then
-  `docker network rm` by id for each network that carries the project label
-  (a failed down leaves them). A network Docker refuses is kept and noted in
-  `output`, not a failure. When down failed, a successful force run's `output`
-  starts with a note saying so instead of with the down's error.
-  Soft then runs a plain `docker rmi <id>` on any image the containers ran that is
-  still on disk with no tag left (a pull may have untagged it, so compose's by-tag
-  removal missed it). In both modes an image that still has another tag is kept,
-  with the reason `Other tags remain: <tags>`. Volumes are always kept. An image a container outside the stack uses is
-  kept in both modes, and so is one whose users cannot be checked. Each removed
+  `management_enabled` like Stack Down. It also runs when no containers exist,
+  if management is on, so a retry cleans up the images and networks of a try that
+  failed after it removed the containers. A project with no record gets the 404
+  before Docker is touched. Soft (`stop_containers` alone) runs
+  `docker compose down --remove-orphans` with the stack's usual
+  `-p`/`-f`/`--env-file`/cwd and the normal stop timeout. `force` (only with
+  `stop_containers`) runs `down -t 0`, then `docker rm -f` by the project label.
+  Both pass `--profile '*'`, because down otherwise leaves the containers of an
+  inactive profile. Only containers left behind fail a teardown: a down that
+  failed with none left counts as done, and `output` starts with a note.
+  Networks that carry the project label go by id after a force run or a failed
+  down. A network Docker refuses is kept and noted in `output`.
+  Do not use `down --rmi all`: it untags an image a container outside the stack
+  uses when that image has a second tag, and it leaves the older build a pull
+  untagged. The teardown removes images itself, the same way in both modes: the
+  ones the containers ran, and the ones the stack's image names (from the
+  containers and `docker compose config --images`) point at now. An image that a
+  container outside the stack runs or names is kept, and so is one whose users
+  cannot be checked. An image with a tag the stack never used loses only the
+  stack's own tags, with the reason `Other tags remain: <tags>`. Only force uses
+  `docker rmi -f <id>`. Volumes are always kept. Each removed
   container then gets a container Remove's cleanup: out of every folder, its
   schedules switched off, even when the teardown failed part way. A container
   counts as removed only when Docker confirmed, by name, which are left. If the teardown fails, the answer is 409 with the reason and what

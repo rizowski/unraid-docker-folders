@@ -263,11 +263,18 @@ function handlePost($composeManager)
           break;
         }
       }
-      if ($hasContainers) {
-        if (!$composeManager->getStatus()['management_enabled']) {
-          errorResponse('Compose management is disabled', 403);
-        }
+      // Without containers there can still be images and networks, left by a
+      // try that failed after it removed the containers. That cleanup needs
+      // management too, but its lack does not block dropping the record.
+      $managed = $composeManager->getStatus()['management_enabled'];
+      if ($hasContainers && !$managed) {
+        errorResponse('Compose management is disabled', 403);
+      }
+      if ($managed) {
         $teardown = $composeManager->teardownStack($project, requestFlag($data['force'] ?? false));
+        if ($teardown['code'] === 'not_found') {
+          errorResponse($teardown['error'], 404);
+        }
         // The same cleanup a container Remove does: drop the removed
         // containers from any folder, and switch their schedules off. A
         // failed teardown may still have removed some, so this runs first.

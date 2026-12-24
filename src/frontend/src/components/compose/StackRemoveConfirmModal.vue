@@ -48,7 +48,11 @@ const hasContainers = containers.length > 0;
 // The teardown is gated on Compose management, like Stack Down. Without it a
 // stack that has containers cannot be removed at all.
 const blocked = hasContainers && composeStore.composeActionsDisabled;
-const canTearDown = hasContainers && !blocked;
+// A removal that failed may have deleted the containers and not their images,
+// so a retry runs the teardown even with no container left.
+const lastAction = composeStore.stackActionStatus.get(props.project);
+const retry = lastAction?.kind === 'remove' && lastAction.error !== undefined && !composeStore.composeActionsDisabled;
+const canTearDown = (hasContainers && !blocked) || retry;
 
 const message = blocked
   ? `This stack still has ${count(containers.length, 'container')}, and Docker Folders cannot delete them now (${composeStore.composeDisabledReason ?? 'Compose management is unavailable'}). Delete the containers first.`
@@ -61,7 +65,7 @@ const checkboxes: ConfirmCheckbox[] = blocked
   : [
       ...(ownFiles ? [{ id: 'files', label: 'Delete the compose files too' }] : []),
       ...(canTearDown
-        ? [{ id: 'force', label: 'Force', hint: 'For containers that will not stop, or a broken compose file' }]
+        ? [{ id: 'force', label: 'Force', hint: 'Kills containers without waiting. Also works with a broken compose file.' }]
         : []),
     ];
 
@@ -79,7 +83,8 @@ function stackImages(): { own: string[]; shared: string[] } {
 
 function deletedLines(): string[] {
   const lines: string[] = [];
-  if (canTearDown) {
+  if (canTearDown && !hasContainers) lines.push('Images and networks the last try left behind');
+  if (canTearDown && hasContainers) {
     lines.push(`${count(containers.length, 'container')}: ${containers.map((c) => c.name).sort(naturalNameCompare).join(', ')}`);
     const { own } = stackImages();
     if (own.length) lines.push(count(own.length, 'image'));

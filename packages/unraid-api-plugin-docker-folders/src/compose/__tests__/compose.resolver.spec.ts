@@ -47,6 +47,7 @@ function fakeComposeService(overrides: Partial<Record<keyof ComposeService, unkn
 
     const base = {
         getStatus: vi.fn(async () => status),
+        hasStack: vi.fn(() => true),
         stackUp: vi.fn(async () => ({ success: true, output: '', error: null, exitCode: 0 })),
         stackDown: vi.fn(async () => ({ success: true, output: '', error: null, exitCode: 0 })),
         stackStop: vi.fn(async () => ({ success: true, output: '', error: null, exitCode: 0 })),
@@ -202,7 +203,24 @@ describe('ComposeResolver remove with stopContainers', () => {
         expect(compose.teardownStack).not.toHaveBeenCalled();
     });
 
-    it('skips the teardown, and the gate, when the stack has no containers', async () => {
+    it('answers 404 for a stack the plugin does not know, and touches nothing', async () => {
+        const compose = fakeComposeService({ hasStack: vi.fn(() => false), teardownStack: vi.fn(async () => teardown) });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList(owned), fakeFolders());
+
+        await expect(resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true, force: true })).rejects.toBeInstanceOf(NotFoundException);
+        expect(compose.teardownStack).not.toHaveBeenCalled();
+    });
+
+    it('runs the teardown on a retry with no containers left, for the images and networks', async () => {
+        const compose = fakeComposeService({ teardownStack: vi.fn(async () => teardown), removeStack: vi.fn(() => removed) });
+        const resolver = new ComposeResolver(compose, fakeEventBus(), testPaths, fakeContainerList([]), fakeFolders());
+
+        await resolver.removeDockerFoldersComposeStack({ project: 'shop', stopContainers: true });
+
+        expect(compose.teardownStack).toHaveBeenCalledWith('shop', false);
+    });
+
+    it('skips the teardown, and the gate, when management is off and the stack has no containers', async () => {
         const compose = fakeComposeService({
             getStatus: vi.fn(async () => ({ managementEnabled: false })),
             teardownStack: vi.fn(async () => teardown),

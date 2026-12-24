@@ -362,9 +362,16 @@ export class ComposeResolver {
 
         let containers = await this.listLabelled();
         let teardown: DockerFoldersComposeTeardown | null = null;
-        // Only this option touches containers, so only it is gated, like Stack Down.
-        if (input.stopContainers === true && containers.some((c) => c.labels[COMPOSE_PROJECT_LABEL] === input.project)) {
-            await this.requireManagementEnabled();
+        // Only this option touches containers, so only it is gated, like Stack
+        // Down. Without containers there can still be images and networks,
+        // left by a try that failed after it removed the containers. That
+        // cleanup needs management too, but its lack does not block dropping
+        // the record.
+        const hasContainers = containers.some((c) => c.labels[COMPOSE_PROJECT_LABEL] === input.project);
+        if (input.stopContainers === true && hasContainers) await this.requireManagementEnabled();
+        const teardownAllowed = input.stopContainers === true && (hasContainers || (await this.compose.getStatus()).managementEnabled);
+        if (teardownAllowed) {
+            if (!this.compose.hasStack(input.project)) throw new NotFoundException('Stack not found');
             const ran = await this.compose.teardownStack(input.project, input.force === true);
             // The same cleanup a container Remove does: drop the removed
             // containers from any folder, and switch their schedules off. A

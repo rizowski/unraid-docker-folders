@@ -531,10 +531,15 @@ export class ComposeService {
         return removeComposeStack(this.db, projectName, deleteFiles, containers, this.paths.stacksDir);
     }
 
+    /** Whether the plugin has a record of the stack. */
+    hasStack(projectName: string): boolean {
+        return this.stackArgs(projectName).stack !== undefined;
+    }
+
     /**
      * `ComposeManager::teardownStack`: stop and delete the stack's containers
      * and images (volumes are kept). `force` kills and removes by label, and
-     * force-removes the images.
+     * force-removes the images. The caller checks `hasStack` first.
      */
     teardownStack(projectName: string, force: boolean): Promise<TeardownResult> {
         const { args, stack } = this.stackArgs(projectName);

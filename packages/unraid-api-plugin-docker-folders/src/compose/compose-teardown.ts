@@ -7,8 +7,8 @@ import type { ComposeRunner } from './compose-runner.js';
  * Volumes are never touched. No shell runs: every command is an argv array.
  */
 
-/** First line of a force teardown's output when `docker compose down` failed. Same text as the PHP side. */
-export const TEARDOWN_DOWN_FAILED_NOTE = 'Note: docker compose down failed, so force removal took the stack down directly.';
+/** First line of a teardown's output when `docker compose down` failed but no container is left. Same text as the PHP side. */
+export const TEARDOWN_DOWN_FAILED_NOTE = "Note: docker compose down failed, but the stack's containers are gone.";
 
 export interface TeardownImageKept {
     image: string;
@@ -59,8 +59,23 @@ interface DockerOut {
     output: string;
 }
 
+type Docker = (args: string[]) => Promise<DockerOut>;
+
+/** What `inspectContainers` reads: `ref` is the image name the container was created with. */
+interface ContainerImage {
+    name: string;
+    image: string;
+    ref: string;
+}
+
+/** An image's display name, and the stack's names for it, as tags. */
+interface StackImage {
+    label: string;
+    refs: string[];
+}
+
 export async function teardownComposeStack(runner: ComposeRunner, options: TeardownOptions): Promise<TeardownResult> {
-    const { projectName, composeArgs, cwd, force, timeoutMs } = options;
+    const { projectName, cwd, force, timeoutMs } = options;
     const result: TeardownResult = {
         success: false,
         error: null,
@@ -71,15 +86,14 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         imagesKept: [],
     };
 
-    const docker = async (args: string[]): Promise<DockerOut> => {
+    // Without `--profile *`, down leaves the containers of a service whose profile is not active.
+    const compose = ['compose', ...options.composeArgs, '--profile', '*'];
+    const docker: Docker = async (args) => {
         const run = await runner.exec(args, { timeoutMs: 120_000 });
         if (run.timedOut) return { success: false, output: 'docker timed out after 120 seconds' };
         return { success: run.success, output: run.success ? run.stdout : `${run.stderr}\n${run.stdout}`.trim() };
     };
-    const projectIds = async (): Promise<string[] | null> => {
-        const listed = await docker(['ps', '-a', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
-        return listed.success ? lines(listed.output) : null;
-    };
+    const projectIds = () => containerIds(docker, ['--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
 
     const ids = await projectIds();
     if (ids === null) {
@@ -88,30 +102,16 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     }
 
     // Names and images are read before anything is removed.
-    const names: string[] = [];
-    // image id -> display name and the stack's names for it, as tags
-    const images = new Map<string, { label: string; refs: string[] }>();
-    if (ids.length > 0) {
-        const inspect = await docker(['inspect', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}', ...ids]);
-        if (!inspect.success) {
-            result.error = `Cannot read the stack's containers: ${inspect.output}`;
-            return result;
-        }
-        for (const line of lines(inspect.output)) {
-            const parts = line.split('|');
-            if (parts.length < 3) continue;
-            const [name, imageId, ...rest] = parts;
-            const imageName = rest.join('|');
-            names.push(name.replace(/^\//, ''));
-            const image = images.get(imageId) ?? { label: imageId, refs: [] };
-            image.label = imageName !== '' ? imageName : imageId;
-            image.refs.push(normalizeImageRef(imageName));
-            images.set(imageId, image);
-        }
+    const containers = await inspectContainers(docker, ids);
+    if (typeof containers === 'string') {
+        result.error = `Cannot read the stack's containers: ${containers}`;
+        return result;
     }
+    const names = containers.map((c) => c.name);
+    const config = await runner.exec([...compose, 'config', '--images'], { cwd, timeoutMs: 120_000 });
+    const images = await stackImages(docker, containers, config.success ? lines(config.stdout) : []);
 
-    const downArgs = force ? ['down', '-t', '0', '--remove-orphans'] : ['down', '--rmi', 'all', '--remove-orphans'];
-    const down = await runner.exec(['compose', ...composeArgs, ...downArgs], { cwd, timeoutMs });
+    const down = await runner.exec([...compose, 'down', ...(force ? ['-t', '0'] : []), '--remove-orphans'], { cwd, timeoutMs });
     const downOutput = `${down.stdout}\n${down.stderr}`.trim();
     result.output = downOutput;
 
@@ -122,12 +122,13 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
         left = await projectIds();
     }
 
-    if (!force && !down.success) {
-        result.error = `docker compose down failed: ${result.output !== '' ? result.output : 'no output'}`;
-    } else if (left === null) {
+    if (left === null) {
         result.error = 'Cannot check which containers are left. Is Docker running?';
     } else if (left.length > 0) {
-        result.error = 'Some containers could not be removed.';
+        result.error =
+            !force && !down.success
+                ? `docker compose down failed: ${result.output !== '' ? result.output : 'no output'}`
+                : 'Some containers could not be removed.';
     }
 
     // A container counts as removed only when Docker confirmed what is left,
@@ -135,9 +136,9 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     let leftNames: string[] = [];
     let confirmed = left !== null;
     if (left !== null && left.length > 0) {
-        const read = await docker(['inspect', '--format', '{{.Name}}', ...left]);
-        confirmed = read.success;
-        leftNames = read.success ? lines(read.output).map((name) => name.replace(/^\//, '')) : left;
+        const read = await inspectContainers(docker, left);
+        confirmed = typeof read !== 'string';
+        leftNames = typeof read === 'string' ? left : read.map((c) => c.name);
     }
     if (result.error !== null && leftNames.length > 0) {
         result.error += ` Containers left: ${leftNames.join(', ')}.`;
@@ -148,52 +149,96 @@ export async function teardownComposeStack(runner: ComposeRunner, options: Teard
     // A failed run leaves the images alone: the containers may still need them.
     if (result.error !== null) return result;
 
-    if (force) {
-        // A failed down leads with its own error, which reads as the result of
-        // a run that went on to succeed, so it is labelled as a note.
-        if (!down.success) {
-            result.output = `${TEARDOWN_DOWN_FAILED_NOTE}\ndocker compose down said:\n${downOutput !== '' ? '' : 'no output\n'}${result.output}`.trim();
-        }
+    // A failed down leads with its own error, which reads as the result of a
+    // run that went on to succeed, so it is labelled as a note.
+    if (!down.success) {
+        result.output = `${TEARDOWN_DOWN_FAILED_NOTE}\ndocker compose down said:\n${downOutput !== '' ? '' : 'no output\n'}${result.output}`.trim();
+    }
+    if (force || !down.success) {
         const networkNotes = await removeProjectNetworks(docker, projectName);
         result.output = `${result.output}\n${networkNotes.join('\n')}`.trim();
     }
 
+    await removeStackImages(docker, images, force, result);
+    result.success = true;
+    return result;
+}
+
+/** Full ids of the containers, running or not, that match the filter. Null when Docker does not answer. */
+async function containerIds(docker: Docker, filter: string[] = []): Promise<string[] | null> {
+    const listed = await docker(['ps', '-a', '-q', '--no-trunc', ...filter]);
+    return listed.success ? lines(listed.output) : null;
+}
+
+/** Each container's name and image, or Docker's error text. */
+async function inspectContainers(docker: Docker, ids: string[]): Promise<ContainerImage[] | string> {
+    if (ids.length === 0) return [];
+    const read = await docker(['inspect', '--type', 'container', '--format', '{{.Name}}|{{.Image}}|{{.Config.Image}}', ...ids]);
+    if (!read.success) return read.output !== '' ? read.output : 'no output';
+    return lines(read.output).map((line) => {
+        const [name, image = '', ...ref] = line.split('|');
+        return { name: name.replace(/^\//, ''), image, ref: ref.join('|') };
+    });
+}
+
+/**
+ * The images a teardown may remove, by id: each one a stack container runs,
+ * and each one a name in the stack points at now. See `ComposeManager::stackImages`.
+ */
+async function stackImages(docker: Docker, containers: ContainerImage[], configRefs: string[]): Promise<Map<string, StackImage>> {
+    const images = new Map<string, StackImage>();
+    for (const ref of new Set([...containers.map((c) => c.ref), ...configRefs])) {
+        if (ref === '') continue;
+        const found = await docker(['image', 'inspect', '--format', '{{.Id}}', ref]);
+        if (!found.success) continue;
+        const id = found.output.trim();
+        images.set(id, { label: ref, refs: [...(images.get(id)?.refs ?? []), normalizeImageRef(ref)] });
+    }
+    for (const { image, ref } of containers) {
+        if (!images.has(image)) images.set(image, { label: ref !== '' ? `${ref} (older build)` : image, refs: [] });
+    }
+    return images;
+}
+
+/** Remove a stack's images once its containers are gone. See `ComposeManager::removeStackImages` for what is kept. */
+async function removeStackImages(docker: Docker, images: Map<string, StackImage>, force: boolean, result: TeardownResult): Promise<void> {
+    // The stack's containers are gone, so every one listed is outside it.
+    const ids = images.size > 0 ? await containerIds(docker) : [];
+    const outside = ids === null ? null : await inspectContainers(docker, ids);
+
     for (const [id, { label, refs }] of images) {
+        const keep = (reason: string) => result.imagesKept.push({ image: label, reason });
         const present = await docker(['image', 'inspect', '--format', '{{json .RepoTags}}', id]);
         if (!present.success) {
             result.imagesRemoved.push(label);
             continue;
         }
+        if (outside === null || typeof outside === 'string') {
+            // Fail closed: an image whose users are unknown is never removed.
+            keep('Could not check which containers use it');
+            continue;
+        }
         const tags = parseTags(present.output);
-        const users = await docker(['ps', '-a', '--filter', `ancestor=${id}`, '--format', '{{.Names}}']);
-        if (!users.success) {
-            // Fail closed: an image whose users are unknown is never force-removed.
-            result.imagesKept.push({ image: label, reason: 'Could not check which containers use it' });
+        const own = tags.filter((tag) => refs.includes(tag));
+        const users = outside.filter((c) => c.image === id || own.includes(normalizeImageRef(c.ref)));
+        if (users.length > 0) {
+            keep(`Used by ${users.map((c) => c.name).join(', ')}`);
             continue;
         }
-        const usedBy = lines(users.output);
-        if (usedBy.length > 0) {
-            result.imagesKept.push({ image: label, reason: `Used by ${usedBy.join(', ')}` });
-            continue;
-        }
-        // An image is removed by id only once no tag is left on it: `rmi -f
-        // <id>` would delete a tag the stack never used too. Soft mode's down
-        // already took the stack's tags off; force untags them here.
-        const own = force ? tags.filter((tag) => refs.includes(tag)) : [];
+        // `rmi -f <id>` would delete a tag the stack never used too, so it
+        // runs only when no such tag is left.
         const others = tags.filter((tag) => !own.includes(tag));
-        if (others.length > 0) {
-            const untag = own.length > 0 ? await docker(['rmi', ...own]) : null;
-            const reason = untag && !untag.success ? untag.output.trim() || 'Docker refused to untag it' : `Other tags remain: ${others.join(', ')}`;
-            result.imagesKept.push({ image: label, reason });
+        const othersRemain = `Other tags remain: ${others.join(', ')}`;
+        if (others.length > 0 && own.length === 0) {
+            keep(othersRemain);
             continue;
         }
-        const rmi = await docker(force ? ['rmi', '-f', id] : ['rmi', id]);
-        if (rmi.success) result.imagesRemoved.push(label);
-        else result.imagesKept.push({ image: label, reason: rmi.output !== '' ? rmi.output : 'Docker refused to remove it' });
+        const byId = force ? ['-f', id] : [id];
+        const rmi = await docker(['rmi', ...(others.length > 0 || (own.length > 0 && !force) ? own : byId)]);
+        if (!rmi.success) keep(rmi.output !== '' ? rmi.output : 'Docker refused to remove it');
+        else if (others.length > 0) keep(othersRemain);
+        else result.imagesRemoved.push(label);
     }
-
-    result.success = true;
-    return result;
 }
 
 /** An image's tags from `{{json .RepoTags}}`, which prints `null` or `[]` for none. */
@@ -214,7 +259,7 @@ function parseTags(output: string): string[] {
  * refuses, such as one a container outside the stack joined, is kept.
  * Returns one note per network that was kept.
  */
-async function removeProjectNetworks(docker: (args: string[]) => Promise<DockerOut>, projectName: string): Promise<string[]> {
+async function removeProjectNetworks(docker: Docker, projectName: string): Promise<string[]> {
     const listed = await docker(['network', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT_LABEL}=${projectName}`]);
     if (!listed.success) return [`Could not list the stack's networks: ${listed.output.trim()}`];
     const notes: string[] = [];
