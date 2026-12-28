@@ -1,4 +1,4 @@
-import type { ContainerPort, HostPortBinding } from '@/stores/docker';
+import { isWildcardIp, type Container, type ContainerPort } from '@/stores/docker';
 
 export interface PortMapping {
   containerPort: number;
@@ -7,15 +7,13 @@ export interface PortMapping {
   hostPort: number | null;
   /** Host addresses the port is bound on, IPv4 first. Empty when unpublished. */
   hostIps: string[];
+  /** Docker reports the port as bound now, not only as configured. */
+  live: boolean;
 }
 
-interface PortSource {
-  ports?: ContainerPort[];
-  hostPorts?: HostPortBinding[];
-}
+type PortSource = Partial<Pick<Container, 'ports' | 'hostPorts'>>;
 
 const ANY_IPV4 = '0.0.0.0';
-const ANY_IPV6 = '::';
 
 /**
  * Every port of a container, one entry per mapping.
@@ -24,19 +22,20 @@ const ANY_IPV6 = '::';
  * once for `::`. Those two are one mapping, so they share an entry. Bindings on
  * specific addresses stay apart.
  *
- * The live list says where a port is really bound. A stopped container has no
- * live bindings, so its configured ones (`hostPorts`) are used instead.
+ * The live list says where a port is really bound. A port with no live binding,
+ * as on a stopped container, uses its configured ones (`hostPorts`), and `live`
+ * is false.
  */
 export function portMappings({ ports = [], hostPorts = [] }: PortSource): PortMapping[] {
   const mappings = new Map<string, PortMapping>();
 
-  const add = (containerPort: number, type: string, hostPort: number | null, hostIp: string) => {
+  const add = (containerPort: number, type: string, hostPort: number | null, hostIp: string, live = false) => {
     const ip = hostIp || ANY_IPV4;
-    const scope = ip === ANY_IPV4 || ip === ANY_IPV6 ? 'any' : ip;
+    const scope = isWildcardIp(ip) ? 'any' : ip;
     const key = `${containerPort}/${type}/${hostPort ?? ''}/${hostPort === null ? '' : scope}`;
     let mapping = mappings.get(key);
     if (!mapping) {
-      mapping = { containerPort, type, hostPort, hostIps: [] };
+      mapping = { containerPort, type, hostPort, hostIps: [], live };
       mappings.set(key, mapping);
     }
     if (hostPort === null || mapping.hostIps.includes(ip)) return;
@@ -50,7 +49,7 @@ export function portMappings({ ports = [], hostPorts = [] }: PortSource): PortMa
 
   for (const p of ports) {
     if (p.PublicPort) {
-      add(p.PrivatePort, p.Type, p.PublicPort, p.IP);
+      add(p.PrivatePort, p.Type, p.PublicPort, p.IP, true);
       continue;
     }
     if (live.has(portKey(p.PrivatePort, p.Type))) continue;

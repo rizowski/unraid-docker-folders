@@ -471,4 +471,18 @@ describe('ContainerDetails ports', () => {
     const stopped = makeContainer({ state: 'exited', ports: [{ IP: '', PrivatePort: 80, Type: 'tcp' }], hostPorts: [] });
     expect(portRows({ container: stopped, isRunning: false })).toEqual(['80/tcp']);
   });
+
+  it('marks a configured port that Docker did not publish', () => {
+    const dark = makeContainer({ ports: [{ IP: '', PrivatePort: 80, Type: 'tcp' }], hostPorts: [{ hostIp: '', hostPort: 8080, containerPort: 80, type: 'tcp' }] });
+    expect(portRows({ container: dark })).toEqual(['80/tcp -> 0.0.0.0:8080 not published']);
+  });
+
+  it('keeps the label on a paused container', () => {
+    expect(portRows({ container: { ...container, state: 'paused' }, isRunning: false })).toContain('9443/tcp not published');
+  });
+
+  it('leaves the label off a container with its own IP', () => {
+    const own = makeContainer({ networkDriver: 'ipvlan', ports: [{ IP: '', PrivatePort: 80, Type: 'tcp' }], hostPorts: [] });
+    expect(portRows({ container: own })).toEqual(['80/tcp']);
+  });
 });

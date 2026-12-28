@@ -30,7 +30,12 @@ describe('portMappings', () => {
   });
 
   it('marks an exposed port with no binding as unpublished', () => {
-    expect(portMappings({ ports: [port('', 8000)] })).toEqual([{ containerPort: 8000, type: 'tcp', hostPort: null, hostIps: [] }]);
+    expect(portMappings({ ports: [port('', 8000)] })).toEqual([{ containerPort: 8000, type: 'tcp', hostPort: null, hostIps: [], live: false }]);
+  });
+
+  it('tells a live binding from one that is only configured', () => {
+    const source = { ports: [port('0.0.0.0', 80, 80), port('', 81)], hostPorts: [bind('', 80, 80), bind('', 8181, 81)] };
+    expect(portMappings(source).map((m) => [m.hostPort, m.live])).toEqual([[80, true], [8181, false]]);
   });
 
   it('uses the configured bindings of a stopped container', () => {

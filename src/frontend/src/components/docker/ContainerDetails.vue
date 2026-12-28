@@ -458,12 +458,18 @@ interface PortRow {
   conflictWith: string[] | null;
 }
 
+// Only a container that is up has live bindings, so only then does a missing
+// one mean the port is not published. On macvlan and ipvlan the container's
+// ports are open on its own IP, and publishing does not apply.
+const bindingsAreLive = computed(() => {
+  const { state, networkDriver } = props.container;
+  return (props.isRunning || state === 'paused') && networkDriver !== 'macvlan' && networkDriver !== 'ipvlan';
+});
+
 const displayPorts = computed<PortRow[]>(() =>
   portMappings(props.container).map((m) => ({
     text: formatPortMapping(m),
-    // Docker picks a random host port at start, so a stopped container can
-    // list a published port with no host port yet.
-    unpublished: m.hostPort === null && props.isRunning,
+    unpublished: !m.live && bindingsAreLive.value,
     conflictWith: conflictByHostPort.value.get(`${m.hostPort}/${m.type}`) ?? null,
   })),
 );
