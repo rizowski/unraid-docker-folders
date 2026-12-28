@@ -34,6 +34,9 @@ export interface HostPortBinding {
   type: string; // 'tcp' | 'udp'
 }
 
+/** An unspecified or all-interfaces binding, which overlaps every other host IP. */
+export const isWildcardIp = (ip: string) => ip === '' || ip === '0.0.0.0' || ip === '::';
+
 /**
  * The host ports a container holds right now.
  *
@@ -222,10 +225,6 @@ export const useDockerStore = defineStore('docker', () => {
     for (const c of containers.value) map.set(c.name, c);
     return map;
   });
-
-  // Treat unspecified / all-interfaces bindings as a wildcard that overlaps
-  // any other host IP on the same port/protocol.
-  const isWildcardIp = (ip: string) => ip === '' || ip === '0.0.0.0' || ip === '::';
 
   // Host port -> name of a container that binds it, over *every* container.
   // Deliberately wider than the `occupied` set inside portConflicts below,
