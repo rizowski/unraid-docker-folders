@@ -443,3 +443,32 @@ describe('ContainerDetails volumes', () => {
     expect(rows(wrapper)[0].text()).toContain('tmpfs -> /tmp');
   });
 });
+
+describe('ContainerDetails ports', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const published = [80, 443, 8080, 9090];
+  const container = makeContainer({
+    ports: [
+      ...published.flatMap((p) => ['0.0.0.0', '::'].map((IP) => ({ IP, PrivatePort: p, PublicPort: p, Type: 'tcp' }))),
+      { IP: '', PrivatePort: 9443, Type: 'tcp' },
+    ],
+    hostPorts: published.map((p) => ({ hostIp: '', hostPort: p, containerPort: p, type: 'tcp' })),
+  });
+  const portRows = (props: Record<string, unknown>) =>
+    mountDetails(props).findAll('p').map((p) => p.text()).filter((t) => /^\d+\/tcp/.test(t));
+
+  it('shows every port once, with its addresses', () => {
+    expect(portRows({ container })).toEqual([
+      ...published.map((p) => `${p}/tcp -> 0.0.0.0:${p}, [::]:${p}`),
+      '9443/tcp not published',
+    ]);
+  });
+
+  it('does not call a port of a stopped container unpublished', () => {
+    const stopped = makeContainer({ state: 'exited', ports: [{ IP: '', PrivatePort: 80, Type: 'tcp' }], hostPorts: [] });
+    expect(portRows({ container: stopped, isRunning: false })).toEqual(['80/tcp']);
+  });
+});

@@ -385,6 +385,7 @@ import ContainerDetails from '@/components/docker/ContainerDetails.vue';
 import ContainerIcon from '@/components/docker/ContainerIcon.vue';
 import { useWebuiOptions } from '@/composables/useWebuiOptions';
 import { containerStatus, containerEditUrl, containerWebuiDisabledTitle, containerWebuiUrl, FALLBACK_CONTAINER_ICON, isRunningContainer, openContainerTerminal, resolveLocalWebuiUrl, resolveTailscaleWebuiUrl } from '@/utils/containerDisplay';
+import { compactHostPorts } from '@/utils/portDisplay';
 import { imageRegistryUrl } from '@/utils/imageRegistry';
 import { memoryPercentView } from '@/utils/memoryPercent';
 import IconTrash from '@/components/icons/IconTrash.vue';
@@ -1122,14 +1123,6 @@ async function handleMenuAction(action: string) {
 
 const imageLink = computed(() => imageRegistryUrl(props.container.image));
 
-const compactPorts = computed(() => {
-  const ports = props.container.ports;
-  if (!ports?.length) return '';
-  return ports
-    .filter((p) => p.PublicPort)
-    .slice(0, 3)
-    .map((p) => String(p.PublicPort))
-    .join(', ');
-});
+const compactPorts = computed(() => compactHostPorts(props.container.ports));
 
 </script>

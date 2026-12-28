@@ -88,7 +88,13 @@ const containers = [
     created: Date.now() / 1000 - 432000,
     ports: [
       { IP: '0.0.0.0', PrivatePort: 80, PublicPort: 80, Type: 'tcp' },
+      { IP: '::', PrivatePort: 80, PublicPort: 80, Type: 'tcp' },
       { IP: '0.0.0.0', PrivatePort: 443, PublicPort: 443, Type: 'tcp' },
+      { IP: '::', PrivatePort: 443, PublicPort: 443, Type: 'tcp' },
+      { IP: '0.0.0.0', PrivatePort: 81, PublicPort: 8181, Type: 'tcp' },
+      { IP: '::', PrivatePort: 81, PublicPort: 8181, Type: 'tcp' },
+      { IP: '0.0.0.0', PrivatePort: 443, PublicPort: 443, Type: 'udp' },
+      { IP: '', PrivatePort: 2019, Type: 'tcp' },
     ],
     hostPorts: [
       { hostIp: '0.0.0.0', hostPort: 80, containerPort: 80, type: 'tcp' },

@@ -46,8 +46,8 @@
         <template v-if="displayPorts.length">
           <span class="text-text-secondary shrink-0">Ports</span>
           <div class="font-mono space-y-0.5 min-w-0">
-            <p v-for="(port, i) in displayPorts" :key="i" class="truncate" :class="port.conflictWith ? 'text-error' : 'text-text'">
-              {{ port.text }}<span v-if="port.conflictWith"> — conflicts with {{ port.conflictWith.join(', ') }}</span>
+            <p v-for="(port, i) in displayPorts" :key="i" class="break-words" :class="port.conflictWith ? 'text-error' : 'text-text'">
+              {{ port.text }}<span v-if="port.unpublished" class="text-text-secondary"> not published</span><span v-if="port.conflictWith"> — conflicts with {{ port.conflictWith.join(', ') }}</span>
             </p>
           </div>
         </template>
@@ -261,11 +261,12 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { useDockerStore, type Container, type HostPortBinding } from '@/stores/docker';
+import { useDockerStore, type Container } from '@/stores/docker';
 import type { ContainerStats } from '@/stores/stats';
 import { useScheduleStore } from '@/stores/schedules';
 import type { Schedule } from '@/types/schedule';
 import { formatBytes, formatUptime, formatTimeUntil, scheduleStatusClass } from '@/utils/format';
+import { formatPortMapping, portMappings } from '@/utils/portDisplay';
 import { memoryDetailText, memoryPercentView } from '@/utils/memoryPercent';
 import { useSettingsStore } from '@/stores/settings';
 import StatsBar from '@/components/common/StatsBar.vue';
@@ -453,54 +454,19 @@ const conflictByHostPort = computed(() => {
 
 interface PortRow {
   text: string;
+  unpublished: boolean;
   conflictWith: string[] | null;
 }
 
-const displayPorts = computed<PortRow[]>(() => {
-  const ports = props.container.ports ?? [];
-  const hostPorts = props.container.hostPorts ?? [];
-  const conflicts = conflictByHostPort.value;
-
-  // Index configured host bindings by container port + protocol so we can
-  // attach a host binding (and its conflict state) to each exposed port —
-  // stopped containers don't carry PublicPort in their runtime ports.
-  const bindingsByContainerPort = new Map<string, HostPortBinding[]>();
-  for (const b of hostPorts) {
-    const key = `${b.containerPort}/${b.type}`;
-    const list = bindingsByContainerPort.get(key);
-    if (list) list.push(b);
-    else bindingsByContainerPort.set(key, [b]);
-  }
-
-  const row = (text: string, hostPort: number, type: string): PortRow => ({
-    text,
-    conflictWith: conflicts.get(`${hostPort}/${type}`) ?? null,
-  });
-
-  const rows: PortRow[] = [];
-
-  if (ports.length) {
-    for (const p of ports) {
-      const bindings = bindingsByContainerPort.get(`${p.PrivatePort}/${p.Type}`);
-      if (bindings?.length) {
-        for (const b of bindings) {
-          rows.push(row(`${p.PrivatePort}/${p.Type} -> ${b.hostIp || '0.0.0.0'}:${b.hostPort}`, b.hostPort, b.type));
-        }
-      } else if (p.PublicPort) {
-        rows.push(row(`${p.PrivatePort}/${p.Type} -> ${p.IP || '0.0.0.0'}:${p.PublicPort}`, p.PublicPort, p.Type));
-      } else {
-        rows.push({ text: `${p.PrivatePort}/${p.Type}`, conflictWith: null });
-      }
-    }
-  } else {
-    // No runtime ports (some stopped containers) — show configured bindings.
-    for (const b of hostPorts) {
-      rows.push(row(`${b.containerPort}/${b.type} -> ${b.hostIp || '0.0.0.0'}:${b.hostPort}`, b.hostPort, b.type));
-    }
-  }
-
-  return rows.slice(0, 3);
-});
+const displayPorts = computed<PortRow[]>(() =>
+  portMappings(props.container).map((m) => ({
+    text: formatPortMapping(m),
+    // Docker picks a random host port at start, so a stopped container can
+    // list a published port with no host port yet.
+    unpublished: m.hostPort === null && props.isRunning,
+    conflictWith: conflictByHostPort.value.get(`${m.hostPort}/${m.type}`) ?? null,
+  })),
+);
 
 const displayMounts = computed(() => {
   const mounts = props.container.mounts;
