@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.29-dev1
+### Improved
+- Settings page sections now have outlines and title bars, making them easier to tell apart. (#78)
+
 ## 2026.12.24-dev1
 ### Fixed
 - Web UI links now open the correct address for containers on shared or dedicated networks. (#73, #75)
