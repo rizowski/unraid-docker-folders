@@ -274,8 +274,9 @@ first. Read that global inside the function, never at file scope: `Folders.page`
 sets it before the script tag and the dashboard tile sets it after.
 
 **If you add a `<script src>` or `<link href>` to a page file, stamp it.**
-Nothing enforces this. `DockerFolders.page` and `DockerFoldersInject.page` need
-no stamps today because they load no external files.
+Nothing enforces this. `DockerFolders.page` stamps `quickActionsSetting.js`.
+`DockerFoldersInject.page` needs no stamp today because it loads no external
+files.
 
 ### Build System Details
 

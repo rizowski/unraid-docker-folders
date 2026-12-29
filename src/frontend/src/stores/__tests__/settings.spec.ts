@@ -506,9 +506,58 @@ describe('settings store – quick actions', () => {
     mockApiFetch.mockReturnValueOnce(new Promise((_, reject) => { failFirst = () => reject(new Error('offline')); }));
     const first = store.setQuickActions({ mode: 'favorites', favorites: ['edit'] });
     mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
-    expect(await store.setQuickActions({ mode: 'favorites', favorites: ['console'] })).toBe(true);
+    const second = store.setQuickActions({ mode: 'favorites', favorites: ['console'] });
+    await Promise.resolve();
+    // One at a time: the second waits, so it cannot reach the server first.
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
     failFirst();
-    expect(await first).toBe(false);
+    expect(await Promise.all([first, second])).toEqual([false, true]);
+    expect(resolveQuickActions('folders')).toEqual(['console']);
+  });
+
+  it('two failed saves in a row go back to what the server has, not to the first failed pick', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = useSettingsStore();
+    serve({ quick_actions: 'favorites:logs' });
+    await store.fetchSettings();
+    mockApiFetch.mockRejectedValue(new Error('offline'));
+    const first = store.setQuickActions({ mode: 'favorites', favorites: ['edit'] });
+    const second = store.setQuickActions({ mode: 'favorites', favorites: ['console'] });
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(resolveQuickActions('folders')).toEqual(['logs']);
+  });
+
+  it('a failed save after a good one goes back to the good one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = useSettingsStore();
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
+    mockApiFetch.mockRejectedValueOnce(new Error('offline'));
+    const first = store.setQuickActions({ mode: 'favorites', favorites: ['edit'] });
+    const second = store.setQuickActions({ mode: 'favorites', favorites: ['console'] });
+    expect(await Promise.all([first, second])).toEqual([true, false]);
+    expect(resolveQuickActions('folders')).toEqual(['edit']);
+  });
+
+  it('an earlier failed save does not undo a later pick of the same actions', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = useSettingsStore();
+    serve({ quick_actions: 'most-used:edit' });
+    await store.fetchSettings();
+    mockApiFetch.mockRejectedValueOnce(new Error('offline'));
+    mockApiFetch.mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
+    await Promise.all((['favorites', 'most-used', 'favorites'] as const).map((mode) => store.setQuickActions({ mode, favorites: ['edit'] })));
+    expect(resolveQuickActions('folders')).toEqual(['edit']);
+  });
+
+  it('settings requested before a pick do not undo it', async () => {
+    const store = useSettingsStore();
+    let answer!: (r: Response) => void;
+    mockApiFetch.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const loading = store.fetchSettings();
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
+    await store.setQuickActions({ mode: 'favorites', favorites: ['console'] });
+    answer({ ok: true, json: async () => ({ settings: {} }) } as Response);
+    await loading;
     expect(resolveQuickActions('folders')).toEqual(['console']);
   });
 });

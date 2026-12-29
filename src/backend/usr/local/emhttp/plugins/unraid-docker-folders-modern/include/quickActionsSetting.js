@@ -6,7 +6,8 @@
  *   actions  the QUICK_ACTIONS list of include/quickActions.php
  *   slots    how many buttons a container shows
  *   value    the stored quick_actions value, '' when it was never saved
- *   save     called with the new value after each change
+ *   save     called with the new value after a change, and a function to call
+ *            when that save has ended
  *
  * The Folders app has the same control in QuickActionsPicker.vue, with the
  * same rules in src/frontend/src/utils/quickActions.ts.
@@ -43,8 +44,21 @@ function dockerFoldersQuickActionsSetting(root, options) {
     return { favorites: false, ids: defaults };
   }
 
+  // One save at a time, so the last choice also reaches the server last.
+  // Only the newest choice waits.
+  var saving = false;
+  var waiting = null;
+
   function save() {
-    options.save((state.favorites ? 'favorites' : 'most-used') + ':' + state.ids.join(','));
+    waiting = (state.favorites ? 'favorites' : 'most-used') + ':' + state.ids.join(',');
+    if (!saving) sendWaiting();
+  }
+
+  function sendWaiting() {
+    var value = waiting;
+    waiting = null;
+    saving = value !== null;
+    if (saving) options.save(value, sendWaiting);
   }
 
   function actionAt(slot) {
@@ -121,6 +135,7 @@ function dockerFoldersQuickActionsSetting(root, options) {
       var wasMostUsed = !state.favorites;
       state.favorites = true;
       openSlot = openSlot === slot ? -1 : slot;
+      showMode();
       render();
       if (wasMostUsed) save();
     });
@@ -135,9 +150,15 @@ function dockerFoldersQuickActionsSetting(root, options) {
     if (refocus && slot >= 0) slotButtons[slot].focus();
   }
 
-  function render() {
+  // Not part of render(): an outside click on a radio closes the picker while
+  // the browser is still handling that click, and writing `checked` then
+  // cancels the radio's change event.
+  function showMode() {
     mostUsed.input.checked = !state.favorites;
     favorites.input.checked = state.favorites;
+  }
+
+  function render() {
     slotList.classList.toggle('qa-dimmed', !state.favorites);
     slotButtons.forEach(function (button, slot) {
       var action = actionAt(slot);
@@ -175,5 +196,6 @@ function dockerFoldersQuickActionsSetting(root, options) {
     if (openSlot >= 0 && !favoritesRow.contains(e.target)) close(false);
   }, true);
 
+  showMode();
   render();
 }

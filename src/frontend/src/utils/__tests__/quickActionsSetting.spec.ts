@@ -21,8 +21,24 @@ describe('the PHP action list', () => {
 });
 
 describe('the settings page', () => {
+  it('tells the control when a save has finished, whether it worked or not', () => {
+    expect(PAGE).toContain("save: function(value, done) { saveSetting('quick_actions', value, done); }");
+    expect(PAGE).toContain('if (done) xhr.onloadend = done;');
+  });
+
   it('loads the script with a cache-busting stamp', () => {
     expect(PAGE).toContain("quickActionsSetting.js?v=<?= dfmAssetVersion(PLUGIN_DIR . '/include/quickActionsSetting.js') ?>");
+  });
+});
+
+describe('the settings page styles', () => {
+  it('lay the radio and its label out as a row, over the page rule for labels', () => {
+    const style = document.createElement('style');
+    style.textContent = PAGE.match(/<style>([\s\S]*?)<\/style>/)![1]!;
+    document.head.append(style);
+    document.body.innerHTML = '<div class="setting-row quick-actions-row"><div class="setting-info"><label class="qa-radio"></label></div></div>';
+    expect(getComputedStyle(document.querySelector('.qa-radio')!).display).toBe('flex');
+    style.remove();
   });
 });
 
@@ -32,7 +48,7 @@ describe('include/quickActionsSetting.js', () => {
   let root: HTMLElement;
 
   const mount = (value = '') => {
-    save = vi.fn();
+    save = vi.fn((_value: string, done: () => void) => done());
     root = document.createElement('div');
     document.body.replaceChildren(root);
     create(root, { actions: phpActions, slots: QUICK_ACTION_SLOTS, value, save });
@@ -77,7 +93,7 @@ describe('include/quickActionsSetting.js', () => {
     expect(picker().hidden).toBe(false);
     expect(picker().textContent).toContain('Action for button 2');
     pick('Restart');
-    expect(save).toHaveBeenCalledExactlyOnceWith('favorites:edit,restart,logs');
+    expect(save).toHaveBeenCalledExactlyOnceWith('favorites:edit,restart,logs', expect.any(Function));
     expect(picker().hidden).toBe(true);
     expect(document.activeElement).toBe(slots()[1]);
   });
@@ -86,18 +102,18 @@ describe('include/quickActionsSetting.js', () => {
     mount('favorites:edit,start-stop,logs');
     slots()[0]!.click();
     pick('Logs');
-    expect(save).toHaveBeenLastCalledWith('favorites:logs,start-stop,edit');
+    expect(save).toHaveBeenLastCalledWith('favorites:logs,start-stop,edit', expect.any(Function));
     slots()[0]!.click();
     pick('None');
-    expect(save).toHaveBeenLastCalledWith('favorites:start-stop,edit');
+    expect(save).toHaveBeenLastCalledWith('favorites:start-stop,edit', expect.any(Function));
   });
 
   it('opening a button on most used switches to favorites', () => {
     mount('most-used:');
     slots()[0]!.click();
-    expect(save).toHaveBeenCalledWith('favorites:edit,start-stop,logs');
+    expect(save).toHaveBeenCalledWith('favorites:edit,start-stop,logs', expect.any(Function));
     radios()[0]!.click();
-    expect(save).toHaveBeenLastCalledWith('most-used:edit,start-stop,logs');
+    expect(save).toHaveBeenLastCalledWith('most-used:edit,start-stop,logs', expect.any(Function));
     expect(picker().hidden).toBe(true);
   });
 
@@ -110,6 +126,32 @@ describe('include/quickActionsSetting.js', () => {
     document.body.click();
     expect(picker().hidden).toBe(true);
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it('closing on an outside click leaves the radio the browser just checked', () => {
+    mount('favorites:edit');
+    slots()[0]!.click();
+    // A click checks the radio before any listener runs. Writing it back here
+    // cancels the change event in Chrome, though not in jsdom.
+    radios()[0]!.checked = true;
+    document.body.click();
+    expect(picker().hidden).toBe(true);
+    expect(radios()[0]!.checked).toBe(true);
+  });
+
+  it('sends one save at a time, and the last choice last', () => {
+    mount('most-used:');
+    const done: (() => void)[] = [];
+    save.mockImplementation((_value: string, finished: () => void) => done.push(finished));
+    slots()[0]!.click();
+    pick('Restart');
+    slots()[1]!.click();
+    pick('Console');
+    expect(save).toHaveBeenCalledTimes(1);
+    done[0]!();
+    expect(save.mock.calls.map(([value]) => value)).toEqual(['favorites:edit,start-stop,logs', 'favorites:restart,console,logs']);
+    done[1]!();
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   it('only saves values the app can read back', () => {

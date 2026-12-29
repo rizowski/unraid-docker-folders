@@ -346,7 +346,8 @@ if (file_exists($changelogPath)) {
   color: var(--text-color, #333);
 }
 
-.qa-radio {
+/* Two classes, to win over .setting-info label. */
+.quick-actions-row .qa-radio {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1406,7 +1407,7 @@ dockerFoldersQuickActionsSetting(document.getElementById('quick-actions-setting'
   actions: <?= json_encode(QUICK_ACTIONS, JSON_HEX_TAG) ?>,
   slots: <?= QUICK_ACTION_SLOTS ?>,
   value: <?= json_encode($quickActions, JSON_HEX_TAG) ?>,
-  save: function(value) { saveSetting('quick_actions', value); }
+  save: function(value, done) { saveSetting('quick_actions', value, done); }
 });
 
 function onNonTailscaleHostChange(select) {
@@ -1417,7 +1418,8 @@ function onNonTailscaleHostChange(select) {
   }
 }
 
-function saveSetting(key, value) {
+// `done` is optional and runs once the request ends, saved or not.
+function saveSetting(key, value, done) {
   var statusEl = document.getElementById('save-status-' + key.replace(/_/g, '-'));
   var csrfToken = (typeof window.csrf_token === 'string') ? window.csrf_token : '';
   var body = 'csrf_token=' + encodeURIComponent(csrfToken) + '&payload=' + encodeURIComponent(JSON.stringify({key: key, value: value}));
@@ -1434,6 +1436,7 @@ function saveSetting(key, value) {
     showSaveStatus(statusEl, error);
   };
   xhr.onerror = function() { showSaveStatus(statusEl, 'Not saved: the server did not answer'); };
+  if (done) xhr.onloadend = done;
   xhr.send(body);
 }
 
