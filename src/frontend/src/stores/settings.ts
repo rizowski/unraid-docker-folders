@@ -12,6 +12,7 @@ import {
   type WebuiUrlOptions,
 } from '@/utils/containerDisplay';
 import { formatTimestamp } from '@/utils/format';
+import { applyQuickActionSetting, formatQuickActionSetting, savedQuickActionSetting, type QuickActionSetting } from '@/utils/quickActions';
 import { parseMemoryPercentBasis, type MemoryPercentBasis } from '@/utils/memoryPercent';
 
 /** A stack action that deletes containers, so it asks first unless turned off. */
@@ -100,6 +101,7 @@ export const useSettingsStore = defineStore('settings', () => {
       if ('memory_percent_basis' in settings) {
         memoryPercentBasis.value = parseMemoryPercentBasis(settings.memory_percent_basis);
       }
+      applyQuickActionSetting(settings.quick_actions);
       if ('replace_docker_section' in settings) {
         replaceDockerSection.value = settings.replace_docker_section === '1';
       }
@@ -271,6 +273,27 @@ export const useSettingsStore = defineStore('settings', () => {
     confirmStackActions.value[action] = !value;
   }
 
+  /**
+   * Save the container action buttons for every browser. The buttons change at
+   * once; a failed save puts the old ones back and returns false.
+   */
+  async function setQuickActions(setting: QuickActionSetting): Promise<boolean> {
+    const before = savedQuickActionSetting();
+    const value = formatQuickActionSetting(setting);
+    applyQuickActionSetting(value);
+
+    try {
+      const { ok } = await useBackend().settings.set('quick_actions', value);
+      if (ok) return true;
+      console.error('Setting quick_actions was not saved');
+    } catch (e) {
+      console.error('Error saving setting:', e);
+    }
+    // A later pick may already be on screen; leave that one to its own save.
+    if (savedQuickActionSetting() === value) applyQuickActionSetting(before);
+    return false;
+  }
+
   async function setEnableSecurityAdvisor(value: boolean) {
     enableSecurityAdvisor.value = value;
 
@@ -394,6 +417,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setSortFolders,
     showStats,
     memoryPercentBasis,
+    setQuickActions,
     replaceDockerSection,
     showFolderPorts,
     showInlineLogs,

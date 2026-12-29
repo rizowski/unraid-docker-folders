@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { BadRequestException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -119,6 +121,21 @@ describe('SettingsService', () => {
             expect(await service.getAll()).toEqual(
                 expect.arrayContaining([{ key: 'memory_percent_basis', value: 'host' }])
             );
+        });
+    });
+
+    describe('set — quick_actions', () => {
+        // The cases tests/php/QuickActionsSettingTest.php runs against the PHP check.
+        const cases = JSON.parse(
+            readFileSync(new URL('../../../../../tests/fixtures/quick-actions.json', import.meta.url), 'utf8')
+        ) as { valid: string[]; invalid: string[] };
+
+        it.each(cases.valid)('accepts %j', (value) => {
+            expect(service.set('quick_actions', value).value).toBe(value);
+        });
+
+        it.each(cases.invalid)('rejects %j', (value) => {
+            expect(() => service.set('quick_actions', value)).toThrow('Invalid quick_actions');
         });
     });
 

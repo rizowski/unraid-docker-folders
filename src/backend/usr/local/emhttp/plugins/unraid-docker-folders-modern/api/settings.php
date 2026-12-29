@@ -9,6 +9,7 @@
 
 require_once dirname(__DIR__) . '/include/config.php';
 require_once dirname(__DIR__) . '/include/auth.php';
+require_once dirname(__DIR__) . '/include/quickActions.php';
 require_once dirname(__DIR__) . '/classes/Database.php';
 require_once dirname(__DIR__) . '/classes/CronManager.php';
 require_once dirname(__DIR__) . '/classes/ComposeManager.php';
@@ -123,6 +124,7 @@ function handlePost()
     'default_retention_count',
     'sort_mode', 'sort_folders',
     'backend_mode',
+    'quick_actions',
     'use_tailscale_webui',
     'non_tailscale_webui_host',
     'memory_calculation',
@@ -161,6 +163,10 @@ function handlePost()
 
   if ($key === 'memory_percent_basis' && !dfmIsValidMemoryPercentBasis($value)) {
     errorResponse('Invalid memory_percent_basis', 400);
+  }
+
+  if ($key === 'quick_actions' && !dfmIsValidQuickActions($value)) {
+    errorResponse('Invalid quick_actions', 400);
   }
 
   if ($key === 'non_tailscale_webui_host' && !dfmIsValidNonTailscaleWebuiHost($value)) {

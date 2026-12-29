@@ -5,7 +5,7 @@ import ContainerCard from '../ContainerCard.vue';
 import IconGlobe from '@/components/icons/IconGlobe.vue';
 import { makeContainer } from '@/test/fixtures';
 import type { Container } from '@/stores/docker';
-import { QUICK_ACTION_USAGE_KEY, recordQuickAction, setChosenQuickActions } from '@/utils/quickActions';
+import { QUICK_ACTION_USAGE_KEY, applyQuickActionSetting, recordQuickAction } from '@/utils/quickActions';
 
 function mountCard(container: Partial<Container> = {}, view: 'grid' | 'list' = 'grid') {
   return mount(ContainerCard, {
@@ -35,7 +35,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('greys out a slot that does not fit the container instead of filling it', async () => {
-    setChosenQuickActions(['restart', 'console', 'schedules']);
+    applyQuickActionSetting('favorites:restart,console,schedules');
     for (const view of ['grid', 'list'] as const) {
       const w = mountCard({ name: 'web', state: 'exited' }, view);
       expect(quickLabels(w)).toEqual(['Restart web (unavailable)', 'Console web (unavailable)', 'Schedules web']);
@@ -50,7 +50,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('the kebab keeps an unavailable slot at the top, disabled, with the reason', async () => {
-    setChosenQuickActions(['restart', 'console', 'logs']);
+    applyQuickActionSetting('favorites:restart,console,logs');
     const w = mountCard({ name: 'web', state: 'exited' });
     await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
     const top = w.findAll('.kebab-menu-item:not([aria-haspopup])');
@@ -125,23 +125,23 @@ describe('ContainerCard quick actions', () => {
     const webui = w.get('a[title="Open WebUI"]');
     expect(webui.attributes('data-quick-action')).toBeUndefined();
     expect(w.findAll('[data-quick-action]')).toHaveLength(3);
-    setChosenQuickActions([]);
+    applyQuickActionSetting('favorites:');
     expect(mountCard({ name: 'web', webui: 'http://[IP]:[PORT:80]/' }).find('a[title="Open WebUI"]').exists()).toBe(true);
   });
 
   it('a chosen set replaces the automatic slots, and greys out Console on a stopped container', () => {
-    setChosenQuickActions(['console', 'schedules']);
+    applyQuickActionSetting('favorites:console,schedules');
     expect(quickLabels(mountCard({ name: 'web', state: 'exited' }))).toEqual(['Console web (unavailable)', 'Schedules web']);
     expect(quickLabels(mountCard({ name: 'web', state: 'running' }))).toEqual(['Console web', 'Schedules web']);
   });
 
   it('an empty chosen set shows no quick buttons', () => {
-    setChosenQuickActions([]);
+    applyQuickActionSetting('favorites:');
     expect(mountCard().findAll('[data-quick-action]')).toHaveLength(0);
   });
 
   it('clicking a quick button counts it and emits the action', async () => {
-    setChosenQuickActions(['schedules']);
+    applyQuickActionSetting('favorites:schedules');
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action]').trigger('click');
     expect(w.emitted('schedules')![0]).toEqual(['container', 'web']);
@@ -171,7 +171,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('the kebab follows the ranking: a used action moves to the top', async () => {
-    setChosenQuickActions(['schedules']);
+    applyQuickActionSetting('favorites:schedules');
     const w = mountCard({ name: 'web' });
     await w.findAll('button').find((b) => b.attributes('title') === 'More actions')!.trigger('click');
     expect(w.findAll('.kebab-menu-item:not([aria-haspopup])').map((el) => el.text().trim())).toEqual(['Schedules']);
@@ -188,7 +188,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('cancelling the Restart dialog does not count it', async () => {
-    setChosenQuickActions(['restart']);
+    applyQuickActionSetting('favorites:restart');
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
     await w.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click');
@@ -203,7 +203,7 @@ describe('ContainerCard quick actions', () => {
   });
 
   it('clicking Restart asks to confirm', async () => {
-    setChosenQuickActions(['restart']);
+    applyQuickActionSetting('favorites:restart');
     const w = mountCard({ name: 'web' });
     await w.get('[data-quick-action][aria-label="Restart web"]').trigger('click');
     expect(w.text()).toContain('Restart Container');

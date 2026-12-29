@@ -6,19 +6,22 @@
  * A row shows QUICK_ACTION_SLOTS actions as buttons, and the kebab menu lists
  * the same ones first. In automatic mode, how often this browser ran each action
  * decides which actions hold a slot, but never where they sit: an action keeps
- * its slot until a more used one takes that slot (reconcileSlots). A chosen set
- * replaces the counts and never moves on its own. Every row shows the same
- * action in the same slot; one that does not fit a container's state stays as
- * a greyed-out button. Remove, Pull Update, Adopt, Autostart and WebUI are
+ * its slot until a more used one takes that slot (reconcileSlots). Favorites,
+ * from the server's `quick_actions` setting, replace the counts and never move.
+ * Every row shows the same action in the same slot; one that does not fit a
+ * container's state stays as a greyed-out button. Remove, Pull Update, Adopt, Autostart and WebUI are
  * fixed, not quick.
  */
 import { computed, ref, type ComputedRef } from 'vue';
-import { safeLocalStorageGetJson, safeLocalStorageSet } from '@/utils/safeStorage';
+import { safeLocalStorageGet, safeLocalStorageGetJson, safeLocalStorageRemove, safeLocalStorageSet } from '@/utils/safeStorage';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { CONSOLE_ICON, DOWNLOAD_ICON, EDIT_ICON, HALT_ICON, LOGS_ICON, REFRESH_ICON, RESTART_ICON, SCHEDULE_ICON, START_ICON } from '@/utils/menuIcons';
 
 export const QUICK_ACTION_USAGE_KEY = 'docker-folders-action-usage';
+/** A choice made before the server setting existed. Read, never written. */
 export const QUICK_ACTION_CHOSEN_KEY = 'docker-folders-quick-actions-chosen';
+/** This browser's copy of the server's `quick_actions` setting. */
+export const QUICK_ACTION_SETTING_KEY = 'docker-folders-quick-actions-setting';
 /** Automatic mode's slot order, one list per surface (QuickScope). */
 export const QUICK_ACTION_ORDER_KEY = 'docker-folders-quick-actions-order';
 
@@ -204,14 +207,54 @@ function readCounts(): Record<string, number> {
   return counts;
 }
 
-/** null means automatic. An empty array is a valid chosen set: kebab only. */
-function readChosen(): QuickActionId[] | null {
+/** Up to three different known ids, in the order given. */
+const cleanIds = (ids: readonly unknown[]): QuickActionId[] => [...new Set(ids.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
+
+/**
+ * The choice an older version kept in this browser. It applies until the
+ * server setting is saved once. null means none; an empty array is a valid
+ * set: kebab only.
+ */
+function readLocalChosen(): QuickActionId[] | null {
   const raw = safeLocalStorageGetJson(QUICK_ACTION_CHOSEN_KEY);
   if (!Array.isArray(raw)) return null;
-  const known = [...new Set(raw.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
+  const known = cleanIds(raw);
   // Only unknown ids (a newer or older build wrote them): go automatic. A
   // deliberately empty array stays empty.
   return raw.length > 0 && known.length === 0 ? null : known;
+}
+
+export type QuickActionMode = 'most-used' | 'favorites';
+
+/** The `quick_actions` setting. `favorites` is kept while the mode is most-used. */
+export interface QuickActionSetting {
+  mode: QuickActionMode;
+  favorites: QuickActionId[];
+}
+
+/** The stored form, "favorites:restart,logs". include/quickActions.php has the format. */
+export const formatQuickActionSetting = (s: QuickActionSetting): string => `${s.mode}:${s.favorites.join(',')}`;
+
+/** null when the setting was never saved, or is not in the known format. Unknown ids are dropped. */
+export function parseQuickActionSetting(value: string | null | undefined): QuickActionSetting | null {
+  const [, mode, list] = /^(most-used|favorites):([^:]*)$/.exec(value ?? '') ?? [];
+  if (!mode) return null;
+  const favorites = cleanIds(list!.split(','));
+  // Only unknown ids: a newer version wrote them. Showing no buttons would look broken.
+  if (list && favorites.length === 0) return { mode: 'most-used', favorites };
+  return { mode: mode as QuickActionMode, favorites };
+}
+
+/**
+ * Put `id` in a slot. An action already in another slot swaps places with it,
+ * and an empty id clears the slot. Empty slots close up, so the list has no gaps.
+ */
+export function assignQuickAction(favorites: readonly QuickActionId[], slot: number, id: QuickActionId | ''): QuickActionId[] {
+  const next: (QuickActionId | '')[] = Array.from({ length: QUICK_ACTION_SLOTS }, (_, i) => favorites[i] ?? '');
+  const other = id ? next.indexOf(id) : -1;
+  if (other >= 0) next[other] = next[slot]!;
+  next[slot] = id;
+  return next.filter((x): x is QuickActionId => x !== '');
 }
 
 /** The stored slot order per scope, unvalidated: reconcileSlots cleans it up. */
@@ -252,7 +295,13 @@ export function reconcileSlots(previous: unknown, counts: Readonly<Record<string
 }
 
 const counts = ref(readCounts());
-const chosen = ref(readChosen());
+const localChosen = ref(readLocalChosen());
+const saved = ref(parseQuickActionSetting(safeLocalStorageGet(QUICK_ACTION_SETTING_KEY)));
+/** The fixed set of buttons, or null when the counts pick them. */
+const chosen = computed<QuickActionId[] | null>(() => {
+  if (!saved.value) return localChosen.value;
+  return saved.value.mode === 'favorites' ? saved.value.favorites : null;
+});
 const order = ref(readOrder());
 
 // The other iframe writes the same keys; follow it. Read only: a write here
@@ -260,7 +309,8 @@ const order = ref(readOrder());
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === QUICK_ACTION_USAGE_KEY || e.key === null) counts.value = readCounts();
-    if (e.key === QUICK_ACTION_CHOSEN_KEY || e.key === null) chosen.value = readChosen();
+    if (e.key === QUICK_ACTION_CHOSEN_KEY || e.key === null) localChosen.value = readLocalChosen();
+    if (e.key === QUICK_ACTION_SETTING_KEY || e.key === null) saved.value = parseQuickActionSetting(safeLocalStorageGet(QUICK_ACTION_SETTING_KEY));
     if (e.key === QUICK_ACTION_ORDER_KEY || e.key === null) order.value = readOrder();
   });
 }
@@ -284,20 +334,25 @@ export function recordQuickAction(id: string): void {
   safeLocalStorageSet(QUICK_ACTION_ORDER_KEY, JSON.stringify(nextOrder));
 }
 
-/** Pick the set by hand. Capped at the slot count; an empty set is allowed. A stored set of the old two-id shape stays valid. */
-export function setChosenQuickActions(ids: string[]): void {
-  chosen.value = [...new Set(ids.filter(isQuickActionId))].slice(0, QUICK_ACTION_SLOTS);
-  safeLocalStorageSet(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(chosen.value));
+/** The server's value, null when it was never saved. */
+export const savedQuickActionSetting = (): string | null => (saved.value ? formatQuickActionSetting(saved.value) : null);
+
+/**
+ * Take over the server's value. A copy stays in this browser, so the next load
+ * draws the right buttons before the settings arrive, and the other frame
+ * follows it.
+ */
+export function applyQuickActionSetting(value: string | null | undefined): void {
+  saved.value = parseQuickActionSetting(value);
+  if (saved.value) safeLocalStorageSet(QUICK_ACTION_SETTING_KEY, formatQuickActionSetting(saved.value));
+  else safeLocalStorageRemove(QUICK_ACTION_SETTING_KEY);
 }
 
-/** Back to automatic. Keeps the counts. */
-export function resetQuickActions(): void {
-  chosen.value = null;
-  try {
-    window.localStorage?.removeItem(QUICK_ACTION_CHOSEN_KEY);
-  } catch {
-    // Storage unavailable: the choice just lasts until reload.
-  }
+/** What a picker starts from. Without saved favorites it offers the buttons on screen. */
+export function currentQuickActionSetting(scope: QuickScope): QuickActionSetting {
+  const mode: QuickActionMode = chosen.value ? 'favorites' : 'most-used';
+  const favorites = chosen.value ?? (saved.value?.favorites.length ? saved.value.favorites : resolveQuickActions(scope));
+  return { mode, favorites };
 }
 
 /**
@@ -318,7 +373,3 @@ const slotsFor = (scope: QuickScope) =>
     return reconcileSlots(order.value[scope], counts.value, candidates);
   });
 const slots: Record<QuickScope, ComputedRef<QuickActionId[]>> = { folders: slotsFor('folders'), widget: slotsFor('widget') };
-
-export function useQuickActions() {
-  return { counts, chosen, record: recordQuickAction, setChosen: setChosenQuickActions, reset: resetQuickActions, resolve: resolveQuickActions };
-}

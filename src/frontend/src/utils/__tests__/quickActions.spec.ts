@@ -1,16 +1,19 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  applyQuickActionSetting,
+  assignQuickAction,
+  currentQuickActionSetting,
+  parseQuickActionSetting,
+  savedQuickActionSetting,
   QUICK_ACTION_CHOSEN_KEY,
+  QUICK_ACTION_SETTING_KEY,
   QUICK_ACTION_USAGE_KEY,
   recordQuickAction,
-  resetQuickActions,
   resolveQuickActions,
   quickCommand,
-  setChosenQuickActions,
   startStopFor,
   toQuickButtons,
   topMenuItems,
-  useQuickActions,
   withoutTop,
   WIDGET_QUICK_ACTIONS,
   coreQuickUnavailable,
@@ -33,6 +36,12 @@ function resetAll() {
   localStorage.clear();
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
 }
+
+/** The fixed set, or null in automatic mode. */
+const fixed = () => {
+  const { mode, favorites } = currentQuickActionSetting('folders');
+  return mode === 'favorites' ? favorites : null;
+};
 
 const use = (id: QuickActionId, times = 1) => {
   for (let i = 0; i < times; i++) recordQuickAction(id);
@@ -138,69 +147,128 @@ describe('quickActions', () => {
     localStorage.setItem(QUICK_ACTION_ORDER_KEY, '[1,2');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
     expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
-    expect(useQuickActions().chosen.value).toBeNull();
+    expect(fixed()).toBeNull();
   });
 
   it('stored ids that are all unknown fall back to automatic; an empty array stays empty', () => {
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["nope","gone"]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(useQuickActions().chosen.value).toBeNull();
+    expect(fixed()).toBeNull();
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '[]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(useQuickActions().chosen.value).toEqual([]);
+    expect(fixed()).toEqual([]);
   });
 
   it('a chosen set never moves with usage', () => {
-    setChosenQuickActions(['schedules', 'console']);
+    applyQuickActionSetting('favorites:schedules,console');
     use('edit', 5);
     expect(resolveQuickActions('folders')).toEqual(['schedules', 'console']);
   });
 
   it('the widget skips chosen actions it cannot run', () => {
-    setChosenQuickActions(['console', 'schedules', 'logs']);
+    applyQuickActionSetting('favorites:console,schedules,logs');
     expect(resolveQuickActions('widget')).toEqual(['console', 'logs']);
   });
 
   it('caps a chosen set at three and removes duplicates', () => {
-    setChosenQuickActions(['logs', 'logs', 'edit', 'console', 'schedules', 'restart']);
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console']);
+    applyQuickActionSetting('favorites:logs,logs,edit,console,schedules,restart');
+    expect(fixed()).toEqual(['logs', 'edit', 'console']);
   });
 
   it('a chosen set of fewer than three is not filled from the counts', () => {
     use('schedules');
-    setChosenQuickActions(['console']);
+    applyQuickActionSetting('favorites:console');
     expect(resolveQuickActions('folders')).toEqual(['console']);
   });
 
   it('keeps a stored chosen set of the old two-id shape', () => {
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["logs","edit"]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit']);
+    expect(fixed()).toEqual(['logs', 'edit']);
     expect(resolveQuickActions('folders')).toEqual(['logs', 'edit']);
   });
 
   it('keeps the first three of a stored four-id chosen set', () => {
     localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, '["logs","edit","console","restart"]');
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(useQuickActions().chosen.value).toEqual(['logs', 'edit', 'console']);
+    expect(fixed()).toEqual(['logs', 'edit', 'console']);
     expect(resolveQuickActions('folders')).toEqual(['logs', 'edit', 'console']);
   });
 
   it('allows an empty chosen set, which shows nothing', () => {
     use('edit');
-    setChosenQuickActions([]);
-    expect(useQuickActions().chosen.value).toEqual([]);
+    applyQuickActionSetting('favorites:');
+    expect(fixed()).toEqual([]);
     expect(resolveQuickActions('folders')).toEqual([]);
-    expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBe('[]');
   });
 
-  it('reset returns to automatic and keeps the counts and the slots', () => {
+  it('most used keeps the counts, the slots and the saved favorites', () => {
     use('console', 2);
-    setChosenQuickActions(['schedules']);
-    resetQuickActions();
-    expect(useQuickActions().chosen.value).toBeNull();
-    expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBeNull();
+    applyQuickActionSetting('favorites:schedules');
+    applyQuickActionSetting('most-used:schedules');
     expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'console']);
+    expect(currentQuickActionSetting('folders')).toEqual({ mode: 'most-used', favorites: ['schedules'] });
+  });
+});
+
+describe('the quick_actions server setting', () => {
+  beforeEach(resetAll);
+
+  const oldChoice = (ids: string[]) => {
+    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(ids));
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  };
+
+  it('replaces a choice made in this browser before the setting existed', () => {
+    oldChoice(['restart']);
+    applyQuickActionSetting(undefined);
+    expect(resolveQuickActions('folders')).toEqual(['restart']);
+    applyQuickActionSetting('favorites:console,logs');
+    expect(resolveQuickActions('folders')).toEqual(['console', 'logs']);
+    applyQuickActionSetting('most-used:');
+    expect(resolveQuickActions('folders')).toEqual(FIRST_USE);
+  });
+
+  it('never writes the old key', () => {
+    applyQuickActionSetting('favorites:console');
+    expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBeNull();
+  });
+
+  it('keeps a copy in this browser and drops it when the server has none', () => {
+    applyQuickActionSetting('favorites:console');
+    expect(localStorage.getItem(QUICK_ACTION_SETTING_KEY)).toBe('favorites:console');
+    applyQuickActionSetting(undefined);
+    expect(localStorage.getItem(QUICK_ACTION_SETTING_KEY)).toBeNull();
+    expect(savedQuickActionSetting()).toBeNull();
+  });
+
+  it('follows the copy the other frame writes', () => {
+    localStorage.setItem(QUICK_ACTION_SETTING_KEY, 'favorites:restart,logs');
+    window.dispatchEvent(new StorageEvent('storage', { key: QUICK_ACTION_SETTING_KEY }));
+    expect(resolveQuickActions('widget')).toEqual(['restart', 'logs']);
+  });
+
+  it('parses the stored format and nothing else', () => {
+    expect(parseQuickActionSetting('favorites:')).toEqual({ mode: 'favorites', favorites: [] });
+    expect(parseQuickActionSetting('favorites:edit,nope')).toEqual({ mode: 'favorites', favorites: ['edit'] });
+    // Only actions a newer version knows: no buttons at all would look broken.
+    expect(parseQuickActionSetting('favorites:nope')).toEqual({ mode: 'most-used', favorites: [] });
+    for (const bad of [undefined, null, '', 'edit', 'auto:edit', 'favorites:edit:logs']) expect(parseQuickActionSetting(bad)).toBeNull();
+  });
+
+  it('offers the buttons on screen until favorites were saved', () => {
+    use('schedules');
+    expect(currentQuickActionSetting('folders')).toEqual({ mode: 'most-used', favorites: ['edit', 'start-stop', 'schedules'] });
+  });
+
+  it('assigns an action to a slot', () => {
+    expect(assignQuickAction(['edit', 'logs', 'console'], 1, 'restart')).toEqual(['edit', 'restart', 'console']);
+    // An action another slot has swaps places.
+    expect(assignQuickAction(['edit', 'logs', 'console'], 0, 'console')).toEqual(['console', 'logs', 'edit']);
+    // None clears the slot and the rest closes up.
+    expect(assignQuickAction(['edit', 'logs', 'console'], 0, '')).toEqual(['logs', 'console']);
+    expect(assignQuickAction(['edit'], 2, 'logs')).toEqual(['edit', 'logs']);
+    expect(assignQuickAction(['edit'], 1, 'edit')).toEqual(['edit']);
   });
 });
 

@@ -1,0 +1,26 @@
+{
+  "valid": [
+    "most-used:",
+    "favorites:",
+    "favorites:restart",
+    "favorites:restart,logs,console",
+    "most-used:edit,start-stop,schedules",
+    "favorites:force-update,check-updates"
+  ],
+  "invalid": [
+    "",
+    "favorites",
+    "most-used",
+    ":edit",
+    "auto:edit",
+    "Favorites:edit",
+    "favorites:remove",
+    "favorites:edit,edit",
+    "favorites:edit,",
+    "favorites:,",
+    "favorites: edit",
+    "favorites:edit,logs,console,restart",
+    "favorites:edit:logs",
+    "restart,logs"
+  ]
+}

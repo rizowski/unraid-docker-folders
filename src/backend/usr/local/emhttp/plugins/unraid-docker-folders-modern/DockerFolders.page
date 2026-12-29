@@ -6,6 +6,7 @@ Markdown="false"
 ---
 <?php
 require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/config.php';
+require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/include/quickActions.php';
 require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/Database.php';
 require_once '/usr/local/emhttp/plugins/unraid-docker-folders-modern/classes/TailscaleStatus.php';
 
@@ -21,6 +22,7 @@ $memoryCalculation = ($settings['memory_calculation'] ?? '') === 'raw' ? 'raw' :
 $memoryCalculationOptions = ['docker' => 'Docker CLI (excludes page cache)', 'raw' => 'Raw cgroup (includes page cache)'];
 $memoryPercentBasis = ($settings['memory_percent_basis'] ?? '') === 'host' ? 'host' : 'limit';
 $memoryPercentBasisOptions = ['limit' => 'Container limit', 'host' => 'Total host memory'];
+$quickActions = dfmIsValidQuickActions($settings['quick_actions'] ?? '') ? $settings['quick_actions'] : '';
 $useTailscaleWebui = ($settings['use_tailscale_webui'] ?? '0') === '1';
 $nonTailscaleWebuiHost = dfmIsValidNonTailscaleWebuiHost($settings['non_tailscale_webui_host'] ?? '')
   ? $settings['non_tailscale_webui_host']
@@ -327,6 +329,150 @@ if (file_exists($changelogPath)) {
 
 .setting-control select option:disabled {
   color: color-mix(in srgb, var(--text-color, #333) 45%, transparent);
+}
+
+.quick-actions-row fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.quick-actions-row legend {
+  padding: 0;
+  margin: 0 0 4px;
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--text-color, #333);
+}
+
+.qa-radio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 14px;
+  color: var(--text-color, #333);
+  cursor: pointer;
+}
+
+.qa-radio input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.qa-favorites {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.qa-slots {
+  display: flex;
+  gap: 6px;
+}
+
+.qa-slots.qa-dimmed {
+  opacity: 0.5;
+}
+
+/* Unraid styles every button (gradient, uppercase, margins, min-width), on
+   hover too, so these set all of it again. */
+.quick-actions-row .qa-slot,
+.quick-actions-row .qa-slot:hover,
+.quick-actions-row .qa-choice,
+.quick-actions-row .qa-choice:hover {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  border-radius: 4px;
+  font-family: inherit;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-color, #333);
+  cursor: pointer;
+}
+
+.quick-actions-row .qa-slot,
+.quick-actions-row .qa-slot:hover {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--border-color, #ccc);
+  background: color-mix(in srgb, var(--background-color, white), var(--text-color, #1a1a1a) 8%);
+}
+
+.quick-actions-row .qa-slot:hover {
+  background: color-mix(in srgb, var(--background-color, white), var(--text-color, #1a1a1a) 14%);
+}
+
+.quick-actions-row .qa-slot[aria-expanded="true"] {
+  border-color: var(--header-background, #ff8c2f);
+}
+
+.quick-actions-row .qa-slot:focus-visible,
+.quick-actions-row .qa-choice:focus-visible {
+  outline: 2px solid var(--header-background, #ff8c2f);
+  outline-offset: 1px;
+}
+
+.qa-picker {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 340px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 4px;
+  background: var(--background-color, white);
+  box-shadow: 0 8px 20px rgba(0,0,0,0.2);
+}
+
+.qa-picker[hidden] {
+  display: none;
+}
+
+.qa-picker-title {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text-color, #333) 65%, transparent);
+}
+
+.qa-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.quick-actions-row .qa-choice,
+.quick-actions-row .qa-choice:hover {
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+}
+
+.quick-actions-row .qa-choice:hover,
+.quick-actions-row .qa-choice[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--text-color, #1a1a1a) 10%, transparent);
+}
+
+.qa-slot svg,
+.qa-choice svg {
+  flex: none;
 }
 
 .tailscale-status {
@@ -761,6 +907,16 @@ if (file_exists($changelogPath)) {
       <div class="setting-control">
         <input type="checkbox" id="show-stats" <?= $showStats ? 'checked' : '' ?> onchange="saveSetting('show_stats', this.checked ? '1' : '0')" />
         <span id="save-status-show-stats" class="save-status">Saved</span>
+      </div>
+    </div>
+
+    <div class="setting-row quick-actions-row">
+      <div class="setting-info">
+        <fieldset>
+          <legend>Show these buttons on each container <span id="save-status-quick-actions" class="save-status">Saved</span></legend>
+          <div id="quick-actions-setting"></div>
+        </fieldset>
+        <div class="description">Most used follows this browser. Your own choice applies in every browser, and comes first in the container menu. The dashboard tile skips Force Update, Check for Updates and Schedules, which it cannot run. <strong>Default: Your most used actions</strong></div>
       </div>
     </div>
 
@@ -1244,7 +1400,15 @@ if (file_exists($changelogPath)) {
   </div>
 </div>
 
+<script src="/plugins/unraid-docker-folders-modern/include/quickActionsSetting.js?v=<?= dfmAssetVersion(PLUGIN_DIR . '/include/quickActionsSetting.js') ?>"></script>
 <script>
+dockerFoldersQuickActionsSetting(document.getElementById('quick-actions-setting'), {
+  actions: <?= json_encode(QUICK_ACTIONS, JSON_HEX_TAG) ?>,
+  slots: <?= QUICK_ACTION_SLOTS ?>,
+  value: <?= json_encode($quickActions, JSON_HEX_TAG) ?>,
+  save: function(value) { saveSetting('quick_actions', value); }
+});
+
 function onNonTailscaleHostChange(select) {
   saveSetting('non_tailscale_webui_host', select.value);
   var note = document.getElementById('tailscale-fallback-note');

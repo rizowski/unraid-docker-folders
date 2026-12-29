@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { resolveQuickActions } from '@/utils/quickActions';
 import { useSettingsStore } from '../settings';
 
 // Mock apiFetch so no real HTTP requests are made
@@ -474,5 +475,40 @@ describe('settings store – Tailscale WebUI routing', () => {
 
     expect(store.useTailscaleWebui).toBe(false);
     expect(store.webuiUrlOptions.tailscaleHost).toBeNull();
+  });
+});
+
+describe('settings store – quick actions', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mockApiFetch.mockReset();
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  });
+
+  const serve = (settings: Record<string, string>) =>
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ settings }) } as Response);
+
+  it('fetchSettings applies the favorites, and their absence', async () => {
+    const store = useSettingsStore();
+    serve({ quick_actions: 'favorites:console,logs' });
+    await store.fetchSettings();
+    expect(resolveQuickActions('folders')).toEqual(['console', 'logs']);
+    serve({});
+    await store.fetchSettings();
+    expect(resolveQuickActions('folders')).toEqual(['edit', 'start-stop', 'logs']);
+  });
+
+  it('a failed save keeps a newer pick that is already on screen', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = useSettingsStore();
+    let failFirst!: () => void;
+    mockApiFetch.mockReturnValueOnce(new Promise((_, reject) => { failFirst = () => reject(new Error('offline')); }));
+    const first = store.setQuickActions({ mode: 'favorites', favorites: ['edit'] });
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
+    expect(await store.setQuickActions({ mode: 'favorites', favorites: ['console'] })).toBe(true);
+    failFirst();
+    expect(await first).toBe(false);
+    expect(resolveQuickActions('folders')).toEqual(['console']);
   });
 });

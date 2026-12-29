@@ -57,13 +57,13 @@ function reset() {
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
 }
 
+const choose = (ids: string[]) => {
+  localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(ids));
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+};
+
 describe('widget row quick actions', () => {
   beforeEach(reset);
-
-  const choose = (ids: string[]) => {
-    localStorage.setItem(QUICK_ACTION_CHOSEN_KEY, JSON.stringify(ids));
-    window.dispatchEvent(new StorageEvent('storage', { key: null }));
-  };
 
   it('first use shows Edit, Stop and Logs', () => {
     const { wrapper } = mountRow();
@@ -252,45 +252,22 @@ describe('widget row quick actions', () => {
 });
 
 describe('widget settings quick actions', () => {
-  beforeEach(reset);
+  beforeEach(() => {
+    reset();
+    setActivePinia(createPinia());
+  });
 
   const mountPanel = () => mount(WidgetSettingsPanel, { props: { settings: { ...DEFAULT_WIDGET_SETTINGS } } });
 
-  it('shows the Automatic control and saves a choice', async () => {
-    const w = mountPanel();
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
-    await w.get('[data-test="quick-edit"]').setValue(false);
-    expect(JSON.parse(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)!)).toEqual(['start-stop', 'logs']);
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
-  });
-
-  it('shows card-only actions disabled with a note', () => {
-    const w = mountPanel();
-    for (const id of ['force-update', 'check-updates', 'schedules']) {
-      const box = w.get(`[data-test="quick-${id}"]`);
-      expect(box.attributes('disabled')).toBeDefined();
-      expect(box.element.closest('label')!.querySelector('[data-test="quick-note"]')!.textContent).toContain('Folders tab only');
-    }
-    expect(w.get('[data-test="quick-edit"]').attributes('disabled')).toBeUndefined();
-    expect(w.findAll('[data-test="quick-note"]')).toHaveLength(3);
-  });
-
-  it('automatic mode in the widget picker checks only supported actions', () => {
-    recordQuickAction('schedules');
+  it('shows the shared control with the actions the tile can run', () => {
     recordQuickAction('schedules');
     const w = mountPanel();
-    expect((w.get('[data-test="quick-schedules"]').element as HTMLInputElement).checked).toBe(false);
-    expect((w.get('[data-test="quick-edit"]').element as HTMLInputElement).checked).toBe(true);
+    expect((w.get('[data-test="quick-most-used"]').element as HTMLInputElement).checked).toBe(true);
+    expect([1, 2, 3].map((n) => w.get(`[data-test="quick-slot-${n}"]`).attributes('title'))).toEqual(['Button 1: Edit', 'Button 2: Start / Stop', 'Button 3: Logs']);
   });
 
-  it('allows an empty chosen set and resets to automatic', async () => {
-    const w = mountPanel();
-    await w.get('[data-test="quick-edit"]').setValue(false);
-    await w.get('[data-test="quick-start-stop"]').setValue(false);
-    await w.get('[data-test="quick-logs"]').setValue(false);
-    expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBe('[]');
-    await w.get('[data-test="quick-reset"]').trigger('click');
-    expect(localStorage.getItem(QUICK_ACTION_CHOSEN_KEY)).toBeNull();
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
+  it('says which favorites the tile leaves out', async () => {
+    choose(['schedules', 'logs']);
+    expect(mountPanel().get('[data-test="quick-note"]').text()).toContain('Schedules');
   });
 });
