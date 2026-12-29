@@ -213,8 +213,8 @@ order is stored per surface (`docker-folders-quick-actions-order`), because
 the widget ranks only the actions it can run: Start/Stop, Restart, Edit, Logs
 and Console. Every row shows the same action in the same slot; one that does
 not fit the container (Restart on a stopped one) stays as a greyed-out button
-rather than being filled from the counts. A hand-picked set (up to three)
-overrides the counts and is not filled from them. The WebUI button is extra,
+rather than being filled from the counts. Favorites (the `quick_actions`
+setting, up to three) override the counts and are not filled from them. The WebUI button is extra,
 outside the three. Below 360px the tile shows only the first two slots, and the
 kebab still lists all three.
 Stop and Restart, from a button or the kebab, ask first with an inline
@@ -274,8 +274,9 @@ first. Read that global inside the function, never at file scope: `Folders.page`
 sets it before the script tag and the dashboard tile sets it after.
 
 **If you add a `<script src>` or `<link href>` to a page file, stamp it.**
-Nothing enforces this. `DockerFolders.page` and `DockerFoldersInject.page` need
-no stamps today because they load no external files.
+Nothing enforces this. `DockerFolders.page` stamps `quickActionsSetting.js`.
+`DockerFoldersInject.page` needs no stamp today because it loads no external
+files.
 
 ### Build System Details
 
@@ -899,6 +900,16 @@ Page URLs are `/<menu section>/<filename without .page>`. They come from the
   replaced, a published TCP port is preferred for `[PORT:n]`, a WebUI template
   that is not http(s) shows no link, and a Serve container always shows a
   "Tailscale WebUI" item in its menu.
+  `quick_actions` picks the action buttons on every container, stored as
+  `<mode>:<ids>`: `most-used:` (each browser's own counts, the default) or
+  `favorites:restart,logs`. While most used is on, the ids after the colon are
+  the remembered favorites. Only the frontend reads it (`utils/quickActions.ts`),
+  and it keeps a copy in localStorage so a page load does not flash. A missing
+  key means it was never saved, and then the choice an older version kept in
+  that browser still applies. The action list is in `utils/quickActions.ts` and
+  `include/quickActions.php` (a test compares them), and the plugin's validator
+  has the ids too. The settings page draws the control with
+  `include/quickActionsSetting.js`, the app with `QuickActionsPicker.vue`.
 - `GET /api/stats.php?ids=id1,id2` - Get live resource stats for containers
 - `GET /api/updates.php` - Image update availability
 - `POST /api/pull.php` - Pull updated images (supports batches). `containers=`

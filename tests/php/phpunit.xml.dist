@@ -127,6 +127,9 @@
     <testsuite name="ComposeRestore">
       <file>ComposeRestoreTest.php</file>
     </testsuite>
+    <testsuite name="QuickActionsSetting">
+      <file>QuickActionsSettingTest.php</file>
+    </testsuite>
     <testsuite name="MemoryPercentBasis">
       <file>MemoryPercentBasisTest.php</file>
     </testsuite>

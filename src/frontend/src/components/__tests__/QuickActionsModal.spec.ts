@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
 import QuickActionsModal from '../QuickActionsModal.vue';
-import { recordQuickAction, setChosenQuickActions, useQuickActions } from '@/utils/quickActions';
 
 function mountModal() {
   return mount(QuickActionsModal, {
@@ -12,59 +12,15 @@ function mountModal() {
 
 describe('QuickActionsModal', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     localStorage.clear();
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
   });
 
-  it('says Automatic and shows the current top picks checked', () => {
-    recordQuickAction('schedules');
+  it('shows the picker and says the choice is not per browser', () => {
     const w = mountModal();
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
-    expect(w.find('[data-test="quick-reset"]').exists()).toBe(false);
-    const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    // Schedules took the Logs slot.
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-schedules']);
-  });
-
-  it('labels the group and each checkbox', () => {
-    const w = mountModal();
-    expect(w.get('[role="group"]').attributes('aria-label')).toBe('Quick actions');
-    expect(w.findAll('label').map((l) => l.text())).toContain('Console');
-  });
-
-  it('first use checks the three defaults', () => {
-    const w = mountModal();
-    const checked = w.findAll('input[type="checkbox"]').filter((i) => (i.element as HTMLInputElement).checked);
-    expect(checked.map((c) => c.attributes('data-test'))).toEqual(['quick-edit', 'quick-start-stop', 'quick-logs']);
-  });
-
-  it('says three in the text', () => {
-    expect(mountModal().text()).toContain('Pick up to 3');
-  });
-
-  it('choosing a box switches to Chosen by you, capped at three', async () => {
-    const w = mountModal();
-    await w.get('[data-test="quick-edit"]').setValue(false);
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Chosen by you');
-    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs']);
-    await w.get('[data-test="quick-console"]').setValue(true);
-    expect(useQuickActions().chosen.value).toEqual(['start-stop', 'logs', 'console']);
-    expect((w.get('[data-test="quick-schedules"]').element as HTMLInputElement).disabled).toBe(true);
-  });
-
-  it('allows unchecking everything', async () => {
-    setChosenQuickActions(['edit']);
-    const w = mountModal();
-    await w.get('[data-test="quick-edit"]').setValue(false);
-    expect(useQuickActions().chosen.value).toEqual([]);
-  });
-
-  it('reset link goes back to automatic', async () => {
-    setChosenQuickActions(['schedules']);
-    const w = mountModal();
-    await w.get('[data-test="quick-reset"]').trigger('click');
-    expect(w.get('[data-test="quick-mode"]').text()).toContain('Automatic');
-    expect(useQuickActions().chosen.value).toBeNull();
+    expect(w.find('[data-test="quick-slot-3"]').exists()).toBe(true);
+    expect(w.text()).toContain('Your own choice applies in every browser.');
   });
 
   it('Done emits close', async () => {

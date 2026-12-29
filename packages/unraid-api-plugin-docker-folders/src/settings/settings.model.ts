@@ -75,6 +75,7 @@ export const ALLOWED_SETTING_KEYS = [
     'default_retention_count',
     'sort_mode',
     'sort_folders',
+    'quick_actions',
     'use_tailscale_webui',
     'non_tailscale_webui_host',
     'memory_calculation',

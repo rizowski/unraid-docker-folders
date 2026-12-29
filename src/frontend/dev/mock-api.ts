@@ -782,6 +782,9 @@ async function handleSettings(req: any, res: any) {
       if (data.key === 'non_tailscale_webui_host' && !['auto', 'tailscale', 'lan'].includes(data.value)) {
         return json(res, { error: true, message: 'Invalid non_tailscale_webui_host' }, 400);
       }
+      if (data.key === 'quick_actions' && !/^(most-used|favorites):([a-z-]+(,[a-z-]+){0,2})?$/.test(data.value)) {
+        return json(res, { error: true, message: 'Invalid quick_actions' }, 400);
+      }
       settings[data.key] = data.value;
       return json(res, { success: true, key: data.key, value: data.value });
     }

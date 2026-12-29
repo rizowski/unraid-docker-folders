@@ -12,6 +12,7 @@ import {
   type WebuiUrlOptions,
 } from '@/utils/containerDisplay';
 import { formatTimestamp } from '@/utils/format';
+import { applyQuickActionSetting, formatQuickActionSetting, savedQuickActionSetting, type QuickActionSetting } from '@/utils/quickActions';
 import { parseMemoryPercentBasis, type MemoryPercentBasis } from '@/utils/memoryPercent';
 
 /** A stack action that deletes containers, so it asks first unless turned off. */
@@ -78,6 +79,8 @@ export const useSettingsStore = defineStore('settings', () => {
   }));
 
   async function fetchSettings() {
+    const picksBefore = quickActionPicks;
+    const picksSettled = quickActionsSave === null;
     try {
       const { ok, data } = await useBackend().settings.getAll();
       if (!ok) return;
@@ -100,6 +103,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if ('memory_percent_basis' in settings) {
         memoryPercentBasis.value = parseMemoryPercentBasis(settings.memory_percent_basis);
       }
+      // An answer from before a pick was saved would undo that pick.
+      if (picksSettled && picksBefore === quickActionPicks) applyQuickActionSetting(settings.quick_actions);
       if ('replace_docker_section' in settings) {
         replaceDockerSection.value = settings.replace_docker_section === '1';
       }
@@ -271,6 +276,48 @@ export const useSettingsStore = defineStore('settings', () => {
     confirmStackActions.value[action] = !value;
   }
 
+  /**
+   * The last quick actions save, null when none is running. Saves run one at a
+   * time, so the last pick also reaches the server last.
+   */
+  let quickActionsSave: Promise<unknown> | null = null;
+  /** Counts the picks, so an older request can tell that a newer pick was made. */
+  let quickActionPicks = 0;
+  /** What the server has while saves run: a failed save goes back to this. */
+  let quickActionsOnServer: string | null = null;
+
+  /**
+   * Save the container action buttons for every browser. The buttons change at
+   * once; a failed save puts the old ones back and returns false.
+   */
+  function setQuickActions(setting: QuickActionSetting): Promise<boolean> {
+    if (!quickActionsSave) quickActionsOnServer = savedQuickActionSetting();
+    const value = formatQuickActionSetting(setting);
+    applyQuickActionSetting(value);
+    const pick = ++quickActionPicks;
+    const save = (quickActionsSave ?? Promise.resolve()).then(() => sendQuickActions(value, pick));
+    quickActionsSave = save;
+    return save;
+  }
+
+  async function sendQuickActions(value: string, pick: number): Promise<boolean> {
+    try {
+      const { ok } = await useBackend().settings.set('quick_actions', value);
+      if (ok) {
+        quickActionsOnServer = value;
+        return true;
+      }
+      console.error('Setting quick_actions was not saved');
+    } catch (e) {
+      console.error('Error saving setting:', e);
+    } finally {
+      if (pick === quickActionPicks) quickActionsSave = null;
+    }
+    // A later pick may already be on screen; leave that one to its own save.
+    if (pick === quickActionPicks && savedQuickActionSetting() === value) applyQuickActionSetting(quickActionsOnServer);
+    return false;
+  }
+
   async function setEnableSecurityAdvisor(value: boolean) {
     enableSecurityAdvisor.value = value;
 
@@ -394,6 +441,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setSortFolders,
     showStats,
     memoryPercentBasis,
+    setQuickActions,
     replaceDockerSection,
     showFolderPorts,
     showInlineLogs,

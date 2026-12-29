@@ -7,6 +7,7 @@ import { normalizePath, pathIsWithinAny } from '../paths/paths.js';
 import { detectHostNetworkInfo } from '../util/tailscale.js';
 import { detectServerTimezone } from '../util/timezone.js';
 import { nowSeconds } from '../util/time.js';
+import { isValidQuickActions } from './quick-actions.js';
 import { DockerFoldersSetting, isAllowedSettingKey } from './settings.model.js';
 
 /**
@@ -142,6 +143,10 @@ export class SettingsService {
 
         if (key === 'memory_percent_basis' && !(MEMORY_PERCENT_BASES as readonly string[]).includes(value)) {
             throw new BadRequestException('Invalid memory_percent_basis');
+        }
+
+        if (key === 'quick_actions' && !isValidQuickActions(value)) {
+            throw new BadRequestException('Invalid quick_actions');
         }
 
         if (key === 'non_tailscale_webui_host' && !(NON_TAILSCALE_WEBUI_HOSTS as readonly string[]).includes(value)) {

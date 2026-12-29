@@ -31,3 +31,11 @@ export function safeLocalStorageSet(key: string, value: string): void {
     // Storage unavailable or quota exceeded — the preference just won't persist.
   }
 }
+
+export function safeLocalStorageRemove(key: string): void {
+  try {
+    window.localStorage?.removeItem(key);
+  } catch {
+    // Storage unavailable: there is nothing stored to remove.
+  }
+}
