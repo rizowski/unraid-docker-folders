@@ -224,8 +224,8 @@ if (file_exists($changelogPath)) {
   font-size: 13px;
 }
 
-/* Outlined, with a shaded title bar. No overflow:hidden: it would clip a
-   dropdown that opens past the bottom row. */
+/* Outlined, with a shaded title bar. The bar's 3px radius is the section's
+   4px less its 1px border. */
 .settings-section {
   margin-bottom: 28px;
   border: 1px solid var(--border-color, #e0e0e0);
@@ -265,18 +265,24 @@ if (file_exists($changelogPath)) {
   color: var(--text-color, #333);
 }
 
+/* The inset and the lines go on the blocks inside .update-settings, not on it:
+   there they would stay visible at max-height: 0. */
+.setting-row,
+.tailscale-status,
+.log-section {
+  padding: 12px 16px;
+}
+
+.setting-row + .setting-row,
+.tailscale-status + .setting-row,
+.update-settings > * {
+  border-top: 1px solid var(--border-color, #e0e0e0);
+}
+
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-color, #e0e0e0);
-}
-
-/* The second one is the last visible row while the update settings are hidden. */
-.setting-row:last-child,
-.setting-row:has(+ .update-settings.hidden) {
-  border-bottom: none;
 }
 
 .setting-info {
@@ -336,8 +342,6 @@ if (file_exists($changelogPath)) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-color, #e0e0e0);
   font-size: 12px;
   color: color-mix(in srgb, var(--text-color, #333) 70%, transparent);
 }
@@ -665,12 +669,6 @@ if (file_exists($changelogPath)) {
 }
 
 /* Log viewer */
-/* Same inset as .setting-row. It goes here, not on .update-settings, where
-   padding would stay visible at max-height: 0. */
-.log-section {
-  padding: 12px 16px;
-}
-
 .log-viewer-toggle {
   display: flex;
   align-items: center;
