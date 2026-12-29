@@ -273,7 +273,9 @@ if (file_exists($changelogPath)) {
   border-bottom: 1px solid var(--border-color, #e0e0e0);
 }
 
-.setting-row:last-child {
+/* The second one is the last visible row while the update settings are hidden. */
+.setting-row:last-child,
+.setting-row:has(+ .update-settings.hidden) {
   border-bottom: none;
 }
 
