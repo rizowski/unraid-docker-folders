@@ -31,9 +31,6 @@ const QUICK_ACTIONS = [
   ['id' => 'schedules', 'label' => 'Schedules', 'icon' => 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z|M12 6v6l4 2'],
 ];
 
-/** The actions the dashboard tile cannot run, and so leaves out. */
-const QUICK_ACTIONS_FOLDERS_ONLY = ['force-update', 'check-updates', 'schedules'];
-
 /**
  * Whether a submitted quick_actions value has the stored format.
  *

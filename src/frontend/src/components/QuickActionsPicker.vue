@@ -129,7 +129,7 @@ function pick(id: QuickActionId | '') {
   closePicker();
 }
 
-/** Escape closes the picker first, and only then the window around it. */
+/** Escape closes only the picker, and the focus goes back to its button. */
 function onEscape(e: KeyboardEvent) {
   if (openSlot.value === null) return;
   e.stopPropagation();

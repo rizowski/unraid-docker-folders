@@ -80,7 +80,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function fetchSettings() {
     const picksBefore = quickActionPicks;
-    const picksSettled = quickActionSaves === 0;
+    const picksSettled = quickActionsSave === null;
     try {
       const { ok, data } = await useBackend().settings.getAll();
       if (!ok) return;
@@ -276,9 +276,11 @@ export const useSettingsStore = defineStore('settings', () => {
     confirmStackActions.value[action] = !value;
   }
 
-  /** The last quick actions save. Saves run one at a time, so the last pick also reaches the server last. */
-  let quickActionsSave: Promise<unknown> = Promise.resolve();
-  let quickActionSaves = 0;
+  /**
+   * The last quick actions save, null when none is running. Saves run one at a
+   * time, so the last pick also reaches the server last.
+   */
+  let quickActionsSave: Promise<unknown> | null = null;
   /** Counts the picks, so an older request can tell that a newer pick was made. */
   let quickActionPicks = 0;
   /** What the server has while saves run: a failed save goes back to this. */
@@ -289,11 +291,11 @@ export const useSettingsStore = defineStore('settings', () => {
    * once; a failed save puts the old ones back and returns false.
    */
   function setQuickActions(setting: QuickActionSetting): Promise<boolean> {
-    if (quickActionSaves++ === 0) quickActionsOnServer = savedQuickActionSetting();
+    if (!quickActionsSave) quickActionsOnServer = savedQuickActionSetting();
     const value = formatQuickActionSetting(setting);
     applyQuickActionSetting(value);
     const pick = ++quickActionPicks;
-    const save = quickActionsSave.then(() => sendQuickActions(value, pick));
+    const save = (quickActionsSave ?? Promise.resolve()).then(() => sendQuickActions(value, pick));
     quickActionsSave = save;
     return save;
   }
@@ -309,7 +311,7 @@ export const useSettingsStore = defineStore('settings', () => {
     } catch (e) {
       console.error('Error saving setting:', e);
     } finally {
-      quickActionSaves--;
+      if (pick === quickActionPicks) quickActionsSave = null;
     }
     // A later pick may already be on screen; leave that one to its own save.
     if (pick === quickActionPicks && savedQuickActionSetting() === value) applyQuickActionSetting(quickActionsOnServer);
