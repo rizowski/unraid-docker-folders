@@ -224,16 +224,21 @@ if (file_exists($changelogPath)) {
   font-size: 13px;
 }
 
+/* Outlined, with a shaded title bar. The bar's 3px radius is the section's
+   4px less its 1px border. */
 .settings-section {
-  background: color-mix(in srgb, var(--text-color, #1a1a1a) 5%, transparent);
-  padding: 15px;
-  margin-bottom: 20px;
+  margin-bottom: 28px;
+  border: 1px solid var(--border-color, #e0e0e0);
   border-radius: 4px;
 }
 
 .settings-section h3 {
-  margin: 0 0 15px 0;
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--text-color, #1a1a1a) 9%, transparent);
   font-size: 16px;
+  font-weight: 600;
   color: var(--text-color, #333);
   display: flex;
   align-items: center;
@@ -251,29 +256,33 @@ if (file_exists($changelogPath)) {
   color: color-mix(in srgb, var(--text-color, #333) 70%, transparent);
 }
 
-.settings-group + .settings-group {
-  margin-top: 15px;
-}
-
 .settings-group h4 {
-  margin: 0 0 5px 0;
+  margin: 0;
+  padding: 7px 16px;
+  background: color-mix(in srgb, var(--text-color, #1a1a1a) 4%, transparent);
   font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: color-mix(in srgb, var(--text-color, #333) 60%, transparent);
+  color: var(--text-color, #333);
+}
+
+/* The inset and the lines go on the blocks inside .update-settings, not on it:
+   there they would stay visible at max-height: 0. */
+.setting-row,
+.tailscale-status,
+.log-section {
+  padding: 12px 16px;
+}
+
+.setting-row + .setting-row,
+.tailscale-status + .setting-row,
+.update-settings > * {
+  border-top: 1px solid var(--border-color, #e0e0e0);
 }
 
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-color, #e0e0e0);
-}
-
-.setting-row:last-child {
-  border-bottom: none;
 }
 
 .setting-info {
@@ -333,9 +342,6 @@ if (file_exists($changelogPath)) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 0 0 10px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--border-color, #e0e0e0);
   font-size: 12px;
   color: color-mix(in srgb, var(--text-color, #333) 70%, transparent);
 }
@@ -1003,7 +1009,7 @@ if (file_exists($changelogPath)) {
         </div>
       </div>
 
-      <div style="padding-top: 10px;">
+      <div class="log-section">
         <div style="display: flex; align-items: center; gap: 10px;">
           <button type="button" class="log-viewer-toggle" onclick="toggleLog()">
             <span id="log-arrow" class="arrow">&#9654;</span> Update check log
