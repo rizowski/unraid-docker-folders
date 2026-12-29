@@ -14,7 +14,7 @@ import { COMPOSE_FILENAMES } from './compose-config.js';
  */
 
 /** The `com.docker.compose.project` label. */
-const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
+export const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 
 /** The slice of a listed container removal reads. */
 export interface RemoveContainer {

@@ -31,3 +31,12 @@ describe('plugin page iframes', () => {
     }
   });
 });
+
+// Unraid's own CSS makes every <dl> a padded two-column grid. The parent-page
+// dialog's fact rows must reset that, or the rows sit side by side.
+describe('Folders.page fact rows', () => {
+  it('reset the grid Unraid puts on a dl', () => {
+    const body = FOLDERS.slice(FOLDERS.indexOf('function renderFactsField'), FOLDERS.indexOf('function renderHeadingField'));
+    expect(body).toMatch(/styleObj\(list, \{ display: 'block', padding: '0',/);
+  });
+});

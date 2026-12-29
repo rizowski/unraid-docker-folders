@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia, type Pinia } from 'pinia';
 import FolderHeader from '../FolderHeader.vue';
 import { useDockerStore } from '@/stores/docker';
+import { useComposeStore } from '@/stores/compose';
 import { useSettingsStore } from '@/stores/settings';
 import { useStatsStore } from '@/stores/stats';
 import { makeContainer, makeContainerStats } from '@/test/fixtures';
@@ -270,6 +271,23 @@ describe('FolderHeader', () => {
       const options = wrapper.findAll('button[aria-haspopup="menu"]').find((el) => el.text().trim() === 'Folder Options')!;
       await options.trigger('click');
       expect(menuLabels(wrapper).slice(3)).toEqual(['Edit Folder', 'Enable Stack Autostart', 'Delete Folder']);
+    });
+
+    it('offers Remove Stack last in the top-level menu once the stack is stored, and emits it', async () => {
+      useComposeStore().stacks = [{ project_name: 'blog' } as never];
+      const wrapper = mountHeader({ compose_project: 'blog' });
+      await openKebab(wrapper);
+      expect(menuLabels(wrapper).slice(-1)).toEqual(['Remove Stack']);
+      const item = wrapper.findAll('.kebab-menu-item').find((el) => el.text().trim() === 'Remove Stack')!;
+      expect(item).toBeDefined();
+      await item.trigger('click');
+      expect(wrapper.emitted('compose-remove')).toEqual([['blog']]);
+    });
+
+    it('has no Remove Stack when the plugin keeps no record of the stack', async () => {
+      const wrapper = mountHeader({ compose_project: 'blog' });
+      await openKebab(wrapper);
+      expect(menuLabels(wrapper)).not.toContain('Remove Stack');
     });
 
     it('disables them until compose availability is known', async () => {

@@ -232,9 +232,10 @@ function handlePost($composeManager)
 
   // Remove a stack from the plugin (row, schedules, stack folder; files only
   // when asked, and only the plugin's own copy). Not gated on
-  // management_enabled: it deletes the plugin's own records, never a
-  // container, and a server that still has Compose Manager installed is
-  // exactly where a duplicate stack needs to go. A POST, so Unraid's
+  // management_enabled by itself: it deletes the plugin's own records, and a
+  // server that still has Compose Manager installed is exactly where a
+  // duplicate stack needs to go. Only stop_containers, which takes the
+  // containers and images down first, is gated. A POST, so Unraid's
   // local_prepend.php checks the CSRF token (see auth.php).
   if ($action === 'remove') {
     $data = getRequestData();
@@ -249,6 +250,60 @@ function handlePost($composeManager)
     if (ComposeManager::containerListFailed($containers, $dockerClient->getLastError())) {
       errorResponse('Cannot reach Docker, so the stack was not removed. Try again. (' . $dockerClient->getLastError() . ')', 503);
     }
+    // Optionally take the stack's containers and images down first. This
+    // touches containers, so it is gated like Stack Down. With the option off,
+    // removeStack() keeps refusing while containers exist.
+    $stopContainers = requestFlag($data['stop_containers'] ?? false);
+    $teardown = null;
+    if ($stopContainers) {
+      $hasContainers = false;
+      foreach ($containers as $container) {
+        if (($container['labels']['com.docker.compose.project'] ?? null) === $project) {
+          $hasContainers = true;
+          break;
+        }
+      }
+      // Without containers there can still be images and networks, left by a
+      // try that failed after it removed the containers. That cleanup needs
+      // management too, but its lack does not block dropping the record.
+      $managed = $composeManager->getStatus()['management_enabled'];
+      if ($hasContainers && !$managed) {
+        errorResponse('Compose management is disabled', 403);
+      }
+      if ($managed) {
+        $teardown = $composeManager->teardownStack($project, requestFlag($data['force'] ?? false));
+        if ($teardown['code'] === 'not_found') {
+          errorResponse($teardown['error'], 404);
+        }
+        // The same cleanup a container Remove does: drop the removed
+        // containers from any folder, and switch their schedules off. A
+        // failed teardown may still have removed some, so this runs first.
+        if ($teardown['containers_removed']) {
+          require_once dirname(__DIR__) . '/classes/FolderManager.php';
+          require_once dirname(__DIR__) . '/classes/ScheduleManager.php';
+          $folderManager = new FolderManager();
+          $scheduleManager = new ScheduleManager();
+          foreach ($teardown['containers_removed'] as $name) {
+            $folderManager->removeContainerByName($name);
+            $scheduleManager->handleRemovedContainer($name, false);
+          }
+          WebSocketPublisher::publish('folder', 'updated');
+        }
+        if (!$teardown['success']) {
+          // The plugin's record stays, so the user can retry or force.
+          WebSocketPublisher::publish('compose', 'down', ['project' => $project]);
+          jsonResponse([
+            'error' => true,
+            'message' => $teardown['error'] ?? 'The stack could not be taken down.',
+            'teardown' => $teardown,
+          ], 409);
+        }
+        $containers = $dockerClient->listContainers(true);
+        if (ComposeManager::containerListFailed($containers, $dockerClient->getLastError())) {
+          errorResponse('The stack was taken down, but Docker stopped answering, so it was not removed. Try again. (' . $dockerClient->getLastError() . ')', 503);
+        }
+      }
+    }
     $result = $composeManager->removeStack($project, $deleteFiles, $containers);
 
     if (!$result['success']) {
@@ -256,6 +311,7 @@ function handlePost($composeManager)
       errorResponse($result['error'], $statuses[$result['code']] ?? 500);
     }
 
+    $result['teardown'] = $teardown;
     WebSocketPublisher::publish('compose', 'remove', ['project' => $project]);
     WebSocketPublisher::publish('folder', 'updated');
     if ($result['schedules_removed'] > 0) {

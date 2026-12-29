@@ -36,6 +36,7 @@ import {
 } from './compose-config.js';
 import * as composeFiles from './compose-files.js';
 import { findComposeFile, parseComposeServiceNames, type StackFileFields } from './compose-files.js';
+import { teardownComposeStack, type TeardownResult } from './compose-teardown.js';
 import { isOwnStackPath, removeComposeStack, stackSource, type RemoveContainer, type RemoveStackResult } from './compose-remove.js';
 import { PIN_FILE, nameFromFolder, nameFromLabels, type LabelledContainer } from './compose-project-name.js';
 import { importedCopies, readMetadataFile, repairImportedStacks, sourceDirOf } from './compose-repair.js';
@@ -528,6 +529,28 @@ export class ComposeService {
      */
     removeStack(projectName: string, deleteFiles: boolean, containers: readonly RemoveContainer[]): RemoveStackResult {
         return removeComposeStack(this.db, projectName, deleteFiles, containers, this.paths.stacksDir);
+    }
+
+    /** Whether the plugin has a record of the stack. */
+    hasStack(projectName: string): boolean {
+        return this.stackArgs(projectName).stack !== undefined;
+    }
+
+    /**
+     * `ComposeManager::teardownStack`: stop and delete the stack's containers
+     * and images (volumes are kept). `force` kills and removes by label, and
+     * force-removes the images. The caller checks `hasStack` first.
+     */
+    teardownStack(projectName: string, force: boolean): Promise<TeardownResult> {
+        const { args, stack } = this.stackArgs(projectName);
+        return teardownComposeStack(this.runner, {
+            projectName,
+            composeArgs: args,
+            hasComposeFile: Boolean(stack?.compose_file),
+            cwd: this.cwdFor(stack),
+            force,
+            timeoutMs: STACK_COMMAND_TIMEOUT_MS,
+        });
     }
 
     /**

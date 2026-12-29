@@ -1062,6 +1062,7 @@ const REMOVE_COMPOSE_STACK = `
   mutation RemoveDockerFoldersComposeStack($input: DockerFoldersComposeRemoveInput!) {
     removeDockerFoldersComposeStack(input: $input) {
       success schedulesRemoved folder filesRemoved directoryRemoved filesNote
+      teardown { containersRemoved containersLeft imagesRemoved imagesKept { image reason } output }
     }
   }
 `;
@@ -1662,8 +1663,21 @@ export const graphqlBackend: Backend = {
             filesRemoved: string[];
             directoryRemoved: boolean;
             filesNote: string | null;
+            teardown?: {
+              containersRemoved: string[];
+              containersLeft: string[];
+              imagesRemoved: string[];
+              imagesKept: { image: string; reason: string }[];
+              output: string;
+            } | null;
           };
-        }>(REMOVE_COMPOSE_STACK, { input: { project, deleteFiles: body.delete_files } }),
+        }>(REMOVE_COMPOSE_STACK, {
+          input: {
+            project,
+            deleteFiles: body.delete_files,
+            ...(body.stop_containers ? { stopContainers: true, force: body.force === true } : {}),
+          },
+        }),
         ({ removeDockerFoldersComposeStack: r }) => ({
           success: r.success,
           schedules_removed: r.schedulesRemoved,
@@ -1671,6 +1685,15 @@ export const graphqlBackend: Backend = {
           files_removed: r.filesRemoved,
           directory_removed: r.directoryRemoved,
           files_note: r.filesNote,
+          teardown: r.teardown
+            ? {
+                containers_removed: r.teardown.containersRemoved,
+                containers_left: r.teardown.containersLeft,
+                images_removed: r.teardown.imagesRemoved,
+                images_kept: r.teardown.imagesKept,
+                output: r.teardown.output,
+              }
+            : null,
         }),
       ),
 

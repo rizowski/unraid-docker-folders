@@ -66,8 +66,8 @@ import { useFolderStore } from '@/stores/folders';
 import KebabMenu from '@/components/KebabMenu.vue';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
-import { CLOSE_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
-import { stackActionItems } from '@/utils/stackMenu';
+import { STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
+import { removeStackItem, stackActionItems } from '@/utils/stackMenu';
 import { naturalNameCompare } from '@/utils/sortMode';
 
 interface StackRow {
@@ -175,17 +175,7 @@ function menuItems(row: StackRow): KebabMenuItem[] {
     ...byLabel(items),
     { divider: true },
     { label: 'Stack Down', icon: TRASH_ICON, action: 'compose-down', show: row.total > 0, disabled, title: reason, class: 'hover:text-error' },
-    // Needs no Compose binary and no management: it only edits the plugin's own
-    // records. It does wait for a stop, down or earlier removal still running.
-    {
-      label: 'Remove Stack',
-      icon: CLOSE_ICON,
-      action: 'compose-remove',
-      show: row.stored,
-      disabled: composeStore.isStackBusy(row.project),
-      title: composeStore.isStackBusy(row.project) ? reason : 'Delete the stack\'s record from Docker Folders',
-      class: 'hover:text-error',
-    },
+    removeStackItem({ show: row.stored, busy: composeStore.isStackBusy(row.project), busyReason: reason }),
   ];
 }
 

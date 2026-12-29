@@ -486,6 +486,43 @@ describe('graphql compose', () => {
       files_removed: ['docker-compose.yml'],
       directory_removed: true,
       files_note: null,
+      teardown: null,
+    });
+  });
+
+  it('sends stopContainers and force, and maps the teardown summary', async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(
+      gqlResponse({
+        data: {
+          removeDockerFoldersComposeStack: {
+            success: true,
+            schedulesRemoved: 0,
+            folder: 'deleted',
+            filesRemoved: [],
+            directoryRemoved: false,
+            filesNote: null,
+            teardown: {
+              containersRemoved: ['web'],
+              containersLeft: [],
+              imagesRemoved: ['nginx:1'],
+              imagesKept: [{ image: 'postgres:16', reason: 'Used by other-db' }],
+              output: '',
+            },
+          },
+        },
+      }),
+    );
+
+    const { data } = await graphqlBackend.compose.remove('Immich', { delete_files: false, stop_containers: true, force: true });
+
+    const body = JSON.parse((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body as string);
+    expect(body.variables).toEqual({ input: { project: 'Immich', deleteFiles: false, stopContainers: true, force: true } });
+    expect(data?.teardown).toEqual({
+      containers_removed: ['web'],
+      containers_left: [],
+      images_removed: ['nginx:1'],
+      images_kept: [{ image: 'postgres:16', reason: 'Used by other-db' }],
+      output: '',
     });
   });
 

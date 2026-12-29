@@ -24,6 +24,12 @@ import { onUnmounted } from 'vue';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
+/** A label and the lines beside it, such as "Deletes" and what goes. */
+export interface FactRow {
+  label: string;
+  lines: string[];
+}
+
 export type ModalFieldBase = { tab?: string };
 
 export type ModalField = ModalFieldBase & (
@@ -33,6 +39,12 @@ export type ModalField = ModalFieldBase & (
       id?: string;
       text: string;
       variant?: 'default' | 'muted' | 'error' | 'success';
+    }
+  | {
+      /** Label column plus lines. Rendered with textContent, never as HTML. */
+      type: 'facts';
+      id?: string;
+      rows: FactRow[];
     }
   | {
       type: 'heading';
@@ -75,6 +87,8 @@ export type ModalField = ModalFieldBase & (
       type: 'checkbox';
       id: string;
       label: string;
+      /** Small second line under the label. */
+      hint?: string;
       checked: boolean;
     }
   | {

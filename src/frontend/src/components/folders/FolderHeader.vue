@@ -147,7 +147,7 @@ import KebabMenu from '@/components/KebabMenu.vue';
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
 import { byLabel } from '@/utils/menu';
 import { AUTOSTART_ICON, DOWNLOAD_ICON, EDIT_ICON, GEAR_ICON, PLAY_ICON, REFRESH_ICON, STOPWATCH_ICON, TRASH_ICON } from '@/utils/menuIcons';
-import { stackActionItems } from '@/utils/stackMenu';
+import { removeStackItem, stackActionItems } from '@/utils/stackMenu';
 import ComposeControls from '@/components/compose/ComposeControls.vue';
 import StatsBar from '@/components/common/StatsBar.vue';
 import DragHandle from '@/components/common/DragHandle.vue';
@@ -191,6 +191,7 @@ const emit = defineEmits<{
   'edit-compose': [project: string];
   'compose-recompose': [project: string];
   'compose-down': [project: string];
+  'compose-remove': [project: string];
   'compose-pull': [project: string];
   'compose-up': [project: string];
   schedules: [targetType: string, targetId: string];
@@ -263,7 +264,8 @@ const folderAutostartDelay = computed(() => {
  * The folder kebab: a pending-update alert at the top level, then three
  * submenus in alphabetical order. Actions work on the containers and the
  * stack, Folder Options changes how the folder behaves, and Sort orders its
- * containers. A submenu with nothing to show hides itself (KebabMenu).
+ * containers. A submenu with nothing to show hides itself (KebabMenu). Remove
+ * Stack stays at the top level, last, so it does not sit beside Delete Folder.
  */
 const folderMenuItems = computed<KebabMenuItem[]>(() => {
   const items: KebabMenuItem[] = [];
@@ -285,6 +287,18 @@ const folderMenuItems = computed<KebabMenuItem[]>(() => {
     { label: 'Folder Options', icon: GEAR_ICON, children: optionItems.value },
     { label: 'Sort', icon: 'M3 16l4 4 4-4|M7 20V4|M11 4h10|M11 8h7|M11 12h4', children: sortItems.value },
   );
+
+  const project = props.folder.compose_project;
+  if (project && composeStack.value) {
+    items.push(
+      { divider: true },
+      removeStackItem({
+        show: true,
+        busy: composeStore.isStackBusy(project),
+        busyReason: composeStore.stackDisabledReason(project),
+      }),
+    );
+  }
 
   return items;
 });
@@ -398,6 +412,8 @@ async function handleMenuSelect(action: string) {
     emit('compose-pull', props.folder.compose_project);
   } else if (action === 'compose-recompose' && props.folder.compose_project) {
     emit('compose-recompose', props.folder.compose_project);
+  } else if (action === 'compose-remove' && props.folder.compose_project) {
+    emit('compose-remove', props.folder.compose_project);
   } else if (action === 'compose-edit' && props.folder.compose_project) {
     emit('edit-compose', props.folder.compose_project);
   } else if (action === 'compose-toggle-autostart' && props.folder.compose_project && composeStack.value) {

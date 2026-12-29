@@ -4,7 +4,7 @@
 
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { ComposeStack, ComposeStatus, ComposeImportResult, ComposeRemoveResult, ComposeFileVersion, ComposeFileVersionDetail, ComposeValidationError } from '@/types/compose';
+import type { ComposeStack, ComposeStatus, ComposeImportResult, ComposeRemoveResult, StackTeardownOutcome, ComposeFileVersion, ComposeFileVersionDetail, ComposeValidationError } from '@/types/compose';
 import { useBackend } from '@/backends';
 import { useDockerStore } from '@/stores/docker';
 import { useFolderStore } from '@/stores/folders';
@@ -13,6 +13,8 @@ export interface StackActionStatus {
   kind: 'stop' | 'down' | 'remove';
   /** Set once it fails. Until then the action is still running. */
   error?: string;
+  /** The failed action was a removal that also took containers down, so it may have left images or networks behind. */
+  teardown?: boolean;
 }
 
 /** The action's name for a failure line. One entry per kind, so a new kind fails type-check here. */
@@ -257,29 +259,56 @@ export const useComposeStore = defineStore('compose', () => {
   }
 
   /**
-   * Remove a stack from the plugin. Containers are never touched, and the
-   * backend refuses while they exist. Progress and failure show on the stack's
+   * What the last Remove Stack with "stop and delete containers" did, for
+   * StackTeardownNotice. Cleared by the next removal or by dismissing it.
+   */
+  const teardownOutcome = ref<StackTeardownOutcome | null>(null);
+
+  function dismissTeardownOutcome() {
+    teardownOutcome.value = null;
+  }
+
+  /**
+   * Remove a stack from the plugin. Containers are not touched unless
+   * `teardown.stopContainers` takes them and their images down first; without
+   * it the backend refuses while they exist. Progress and failure show on the stack's
    * row, the way a stop or down does.
    */
-  async function removeStack(project: string, deleteFiles: boolean): Promise<ComposeRemoveResult | null> {
+  async function removeStack(
+    project: string,
+    deleteFiles: boolean,
+    teardown?: { stopContainers: boolean; force: boolean },
+  ): Promise<ComposeRemoveResult | null> {
     if (isStackBusy(project)) return null;
     stackActionStatus.value.set(project, { kind: 'remove' });
+    teardownOutcome.value = null;
     let result: ComposeRemoveResult | null = null;
     let failure = 'Failed';
     try {
-      const response = await useBackend().compose.remove(project, { delete_files: deleteFiles });
+      const response = await useBackend().compose.remove(project, {
+        delete_files: deleteFiles,
+        ...(teardown?.stopContainers ? { stop_containers: true, force: teardown.force } : {}),
+      });
       if (response.ok) {
         result = response.data as ComposeRemoveResult;
         await Promise.all([fetchStacks(true), useDockerStore().fetchContainers(), useFolderStore().fetchFolders()]);
       } else {
         failure = response.data?.message || response.error || failure;
+        // A teardown that failed part way may still have removed containers,
+        // and taken them out of their folders.
+        if (teardown?.stopContainers) await Promise.all([useDockerStore().fetchContainers(), useFolderStore().fetchFolders()]);
       }
     } catch (e) {
       failure = e instanceof Error ? e.message : failure;
       console.error('Error removing stack:', e);
     } finally {
       if (result) stackActionStatus.value.delete(project);
-      else stackActionStatus.value.set(project, { kind: 'remove', error: failure });
+      else stackActionStatus.value.set(project, { kind: 'remove', error: failure, ...(teardown?.stopContainers ? { teardown: true } : {}) });
+      // The stack's row is gone after a success, so a teardown reports here.
+      // A failure's message already names the containers left.
+      if (teardown?.stopContainers) {
+        teardownOutcome.value = { project, error: result ? null : failure, teardown: result?.teardown ?? null };
+      }
     }
     return result;
   }
@@ -561,6 +590,8 @@ export const useComposeStore = defineStore('compose', () => {
     stackUp,
     stackDown,
     removeStack,
+    teardownOutcome,
+    dismissTeardownOutcome,
     stackStop,
     stackActionStatus,
     isStackBusy,

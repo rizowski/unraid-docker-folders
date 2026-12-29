@@ -1,5 +1,5 @@
 import type { KebabMenuItem } from '@/components/KebabMenu.vue';
-import { DOWNLOAD_ICON, EDIT_ICON, PLAY_ICON, REFRESH_ICON, STOP_ICON } from '@/utils/menuIcons';
+import { CLOSE_ICON, DOWNLOAD_ICON, EDIT_ICON, PLAY_ICON, REFRESH_ICON, STOP_ICON } from '@/utils/menuIcons';
 
 /**
  * The compose stack actions shared by the folder kebab and the stacks pane.
@@ -27,4 +27,28 @@ export function stackActionItems(opts: {
     { label: 'Recompose', icon: REFRESH_ICON, action: 'compose-recompose', show: running, disabled, title },
     { label: opts.pluginInstalled ? 'View Stack' : 'Edit Stack', icon: EDIT_ICON, action: 'compose-edit' },
   ];
+}
+
+/**
+ * "Remove Stack", for both menus. Needs no Compose binary and no management
+ * to drop the plugin's own records; only its optional container teardown is
+ * gated, and the dialog hides that then. It waits for a stop, down or earlier
+ * removal still running on the stack.
+ */
+export function removeStackItem(opts: {
+  /** Whether Docker Folders keeps a record of the stack to remove. */
+  show: boolean;
+  busy: boolean;
+  /** Why it is disabled while busy, as a tooltip. */
+  busyReason?: string;
+}): KebabMenuItem {
+  return {
+    label: 'Remove Stack',
+    icon: CLOSE_ICON,
+    action: 'compose-remove',
+    show: opts.show,
+    disabled: opts.busy,
+    title: opts.busy ? opts.busyReason : 'Delete the stack with its containers and images',
+    class: 'hover:text-error',
+  };
 }

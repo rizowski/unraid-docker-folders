@@ -299,6 +299,33 @@ $dbStatus = file_exists(DB_PATH) ? 'exists' : 'missing';
     return { root: p, refs: { text: p } };
   }
 
+  // Rows of a label and its lines. FactRows.vue is the in-frame twin.
+  function renderFactsField(field) {
+    var list = document.createElement('dl');
+    // Unraid's own CSS makes every dl a padded two-column grid with right-aligned labels.
+    styleObj(list, { display: 'block', padding: '0', margin: '0', fontSize: '13px', lineHeight: '1.5' });
+    (field.rows || []).forEach(function(row, index) {
+      var line = document.createElement('div');
+      styleObj(line, { display: 'flex', gap: '12px', padding: index ? '10px 0 0' : '0 0 10px' });
+      if (index) line.style.borderTop = '1px solid var(--border-color,#333)';
+      if (index && index < field.rows.length - 1) line.style.paddingBottom = '10px';
+      var label = document.createElement('dt');
+      label.textContent = row.label;
+      styleObj(label, { width: '56px', flexShrink: '0', margin: '0', textAlign: 'left', fontWeight: 'normal', opacity: '0.65' });
+      var lines = document.createElement('dd');
+      styleObj(lines, { flex: '1', minWidth: '0', margin: '0', display: 'flex', flexDirection: 'column', gap: '4px', overflowWrap: 'anywhere' });
+      (row.lines || []).forEach(function(text) {
+        var span = document.createElement('span');
+        span.textContent = text;
+        lines.appendChild(span);
+      });
+      line.appendChild(label);
+      line.appendChild(lines);
+      list.appendChild(line);
+    });
+    return { root: list, refs: {} };
+  }
+
   function renderHeadingField(field) {
     var h = document.createElement('h3');
     h.textContent = field.text || '';
@@ -790,6 +817,14 @@ $dbStatus = file_exists(DB_PATH) ? 'exists' : 'missing';
     var text = document.createElement('span');
     text.textContent = field.label;
     row.appendChild(text);
+    if (field.hint) {
+      styleObj(row, { alignItems: 'flex-start', opacity: '1' });
+      cb.style.marginTop = '2px';
+      var hint = document.createElement('span');
+      hint.textContent = field.hint;
+      styleObj(hint, { display: 'block', marginTop: '2px', fontSize: '12px', opacity: '0.65' });
+      text.appendChild(hint);
+    }
     return { root: row, refs: { checkbox: cb } };
   }
 
@@ -798,6 +833,7 @@ $dbStatus = file_exists(DB_PATH) ? 'exists' : 'missing';
     html: renderHtmlField,
     text: renderTextField,
     heading: renderHeadingField,
+    facts: renderFactsField,
     input: renderInputField,
     textarea: renderTextareaField,
     color: renderColorField,
