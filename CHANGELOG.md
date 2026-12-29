@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.29-dev2
+### New
+- A new setting lets you pick fixed quick action buttons for every container. (#77)
+
+### Improved
+- Settings page sections now have outlines and shaded title bars for easier reading. (#78)
+
 ## 2026.12.24-dev1
 ### Fixed
 - Web UI links now open the correct address for containers on shared or dedicated networks. (#73, #75)
