@@ -665,6 +665,12 @@ if (file_exists($changelogPath)) {
 }
 
 /* Log viewer */
+/* Same inset as .setting-row. It goes here, not on .update-settings, where
+   padding would stay visible at max-height: 0. */
+.log-section {
+  padding: 12px 16px;
+}
+
 .log-viewer-toggle {
   display: flex;
   align-items: center;
@@ -1005,7 +1011,7 @@ if (file_exists($changelogPath)) {
         </div>
       </div>
 
-      <div style="padding-top: 10px;">
+      <div class="log-section">
         <div style="display: flex; align-items: center; gap: 10px;">
           <button type="button" class="log-viewer-toggle" onclick="toggleLog()">
             <span id="log-arrow" class="arrow">&#9654;</span> Update check log
